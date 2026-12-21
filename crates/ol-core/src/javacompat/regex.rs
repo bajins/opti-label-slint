@@ -1,0 +1,547 @@
+//! Java 兼容正则层：基于 PCRE2（8-bit UTF 模式、不启用 UCP）封装查找与替换。
+//!
+//! 核心逻辑：`JavaRegex` 编译并执行 PCRE2 正则，匹配结果以 `JavaMatch` 暴露
+//! Java `Matcher` 风格的访问接口（组 0 为整段匹配）。`java_replace_all` 按 Java
+//! `Matcher.appendReplacement` 规则解析替换串并做全局替换；`replace_group_refs`
+//! 实现一次性分组引用扫描，等价于 token 正则 `\$\$|\$(?:(\d+)|([A-Za-z][A-Za-z0-9]*))`。
+//! 设计意图：不启用 UCP 以保持 `\d \w \s \b` 为 ASCII 语义，且不加
+//! `PCRE2_DOLLAR_ENDONLY` 以使 `$` 可匹配末尾换行之前，与 Java 默认行为对齐。
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use pcre2::bytes::{CaptureLocations, Regex as PcreRegex, RegexBuilder};
+
+/// 正则编译失败错误，携带 PCRE2 给出的错误描述。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegexCompileError(pub String);
+
+impl fmt::Display for RegexCompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "正则表达式无效：{}", self.0)
+    }
+}
+
+impl std::error::Error for RegexCompileError {}
+
+/// Java `replaceAll` 替换串解析错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JavaReplaceError {
+    /// 引用了不存在的分组名称或编号（编号分支携带读取到的数字串）。
+    UnknownGroup(String),
+    /// 替换串以孤立的反斜杠结尾。
+    TrailingEscape,
+    /// `$` 后没有合法的分组引用形式（含 `${name` 未闭合、末尾孤立 `$` 等）。
+    BadDollar,
+}
+
+impl fmt::Display for JavaReplaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownGroup(name) => write!(f, "替换串引用了不存在的分组：{name}"),
+            Self::TrailingEscape => write!(f, "替换串以孤立的反斜杠结尾"),
+            Self::BadDollar => write!(f, "替换串包含非法的分组引用"),
+        }
+    }
+}
+
+impl std::error::Error for JavaReplaceError {}
+
+/// 已编译的 Java 兼容正则。
+#[derive(Debug, Clone)]
+pub struct JavaRegex {
+    inner: PcreRegex,
+    /// 命名分组名称到捕获组编号的映射（编号 0 为整段匹配）。
+    named_groups: Arc<HashMap<String, usize>>,
+}
+
+impl JavaRegex {
+    /// 编译正则表达式。
+    ///
+    /// 开启 UTF 模式但不启用 UCP，使字符类保持 ASCII 语义；`$` 保持默认的
+    /// “可匹配末尾换行之前”行为，与 Java 默认一致。
+    ///
+    /// 形参 `pattern`：PCRE2 语法的正则表达式字符串。
+    pub fn compile(pattern: &str) -> Result<Self, RegexCompileError> {
+        let inner = RegexBuilder::new()
+            .utf(true)
+            .build(pattern)
+            .map_err(|err| RegexCompileError(err.to_string()))?;
+        let mut named_groups = HashMap::new();
+        for (idx, name) in inner.capture_names().iter().enumerate() {
+            if let Some(name) = name {
+                named_groups.insert(name.clone(), idx);
+            }
+        }
+        Ok(Self {
+            inner,
+            named_groups: Arc::new(named_groups),
+        })
+    }
+
+    /// 判断正则是否在文本任意位置命中（匹配过程中的引擎错误按未命中处理）。
+    ///
+    /// 形参 `text`：待搜索的文本。
+    pub fn is_match(&self, text: &str) -> bool {
+        self.inner.is_match(text.as_bytes()).unwrap_or(false)
+    }
+
+    /// 返回文本中最靠左的首个匹配（匹配或引擎错误时返回 `None`）。
+    ///
+    /// 形参 `text`：待搜索的文本，其生命周期决定返回的 [`JavaMatch`] 的生命周期。
+    pub fn find<'t>(&self, text: &'t str) -> Option<JavaMatch<'t>> {
+        let mut locs = self.inner.capture_locations();
+        match self.inner.captures_read(&mut locs, text.as_bytes()) {
+            Ok(Some(_)) => Some(JavaMatch::from_locations(text, locs, &self.named_groups)),
+            // 未命中或引擎报错（如超出匹配限制）均按未命中处理。
+            _ => None,
+        }
+    }
+}
+
+/// 单次匹配的只读视图，持有文本引用与各捕获组的位置信息。
+pub struct JavaMatch<'t> {
+    text: &'t str,
+    locs: CaptureLocations,
+    named_groups: Arc<HashMap<String, usize>>,
+}
+
+impl<'t> JavaMatch<'t> {
+    /// 由捕获位置表构造匹配视图。
+    ///
+    /// 形参 `text`：被匹配的完整文本；
+    /// 形参 `locs`：本次匹配填充的捕获位置表；
+    /// 形参 `named_groups`：正则的命名分组映射。
+    fn from_locations(
+        text: &'t str,
+        locs: CaptureLocations,
+        named_groups: &Arc<HashMap<String, usize>>,
+    ) -> Self {
+        Self {
+            text,
+            locs,
+            named_groups: Arc::clone(named_groups),
+        }
+    }
+
+    /// 返回捕获组数量（不含组 0），对齐 Java `Matcher.groupCount()`。
+    pub fn group_count(&self) -> usize {
+        self.locs.len().saturating_sub(1)
+    }
+
+    /// 按编号取捕获组文本：编号 0 为整段匹配；越界或未参与匹配时返回 `None`。
+    ///
+    /// 形参 `idx`：捕获组编号。
+    pub fn group(&self, idx: usize) -> Option<&'t str> {
+        let (start, end) = self.locs.get(idx)?;
+        self.text.get(start..end)
+    }
+
+    /// 按名称取捕获组文本：未知名称或未参与匹配时返回 `None`。
+    ///
+    /// 形参 `name`：分组名称。
+    pub fn group_named(&self, name: &str) -> Option<&'t str> {
+        let idx = *self.named_groups.get(name)?;
+        self.group(idx)
+    }
+
+    /// 返回整段匹配文本（等价于组 0）。
+    pub fn full(&self) -> &'t str {
+        self.group(0).unwrap_or("")
+    }
+
+    /// 将分组名称解析为捕获组编号，未知名称返回 `None`。
+    ///
+    /// 形参 `name`：分组名称。
+    fn named_group_index(&self, name: &str) -> Option<usize> {
+        self.named_groups.get(name).copied()
+    }
+}
+
+impl fmt::Debug for JavaMatch<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JavaMatch")
+            .field("full", &self.full())
+            .field("group_count", &self.group_count())
+            .finish()
+    }
+}
+
+/// 按 Java `String.replaceAll` 语义做全局替换。
+///
+/// 对每个非重叠匹配调用 Java `appendReplacement` 规则解析替换串；零宽匹配后
+/// 前进一个码点以避免死循环，同时保留被跳过的输入字符。若正则从未命中，
+/// 即使替换串非法也返回原文。
+///
+/// 形参 `re`：已编译的正则；
+/// 形参 `text`：待替换的原始文本；
+/// 形参 `replacement`：Java 风格的替换串（`$n`、`${name}`、`\` 转义、`$$`）。
+pub fn java_replace_all(
+    re: &JavaRegex,
+    text: &str,
+    replacement: &str,
+) -> Result<String, JavaReplaceError> {
+    let bytes = text.as_bytes();
+    let mut locs = re.inner.capture_locations();
+    let mut out = String::new();
+    // `last_end` 为上一次匹配结束位置（原文输出截止点），`search_start` 为下次搜索起点。
+    let mut last_end = 0usize;
+    let mut search_start = 0usize;
+
+    loop {
+        if search_start > bytes.len() {
+            break;
+        }
+        let Ok(Some(matched)) = re.inner.captures_read_at(&mut locs, bytes, search_start) else {
+            break;
+        };
+        let m_start = matched.start();
+        let m_end = matched.end();
+
+        // 补齐两次匹配之间的原文。
+        out.push_str(text.get(last_end..m_start).unwrap_or(""));
+        // pcre2 的 `CaptureLocations::clone` 只分配空表而不复制偏移，因此这里
+        // 直接移交所有权，用完再取回以复用同一份匹配数据。
+        let m = JavaMatch::from_locations(text, locs, &re.named_groups);
+        append_replacement(&mut out, &m, replacement)?;
+        locs = m.locs;
+        last_end = m_end;
+
+        if m_start == m_end {
+            // 零宽匹配：按 Java 规则前进一个码点再继续搜索，末尾无码点则结束。
+            match text.get(m_end..).and_then(|rest| rest.chars().next()) {
+                Some(ch) => search_start = m_end + ch.len_utf8(),
+                None => break,
+            }
+        } else {
+            search_start = m_end;
+        }
+    }
+
+    out.push_str(text.get(last_end..).unwrap_or(""));
+    Ok(out)
+}
+
+/// 解析一个匹配对应的替换串并追加到输出缓冲。
+///
+/// 形参 `out`：结果输出缓冲；
+/// 形参 `m`：当前匹配，用于取出分组文本并判断分组编号是否合法；
+/// 形参 `replacement`：Java 风格替换串。
+fn append_replacement(
+    out: &mut String,
+    m: &JavaMatch<'_>,
+    replacement: &str,
+) -> Result<(), JavaReplaceError> {
+    let group_count = m.group_count();
+    let mut pos = 0usize;
+    while pos < replacement.len() {
+        let rest = &replacement[pos..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        match ch {
+            // 反斜杠转义：下一字符按字面输出，末尾孤立反斜杠报错。
+            '\\' => {
+                let after = &rest[1..];
+                let Some(escaped) = after.chars().next() else {
+                    return Err(JavaReplaceError::TrailingEscape);
+                };
+                out.push(escaped);
+                pos += 1 + escaped.len_utf8();
+            }
+            '$' => {
+                let after = &rest[1..];
+                let Some(next) = after.chars().next() else {
+                    return Err(JavaReplaceError::BadDollar);
+                };
+                match next {
+                    // `$$` 转义为字面 `$`。
+                    '$' => {
+                        out.push('$');
+                        pos += 2;
+                    }
+                    // `${name}` 形式的分组引用。
+                    '{' => {
+                        let inner = &after[1..];
+                        let Some(close) = inner.find('}') else {
+                            return Err(JavaReplaceError::BadDollar);
+                        };
+                        let name = &inner[..close];
+                        let Some(idx) = m.named_group_index(name) else {
+                            return Err(JavaReplaceError::UnknownGroup(name.to_string()));
+                        };
+                        out.push_str(m.group(idx).unwrap_or(""));
+                        pos += close + 3;
+                    }
+                    // `$` 后接数字：贪心读取数字串，取数值不超过分组总数的
+                    // 最长前缀作为组号，剩余数字按字面输出。
+                    c if c.is_ascii_digit() => {
+                        let run_len = after.bytes().take_while(u8::is_ascii_digit).count();
+                        let digits = &after[..run_len];
+                        let mut best: Option<(usize, usize)> = None;
+                        let mut value = 0usize;
+                        for (i, b) in digits.bytes().enumerate() {
+                            let Some(next) = value
+                                .checked_mul(10)
+                                .and_then(|v| v.checked_add(usize::from(b - b'0')))
+                            else {
+                                break;
+                            };
+                            if next > group_count {
+                                break;
+                            }
+                            value = next;
+                            best = Some((i + 1, value));
+                        }
+                        let Some((prefix_len, idx)) = best else {
+                            return Err(JavaReplaceError::UnknownGroup(digits.to_string()));
+                        };
+                        out.push_str(m.group(idx).unwrap_or(""));
+                        pos += 1 + prefix_len;
+                    }
+                    // `$` 后接 ASCII 字母：读取名称形式的分组引用。
+                    c if c.is_ascii_alphabetic() => {
+                        let name_len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+                        let name = &after[..name_len];
+                        let Some(idx) = m.named_group_index(name) else {
+                            return Err(JavaReplaceError::UnknownGroup(name.to_string()));
+                        };
+                        out.push_str(m.group(idx).unwrap_or(""));
+                        pos += 1 + name_len;
+                    }
+                    _ => return Err(JavaReplaceError::BadDollar),
+                }
+            }
+            // 普通字符直接复制。
+            _ => {
+                out.push(ch);
+                pos += ch.len_utf8();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 按分组引用语法一次性展开表达式（不二次扫描）。
+///
+/// 等价于 token 正则 `\$\$|\$(?:(\d+)|([A-Za-z][A-Za-z0-9]*))`：
+/// `$$` 输出字面 `$`；`$n` 解析失败、超出分组数量或未参与匹配时输出空串；
+/// `$name` 未知或未参与匹配时输出空串；其余字符原样复制（含未被 token 匹配的孤立 `$`）。
+///
+/// 形参 `expr`：含分组引用的表达式；
+/// 形参 `m`：当前匹配，用于按编号或名称读取分组文本。
+pub fn replace_group_refs(expr: &str, m: &JavaMatch<'_>) -> String {
+    let bytes = expr.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &expr[i..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch != '$' {
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let after = &rest[1..];
+        match after.as_bytes().first() {
+            // `$$` → 字面 `$`。
+            Some(b'$') => {
+                out.push('$');
+                i += 2;
+            }
+            // `$n`：解析失败、越界或分组未参与 → 空串。
+            Some(byte) if byte.is_ascii_digit() => {
+                let len = after.bytes().take_while(u8::is_ascii_digit).count();
+                let digits = &after[..len];
+                if let Some(g) = digits
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n <= m.group_count())
+                    .and_then(|n| m.group(n))
+                {
+                    out.push_str(g);
+                }
+                i += 1 + len;
+            }
+            // `$name`：名称未知或分组未参与 → 空串。
+            Some(byte) if byte.is_ascii_alphabetic() => {
+                let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+                let name = &after[..len];
+                if let Some(g) = m.group_named(name) {
+                    out.push_str(g);
+                }
+                i += 1 + len;
+            }
+            // 未构成 token 的 `$` 原样复制。
+            _ => {
+                out.push('$');
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 判断正则表达式是否可编译通过。
+///
+/// 形参 `pattern`：待校验的正则表达式字符串。
+pub fn is_valid_pattern(pattern: &str) -> bool {
+    JavaRegex::compile(pattern).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_support_lookahead_named_groups() {
+        let zero_width = JavaRegex::compile(r"(?=(?<code>\d{4}))").expect("pattern compiles");
+        let m = zero_width.find("AB1234CD").expect("match exists");
+        assert_eq!(m.full(), "");
+        assert_eq!(m.group_named("code"), Some("1234"));
+
+        let consuming = JavaRegex::compile(r"(?=(?<code>\d{4}))\w+").expect("pattern compiles");
+        let m = consuming.find("AB1234CD").expect("match exists");
+        assert_eq!(m.full(), "1234CD");
+        assert_eq!(m.group_named("code"), Some("1234"));
+    }
+
+    #[test]
+    fn should_keep_ascii_character_classes() {
+        let re = JavaRegex::compile(r"^\d+$").expect("pattern compiles");
+        assert!(!re.is_match("١٢٣"));
+        assert!(!re.is_match("１２３"));
+        assert!(re.is_match("123"));
+    }
+
+    #[test]
+    fn should_match_dollar_before_trailing_newline() {
+        let re = JavaRegex::compile("abc$").expect("pattern compiles");
+        assert!(re.is_match("abc\n"));
+    }
+
+    #[test]
+    fn should_replace_with_java_group_syntax() {
+        let re = JavaRegex::compile(r"(\d+)-(\d+)").expect("pattern compiles");
+        assert_eq!(
+            java_replace_all(&re, "12-34", "$2/$1"),
+            Ok("34/12".to_string())
+        );
+
+        let one = JavaRegex::compile(r"(\d+)").expect("pattern compiles");
+        assert_eq!(java_replace_all(&one, "12", "$1x"), Ok("12x".to_string()));
+        assert_eq!(java_replace_all(&one, "12", "$12"), Ok("122".to_string()));
+        assert_eq!(java_replace_all(&one, "12", r"\$1"), Ok("$1".to_string()));
+        assert_eq!(java_replace_all(&one, "12", "$$"), Ok("$".to_string()));
+    }
+
+    #[test]
+    fn should_error_on_unknown_group_in_replace() {
+        let one = JavaRegex::compile(r"(\d+)").expect("pattern compiles");
+        assert!(matches!(
+            java_replace_all(&one, "12", "$9"),
+            Err(JavaReplaceError::UnknownGroup(_))
+        ));
+        assert!(matches!(
+            java_replace_all(&one, "12", "${nope}"),
+            Err(JavaReplaceError::UnknownGroup(_))
+        ));
+        assert_eq!(
+            java_replace_all(&one, "12", "\\"),
+            Err(JavaReplaceError::TrailingEscape)
+        );
+    }
+
+    #[test]
+    fn should_replace_group_refs_like_regex_groups() {
+        let re = JavaRegex::compile(r"(?<a>X)(Y)").expect("pattern compiles");
+        let m = re.find("XY").expect("match exists");
+        assert_eq!(replace_group_refs("$a-$2-$$-$9-$zz", &m), "X-Y-$--");
+    }
+
+    #[test]
+    fn should_report_invalid_patterns() {
+        assert!(!is_valid_pattern("("));
+        assert!(JavaRegex::compile("(").is_err());
+    }
+
+    #[test]
+    fn should_expose_group_metadata_like_java_matcher() {
+        let re = JavaRegex::compile(r"(\d+)-(\d+)").expect("pattern compiles");
+        let m = re.find("12-34").expect("match exists");
+        assert_eq!(m.group_count(), 2);
+        assert_eq!(m.group(0), Some("12-34"));
+        assert_eq!(m.group(1), Some("12"));
+        assert_eq!(m.group(2), Some("34"));
+        assert_eq!(m.group(3), None);
+
+        let none = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        let m = none.find("12").expect("match exists");
+        assert_eq!(m.group_count(), 0);
+        assert_eq!(m.group_named("missing"), None);
+
+        // 未参与匹配的分组返回 None；替换时按空串处理。
+        let alt = JavaRegex::compile(r"(a)|(b)").expect("pattern compiles");
+        let m = alt.find("b").expect("match exists");
+        assert_eq!(m.group(1), None);
+        assert_eq!(m.group(2), Some("b"));
+        assert_eq!(java_replace_all(&alt, "b", "$1$2$0"), Ok("bb".to_string()));
+    }
+
+    #[test]
+    fn should_replace_zero_width_matches_without_looping() {
+        let empty = JavaRegex::compile("").expect("pattern compiles");
+        assert_eq!(java_replace_all(&empty, "ab", "-"), Ok("-a-b-".to_string()));
+
+        // 末尾零宽匹配同样只替换一次并保留原文本。
+        let end = JavaRegex::compile(r"a*").expect("pattern compiles");
+        assert_eq!(java_replace_all(&end, "b", "X"), Ok("XbX".to_string()));
+    }
+
+    #[test]
+    fn should_only_anchor_at_true_string_start_during_global_replace() {
+        let re = JavaRegex::compile("^a").expect("pattern compiles");
+        assert_eq!(java_replace_all(&re, "aa", "X"), Ok("Xa".to_string()));
+
+        let re = JavaRegex::compile("a$").expect("pattern compiles");
+        assert_eq!(java_replace_all(&re, "aa", "X"), Ok("aX".to_string()));
+    }
+
+    #[test]
+    fn should_handle_dollar_zero_and_multi_byte_text() {
+        let re = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        assert_eq!(
+            java_replace_all(&re, "a12b③4", "[$0]"),
+            Ok("a[12]b③[4]".to_string())
+        );
+    }
+
+    #[test]
+    fn should_report_malformed_replacement() {
+        let re = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        assert_eq!(
+            java_replace_all(&re, "12", "$"),
+            Err(JavaReplaceError::BadDollar)
+        );
+        assert_eq!(
+            java_replace_all(&re, "12", "${abc"),
+            Err(JavaReplaceError::BadDollar)
+        );
+        assert_eq!(
+            java_replace_all(&re, "12", "$ "),
+            Err(JavaReplaceError::BadDollar)
+        );
+    }
+
+    #[test]
+    fn should_leave_text_untouched_when_pattern_never_matches() {
+        let re = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        assert_eq!(java_replace_all(&re, "abc", "$9"), Ok("abc".to_string()));
+        let lit = JavaRegex::compile("a").expect("pattern compiles");
+        let m = lit.find("abc").expect("match exists");
+        assert_eq!(replace_group_refs("copied $ x", &m), "copied $ x");
+    }
+}
