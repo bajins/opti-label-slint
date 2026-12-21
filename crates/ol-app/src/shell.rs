@@ -4,12 +4,15 @@
 //! 下一次登录按新角色重新构建导航树。
 
 use std::collections::HashMap;
+use std::env::{current_dir, var_os};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::RwLock;
 
+use image::{ImageFormat, RgbaImage};
 use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{Role, User};
+use open::that as open_url;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::app::{AppWindow, NavRow, PAGE_PLACEHOLDER, SearchResult, show_main_window};
@@ -126,6 +129,11 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         window.on_shell_screenshot(move || take_screenshot(&controller));
     }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_shell_fullscreen(move |fullscreen| set_fullscreen(&controller, fullscreen));
+    }
 }
 
 /// 登录成功后初始化主界面壳：重建会话状态、导航树、用户信息、主题与倒计时。
@@ -170,6 +178,9 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     window.set_shell_theme_dark(preferences.dark);
     window.set_shell_theme_accent(preferences.accent.index());
 
+    // 新会话从非全屏开始，避免上一次会话退出后残留原生全屏。
+    window.set_shell_fullscreen_active(false);
+    window.window().set_fullscreen(false);
     refresh_nav(controller, user.role);
     refresh_countdown(controller);
     window.set_page(PAGE_PLACEHOLDER);
@@ -298,11 +309,7 @@ fn open_homepage(controller: &Rc<StartupController>) {
     if homepage.is_empty() {
         return;
     }
-    // 通过资源管理器打开 URL，避免经 cmd 解释造成命令注入。
-    if let Err(error) = std::process::Command::new("explorer")
-        .arg(homepage)
-        .status()
-    {
+    if let Err(error) = open_url(homepage) {
         eprintln!("打开应用主页失败：{error}");
     }
 }
@@ -328,6 +335,17 @@ fn refresh_countdown(controller: &StartupController) {
             window.set_shell_countdown_level(CountdownLevel::None.index());
             window.set_shell_countdown_visible(false);
         }
+    }
+}
+
+/// 切换原生窗口全屏；HeaderBar 的显示/隐藏由界面侧按同一状态协调。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `fullscreen`：`true` 进入全屏，`false` 退出全屏。
+fn set_fullscreen(controller: &StartupController, fullscreen: bool) {
+    if let Some(window) = controller.window.upgrade() {
+        window.set_shell_fullscreen_active(fullscreen);
+        window.window().set_fullscreen(fullscreen);
     }
 }
 
@@ -391,6 +409,9 @@ fn logout_to_login(controller: &Rc<StartupController>) {
 ///
 /// 形参 `window`：主窗口组件实例。
 fn reset_shell_properties(window: &AppWindow) {
+    // 会话结束时必须退出原生全屏，否则下次进入登录页仍是全屏窗口。
+    window.set_shell_fullscreen_active(false);
+    window.window().set_fullscreen(false);
     window.set_shell_current_page(-1);
     window.set_shell_page_title("".into());
     window.set_shell_nav_rows(ModelRc::new(VecModel::from(Vec::new())));
@@ -413,7 +434,7 @@ fn take_screenshot(controller: &Rc<StartupController>) {
         }
     };
     let (width, height) = (buffer.width(), buffer.height());
-    let Some(image) = image::RgbaImage::from_raw(width, height, buffer.as_bytes().to_vec()) else {
+    let Some(image) = RgbaImage::from_raw(width, height, buffer.as_bytes().to_vec()) else {
         eprintln!("截图数据格式无效");
         return;
     };
@@ -427,21 +448,21 @@ fn take_screenshot(controller: &Rc<StartupController>) {
     let Some(path) = dialog.save_file() else {
         return;
     };
-    if let Err(error) = image.save_with_format(&path, image::ImageFormat::Png) {
+    if let Err(error) = image.save_with_format(&path, ImageFormat::Png) {
         eprintln!("保存截图失败：{error}");
     }
 }
 
 /// 返回当前用户主目录，供截图对话框作为初始目录。
 fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    var_os("USERPROFILE")
+        .or_else(|| var_os("HOME"))
         .map(PathBuf::from)
 }
 
 /// 返回日志目录的绝对路径，供诊断弹窗展示。
 fn log_path() -> String {
-    std::env::current_dir()
+    current_dir()
         .map(|dir| dir.join("logs").display().to_string())
         .unwrap_or_else(|_| "logs".to_owned())
 }

@@ -315,7 +315,7 @@ component ThemeDialog inherits Rectangle {
         }
     }
 
-    FocusScope {
+    dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
 
@@ -452,6 +452,11 @@ component ThemeDialog inherits Rectangle {
             }
         }
     }
+
+    // 弹窗出现时把键盘焦点移入对话框，保证 Esc 能关闭弹窗。
+    init => {
+        dialog-scope.focus();
+    }
 }
 
 // 诊断信息行：左侧标签、右侧取值。
@@ -505,7 +510,7 @@ component DiagnosticsDialog inherits Rectangle {
         }
     }
 
-    FocusScope {
+    dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
 
@@ -574,6 +579,11 @@ component DiagnosticsDialog inherits Rectangle {
             }
         }
     }
+
+    // 弹窗出现时把键盘焦点移入对话框，保证 Esc 能关闭弹窗。
+    init => {
+        dialog-scope.focus();
+    }
 }
 
 export component Shell inherits Rectangle {
@@ -640,6 +650,8 @@ export component Shell inherits Rectangle {
     callback expiry-check();
     // 当前页面截图另存。
     callback screenshot();
+    // 切换原生窗口全屏（true 进入、false 退出）。
+    callback fullscreen-toggle(bool);
     // 切换置顶。
     callback toggled-pin();
     // 最小化。
@@ -667,6 +679,8 @@ export component Shell inherits Rectangle {
     in-out property <bool> diagnostics-visible: false;
     // 用户信息弹层是否可见。
     in-out property <bool> user-popover-visible: false;
+    // 应用级模态弹窗（关闭行为/退出确认）是否可见；可见时全局快捷键让位。
+    in property <bool> modal-visible: false;
 
     // 打开搜索弹窗并清空关键字（重新列出全部页面）。
     function open-search() {
@@ -711,8 +725,8 @@ export component Shell inherits Rectangle {
         height: 100%;
 
         key-pressed(event) => {
-            // 弹窗打开时全局快捷键让位给弹窗。
-            if (!root.search-visible && !root.theme-visible && !root.diagnostics-visible) {
+            // 弹窗或应用级模态打开时全局快捷键让位给弹窗。
+            if (!root.modal-visible && !root.search-visible && !root.theme-visible && !root.diagnostics-visible) {
                 if (event.text == "/") {
                     root.open-search();
                     return accept;
@@ -725,13 +739,17 @@ export component Shell inherits Rectangle {
                     root.screenshot();
                     return accept;
                 }
+                // F11 切换原生全屏并隐藏 HeaderBar；再次按下退出。
+                if (event.text == Key.F11) {
+                    root.fullscreen = !root.fullscreen;
+                    root.fullscreen-toggle(root.fullscreen);
+                    return accept;
+                }
             }
-            if (event.text == Key.F11) {
-                root.fullscreen = !root.fullscreen;
-                return accept;
-            }
+            // Esc 退出全屏（弹窗内的 Esc 由弹窗自身优先处理）。
             if (root.fullscreen && event.text == Key.Escape) {
                 root.fullscreen = false;
+                root.fullscreen-toggle(false);
                 return accept;
             }
             return reject;
@@ -914,6 +932,12 @@ export component Shell inherits Rectangle {
     }
     changed user-popover-visible => {
         if (!root.user-popover-visible) {
+            shortcut-scope.focus();
+        }
+    }
+    // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层。
+    changed modal-visible => {
+        if (!root.modal-visible) {
             shortcut-scope.focus();
         }
     }

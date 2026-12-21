@@ -40,6 +40,7 @@ rfd = "0.18"
 arboard = "3.7"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+open = "5"
 
 [workspace.lints.clippy]
 all = "deny"

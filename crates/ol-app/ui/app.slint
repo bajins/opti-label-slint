@@ -301,6 +301,8 @@ export component AppWindow inherits Window {
     in property <string> shell-api-status: "未启动";
     in property <bool> shell-theme-dark: false;
     in property <int> shell-theme-accent: 0;
+    // 主界面是否处于原生全屏：全屏时关闭/退出确认弹窗覆盖整个窗口。
+    in-out property <bool> shell-fullscreen-active: false;
 
     // 置顶按钮点击。
     callback toggled-pin();
@@ -361,6 +363,8 @@ export component AppWindow inherits Window {
     callback shell-expiry-check();
     // 主界面：当前页面截图另存。
     callback shell-screenshot();
+    // 主界面：切换原生窗口全屏。
+    callback shell-fullscreen(bool);
 
     title: "图码通";
     background: Theme.bg;
@@ -563,6 +567,7 @@ export component AppWindow inherits Window {
                 search-results: root.shell-search-results;
                 pref-dark: root.shell-theme-dark;
                 pref-accent: root.shell-theme-accent;
+                modal-visible: root.close-action-dialog-visible || root.confirm-exit-visible;
 
                 nav-select(page) => {
                     root.shell-nav-select(page);
@@ -591,6 +596,9 @@ export component AppWindow inherits Window {
                 screenshot => {
                     root.shell-screenshot();
                 }
+                fullscreen-toggle(fullscreen) => {
+                    root.shell-fullscreen(fullscreen);
+                }
                 toggled-pin => {
                     root.toggled-pin();
                 }
@@ -609,25 +617,47 @@ export component AppWindow inherits Window {
             }
 
             // 关闭行为选择弹窗（模态）：只覆盖内容区，标题栏始终可交互。
-            if close-action-dialog-visible : CloseActionDialog {
-                hide-to-tray => {
-                    root.close-hide-to-tray();
-                }
-                choose-exit => {
-                    root.close-choose-exit();
-                }
-                cancel => {
-                    root.close-cancel();
+            // 主界面的 HeaderBar 位于页面内容顶部，主界面打开时让出顶部 40px，
+            // 保证关闭弹窗期间标题栏 ✕ 仍可点击。
+            if close-action-dialog-visible : Rectangle {
+                y: page == 10 && !root.shell-fullscreen-active ? 40px : 0px;
+                width: parent.width;
+                height: parent.height - (page == 10 && !root.shell-fullscreen-active ? 40px : 0px);
+                background: transparent;
+
+                CloseActionDialog {
+                    width: 100%;
+                    height: 100%;
+
+                    hide-to-tray => {
+                        root.close-hide-to-tray();
+                    }
+                    choose-exit => {
+                        root.close-choose-exit();
+                    }
+                    cancel => {
+                        root.close-cancel();
+                    }
                 }
             }
 
             // 退出确认弹窗（模态）：只覆盖内容区，标题栏始终可交互。
-            if confirm-exit-visible : ConfirmExitDialog {
-                confirmed => {
-                    root.confirm-exit-accept();
-                }
-                cancelled => {
-                    root.confirm-exit-cancel();
+            if confirm-exit-visible : Rectangle {
+                y: page == 10 && !root.shell-fullscreen-active ? 40px : 0px;
+                width: parent.width;
+                height: parent.height - (page == 10 && !root.shell-fullscreen-active ? 40px : 0px);
+                background: transparent;
+
+                ConfirmExitDialog {
+                    width: 100%;
+                    height: 100%;
+
+                    confirmed => {
+                        root.confirm-exit-accept();
+                    }
+                    cancelled => {
+                        root.confirm-exit-cancel();
+                    }
                 }
             }
         }

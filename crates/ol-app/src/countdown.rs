@@ -53,17 +53,12 @@ pub fn header_countdown(
     now_utc: DateTime<Utc>,
     license: &LicenseValidator,
 ) -> Option<CountdownText> {
-    // 试用中：按本地时间精确到秒刷新，始终黄色预警（到期当刻转红一次）。
+    // 试用中：按本地时间精确到秒刷新，始终黄色预警；到期后由下方过期分支转红。
     if !license.is_valid() && license.is_trial_active() {
         let expiry = license.get_trial_expiry()?;
-        let level = if now_local >= expiry {
-            CountdownLevel::Danger
-        } else {
-            CountdownLevel::Warning
-        };
         return Some(CountdownText {
             text: format_trial_remaining(now_local, expiry),
-            level,
+            level: CountdownLevel::Warning,
         });
     }
 

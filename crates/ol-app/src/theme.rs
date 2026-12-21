@@ -5,6 +5,7 @@
 //! 启动时读取并在窗口创建后立即应用，避免首帧闪烁。
 
 use std::fs;
+use std::io::{Error, Result};
 use std::path::Path;
 
 use serde_json::Value;
@@ -144,14 +145,14 @@ pub fn load_preferences(data_dir: &Path) -> ThemePreferences {
 ///
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `preferences`：待保存的主题偏好。
-pub fn save_preferences(data_dir: &Path, preferences: &ThemePreferences) -> std::io::Result<()> {
+pub fn save_preferences(data_dir: &Path, preferences: &ThemePreferences) -> Result<()> {
     fs::create_dir_all(data_dir)?;
     let value = serde_json::json!({
         "dark": preferences.dark,
         "accent": preferences.accent.as_key(),
         "scale": preferences.scale,
     });
-    let text = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
+    let text = serde_json::to_string_pretty(&value).map_err(Error::other)?;
     fs::write(data_dir.join(PREFERENCES_FILE), text)
 }
 

@@ -280,6 +280,19 @@ mod tests {
     }
 
     #[test]
+    fn should_roundtrip_page_index_and_title() {
+        for page in PageId::ALL {
+            assert_eq!(PageId::from_index(page.index()), Some(page));
+            assert_eq!(
+                PageId::from_index(page.index()).map(PageId::title),
+                Some(page.title())
+            );
+        }
+        assert_eq!(PageId::from_index(-1), None);
+        assert_eq!(PageId::from_index(PageId::ALL.len() as i32), None);
+    }
+
+    #[test]
     fn should_search_visible_pages_by_title() {
         let results = search_items(Role::Operator, "查询");
         assert_eq!(
