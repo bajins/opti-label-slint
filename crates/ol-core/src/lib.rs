@@ -3,3 +3,4 @@
 //! 模块随后续实现任务逐步加入。
 
 pub mod error;
+pub mod javacompat;
