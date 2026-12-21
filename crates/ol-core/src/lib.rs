@@ -12,3 +12,5 @@ mod fingerprint_win;
 pub mod javacompat;
 pub mod license;
 pub mod license_service;
+pub mod model;
+pub mod service;

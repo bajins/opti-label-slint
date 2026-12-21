@@ -1,4 +1,4 @@
-//! SQLCipher 数据层：数据库名校验、打开校验、连接池与结构迁移。
+//! SQLCipher 数据层：数据库名校验、打开校验、连接池、结构迁移与仓储。
 //!
 //! 核心逻辑：所有池连接在取得时先执行 `PRAGMA key` 解锁 SQLCipher，再启用外键、
 //! 忙等待与 `synchronous=NORMAL`；打开数据库前用临时直连做一次解密校验，
@@ -7,9 +7,13 @@
 
 mod migrations;
 
+pub mod repo_system_config;
+pub mod repo_users;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use chrono::Local;
 use r2d2::{CustomizeConnection, Pool};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, ErrorCode};
@@ -178,6 +182,11 @@ pub fn has_enabled_admin(conn: &Connection) -> Result<bool, DbError> {
         |row| row.get(0),
     )
     .map_err(classify_sqlite)
+}
+
+/// 生成 `YYYY-MM-DD HH:MM:SS` 格式的本地时间文本，用作审计时间。
+pub(crate) fn now_timestamp() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// 在直连上启用 WAL 日志模式；WAL 会持久化到数据库文件，后续连接无需重复设置。

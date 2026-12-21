@@ -4,10 +4,9 @@
 //! 成功后记录版本与应用时间。当前仅版本 1：按数据契约创建 11 张业务表（统一
 //! BaseEntity 审计列、唯一约束、外键级联），并仅在缺失时写入 6 条目标字段种子。
 
-use chrono::Local;
 use rusqlite::{Connection, Transaction, params};
 
-use super::{DbError, classify_sqlite};
+use super::{DbError, classify_sqlite, now_timestamp};
 
 /// 当前支持的最高迁移版本。
 const LATEST_VERSION: i64 = 1;
@@ -240,9 +239,4 @@ fn seed_fields(tx: &Transaction<'_>, now: &str) -> Result<(), DbError> {
         .map_err(classify_sqlite)?;
     }
     Ok(())
-}
-
-/// 生成 `YYYY-MM-DD HH:MM:SS` 格式的本地时间文本。
-fn now_timestamp() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
