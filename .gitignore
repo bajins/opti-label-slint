@@ -1,0 +1,8 @@
+/target
+/data
+/logs
+/license-keypair
+/spikes/*/target
+*.pdb
+.idea/
+/vendor/oneocr-rs/target

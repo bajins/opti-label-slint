@@ -1,0 +1,9 @@
+[package]
+name = "ol-license-issuer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

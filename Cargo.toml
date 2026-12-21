@@ -1,0 +1,47 @@
+# 工作区根配置：统一 edition/版本与依赖版本表，后续成员通过 `dep.workspace = true` 引用。
+# `ol-app` 成员在 Task 14 创建时加入。
+[workspace]
+resolver = "2"
+members = ["crates/ol-core", "crates/ol-license-issuer"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+
+[workspace.dependencies]
+slint = "1.19.1"
+slint-build = "1.19.1"
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+r2d2_sqlite = "0.38"
+r2d2 = "0.8"
+pcre2 = "0.2"
+rsa = "0.10"
+aes-gcm = "0.11"
+sha2 = "0.11"
+base64 = "0.23"
+bcrypt = "0.19"
+chrono = "0.4"
+flate2 = "1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+thiserror = "2"
+windows = "0.62"
+fs2 = "0.4"
+tray-icon = "0.28"
+muda = "0.22"
+rfd = "0.18"
+arboard = "3.7"
+hex = "0.4"
+
+[workspace.lints.clippy]
+all = "deny"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# 依赖版本表按计划一次性钉死，成员 crate 随后续任务逐步引用，故关闭“未使用 workspace 依赖”告警。
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
