@@ -14,3 +14,5 @@
 | P-08 | ZBar 二维兜底（QR/SQCode）若 zbar crate 不可行则缺失 | 依赖评估后定 | 待评估 |
 | P-09 | Excel 公式求值若 calamine 缓存值不足则部分公式不重算 | 库能力差异 | 待评估 |
 | P-10 | 源 `LicenseActivationView` 首屏文案顺序等已知小怪癖按源保留 | 对齐原版 | 已签收（设计） |
+| P-11 | 正则行终止符语义：Java 默认 `$` 匹配 CR/CRLF/NEL/U+2028 前且 `.` 不匹配这些字符；pcre2 0.2 默认 newline=LF（crate 仅暴露 ANYCRLF），`$`/`.` 对 CR、U+2028 等行为不同 | 正则引擎默认差异；P2 规则匹配前用 Java Golden 夹具核对，必要时经 pcre2-sys 设置 `PCRE2_NEWLINE_ANY` | 待 P2 评估（2026-12-21 Java 25 实测确认差异） |
+| P-12 | 零宽正则全局替换的推进单位：Java 按 UTF-16 码元推进可拆开代理对；Rust `String` 无法表示孤立代理，按 Unicode 码点推进 | 语言字符串表示差异；仅影响非 BMP 文本上的零宽匹配替换 | 待 P6 签收 |
