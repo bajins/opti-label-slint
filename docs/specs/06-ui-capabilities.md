@@ -1,0 +1,107 @@
+# Slint UI 能力矩阵与控件契约
+
+> 来源：设计审核 UI M7/M8/M9、架构 M8 修订。Slint 1.19.1 + Rust。所有自建控件位于 `ui/widgets/`，状态与逻辑在 Rust 视图模型。
+
+## 1. 窗口与无边框
+
+- Slint 主窗口 `no-frame: true`，自绘标题栏 40px（左：用户/倒计时；中：应用名；右：置顶/最小化/最大化/关闭，46×38 按钮）。
+- **拖动**：标题栏 TouchArea 触发 `window.drag_window()`（Slint 1.19 Window API；底层 winit）。无该 API 时回退 Win32 `ReleaseCapture + SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`（`windows` crate）。
+- **边缘缩放**：主窗口用 `windows` crate `SetWindowSubclass` 处理 `WM_NCHITTEST`，在非最大化时对 8px 边缘返回 `HTLEFT/HTRIGHT/HTTOP/...` 实现原生缩放；`WM_GETMINMAXINFO` 约束最小 1024×680。
+- **双击标题栏**：切换最大化/还原（Slint `window.set_maximized`）。
+- **最大化视觉边界**：使用当前显示器工作区（`MonitorFromWindow` + `GetMonitorInfo`），避免遮挡任务栏；最大化时正确切换图标。
+- **F11**：全屏（隐藏标题栏 + `set_fullscreen(true)`）；ESC 退出全屏。
+- **关闭拦截**：Slint `Window::on_close_requested` 返回 `CloseRequestResponse::HideWindow` 并按 `WindowCloseHandler` 逻辑处理；启动期页面直接退出进程；弹窗打开时标题栏 ✕ 仍响应（先关弹窗或触发主关闭策略按源语义）。
+- **置顶**：`set_always_on_top(bool)`。
+- 系统属性 `server.port` 无对应：Rust 用环境变量 `OPTILABEL_SERVER_PORT` / CLI `--server-port` > `data/optilabel.yml` > 内置默认 8080。
+
+## 2. 托盘（tray-icon + muda）
+
+- `tray-icon 0.28`（独立事件处理器）+ `muda` 右键圆角菜单（显示主界面 / 退出）。
+- 左键单击：`slint::invoke_from_event_loop` 显示并聚焦主窗口（`set_minimized(false)` + `show()` + `set_focus()`）。
+- 退出：执行统一 shutdown（停监控/队列/服务）后退出。
+- 不支持托盘时静默跳过。启动即安装；隐藏到托盘 = `hide()`（不退出事件循环）。
+
+## 3. 自建控件库（`ui/widgets/`）
+
+| 控件 | 契约 |
+|---|---|
+| Button / IconButton | variant：primary/secondary/outline/danger/ghost；small(26px) 与常规(32px)；hover/pressed/disabled/focus-ring；手型光标 |
+| Input / PasswordInput / TextArea | 占位符、错误红框、眼睛切换（PasswordInput）、Enter 提交回调、`accessible-label` |
+| ComboBox | 可搜索变体（过滤下拉）、`label (value)` 项渲染、自定义提示项、空值 |
+| CheckBox / Switch / Radio | 标准 |
+| Tabs | 标签页组件（详情页/设计器左侧/右侧） |
+| Table（PaginatedTableView） | 见 §4 |
+| DialogHost | 见 §5 |
+| ToastHost | 右上角通知栈；info/success 3s、warning 6s、error 8s；长文案按 8 字/秒+1s 延长，上限 15s；悬停暂停；手动关闭；层级高于弹窗 |
+| Tooltip | 自建浮层：悬停 500ms 显示，用于截断文本与表头提示；避免系统 WM_SETCURSOR 闪烁 |
+| ContextMenu | 右键浮层（编辑/复制/复制表名/复制单元格）；键盘上下/Enter/Esc |
+| Splitters | 可拖动分隔（识别中心 0.6/0.4、数据库查询 0.3） |
+| ImageView | contain 适配 + 可选缩放/平移（ImagePreviewDialog 用 1.0–5.0 步进 1.15、拖拽 clamp、双击复位） |
+| Spinner / ProgressRing / Skeleton | 加载态 |
+| Tag / Badge / StatusDot / Card / TitledPanel | 展示类 |
+
+- 所有可交互控件支持键盘焦点与 `accessibility-role`/`accessibility-label`；焦点环可见。
+- 图标：内嵌 SVG 图标集（`assets/icons/`）。
+
+## 4. 表格（PaginatedTableView）
+
+- 首列勾选（40px；表头三态全选）；业务列按 `minWidth` 比例平铺、禁止拖拽调宽；横向滚动。
+- 服务端分页：`PageQuery{pageIndex 0-based, pageSize∈{10,20,50,100}, sort(单列, key, asc/desc), filters}`；默认 `updated_at DESC`；底栏：左「未选中/已选中 N 项」；右「共 N 条 每页[..] 首页/上页 第 X/Y 页 下页/尾页 页码输入跳转」。
+- 翻页/改页大小/排序 → 清空选中并重查；**当前页删空且非首页 → 自动回退重查**（页码减一）。
+- 行：固定行高（默认 32，OcrLog 一致）；双击=查看；右键=编辑/复制（可空）；截断文本悬停 500ms Tooltip。
+- 列类型：文本、时间（`yyyy-MM-dd HH:mm:ss`）、启用（已启用/已禁用）、状态（成功绿/失败红居中）、数字居中。
+- 空态占位文案；加载中 Skeleton。
+
+## 5. 弹窗栈（DialogHost）
+
+- 实现：主窗口最上层 overlay（Stack）；每个弹窗为独立 Slint 组件实例，通过 Rust `DialogState` 驱动；嵌套/多层后开在上，关闭销毁该层。
+- 模态遮罩；`persistent=true`（默认）点击遮罩/Esc 不关闭，仅按钮关闭；SearchDialog/ThemeDialog 允许点击遮罩/Esc 关闭。
+- 按钮区右下对齐；默认按钮 Enter 触发、取消按钮 Esc 触发；危险确认（DANGER_CONFIRM）**取消为默认且初始焦点**、红色按钮非默认、带警示横幅。
+- 初始焦点、焦点陷阱（Tab 圈闭）、关闭后焦点归还。
+- 类型：
+  - `FormDialog`：标题+表单+「确认/取消」；查看模式「关闭/编辑」（可切编辑）；宽 480 可配（Sup/User 560、关联供应商 600、模板 520）。
+  - `MessageDialog`：ERROR/WARNING/CONFIRM（取消/确认）/DANGER_CONFIRM；可折叠 detail。
+  - `SearchDialog`（600×600）：输入即过滤，结果 `父分组 › 页面名`，↓/Enter/双击/「打开」导航。
+  - `ImagePreviewDialog`：标题=文件名，无 footer。
+  - `AboutDialog`（宽 420）：应用名、版本、OS、Rust 版本、授权状态、到期时间、首次启动。
+  - 专用：CloseActionDialog、ThemeDialog（3 列缩略图）、PrintDialog（Chrome 式：左参数 300px + 右预览 544×420，防抖 300ms）、RuleGen 工作台（全幅 90%）。
+
+## 6. 外部能力 crate
+
+| 能力 | crate |
+|---|---|
+| 文件/文件夹选择 | `rfd`（同步 FileDialog/DirectoryDialog；过滤、初始目录、默认文件名） |
+| 剪贴板 | `arboard` |
+| 打开 URL/目录 | `open` |
+| 拼音搜索（全拼+首字母） | `pinyin`（导航搜索：名称/类名/关键词/拼音） |
+| 截图保存（Ctrl+W） | Slint `Window::take_snapshot()` → `image` 编码 PNG → `rfd` 另存（初始目录 `user.home`，默认名 `snapshot.png`） |
+| 托盘 | `tray-icon` + `muda` |
+| 系统字体枚举 | `fontdb`（打印字体回退与 UI 字体） |
+
+## 7. 快捷键与隐藏入口
+
+| 键 | 作用域 | 行为 |
+|---|---|---|
+| `/` | 主界面（焦点不在输入框） | 打开 SearchDialog |
+| Ctrl+T | 主界面 | 打开 ThemeDialog |
+| Ctrl+W | 主界面 | 当前页面截图另存 PNG |
+| F11 / Esc | 全屏切换 / 退出全屏 | 主界面 |
+| Ctrl+Z/Y、Ctrl+C/V、Ctrl+D、Delete、方向键(Shift) | 设计器画布聚焦时 | 见设计器规格 |
+| Ctrl+F1 或 3 秒内鼠标 右右左右 | 仅登录页 | 打开开发者界面（密码见 01 规格） |
+| Enter | 登录/表单提交 | 默认按钮 |
+
+- 焦点在文本输入/下拉中时 `/`、方向键等不触发全局快捷键（设计器同规则）。
+
+## 8. 主题与缩放
+
+- 主题 token 全局结构 `Theme`（`ui/theme.slint`）：colors（bg/surface/border/text/muted/primary/primary-hover/danger/warning/success）、radius、spacing、font-size、row-height；组件仅引用 token。
+- 浅色/深色 + 强调色 + 内置主题（Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark）；持久化到 `data/preferences.json`（或配置目录），启动应用；ThemeDialog 点击即切换。
+- UI 缩放：保留离散档 50/75/80/90/100/110/125/150/175/200，作用于全局字号与间距 token（Rust 计算 scale 注入 Theme）；即时生效即可，无需重启。
+- UI 字体：打包 Inter（assets/fonts/Inter，OFL 授权）作为应用字体；打印字体目录为 `data/fonts`（见打印规格）。
+- 登录页/主窗口切换 750ms 淡入淡出可简化为 150–300ms 淡入；不要求与源慢动画一致。
+
+## 9. 会话域与页面缓存
+
+- 主界面在每次登录成功后新建（`AppWindow::new(session)`），登出/授权到期（`enforce_license_expiry`）时销毁窗口、清会话、停止监控、丢弃所有页面缓存与编辑态；导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
+- `cacheable` 页面（识别中心、标签模板、打印模板）仅在当前会话内常驻；会话结束即释放。
+- 登出流程：清空 `UserSession` → 关闭主窗口 → 显示登录页（试用模式保留返回箭头）。
