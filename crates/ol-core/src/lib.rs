@@ -5,4 +5,8 @@
 pub mod crypto;
 pub mod dbpass;
 pub mod error;
+pub mod fingerprint;
+#[cfg(windows)]
+mod fingerprint_win;
 pub mod javacompat;
+pub mod license;
