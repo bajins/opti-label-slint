@@ -1,0 +1,198 @@
+// 数据库初始化页：九项表单（数据库、文件加密、管理员三组），密码带显示切换。
+// 标题固定在卡片顶部，表单区域可滚动；校验与初始化结果由 Rust 侧通过属性传入。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Card } from "../widgets/card.slint";
+import { Input } from "../widgets/input.slint";
+
+export component DbSetupPage inherits Rectangle {
+    in-out property <string> db-name: "optilabel";
+    in-out property <string> db-user;
+    in-out property <string> db-password;
+    in-out property <string> confirm-db-password;
+    in-out property <string> file-password;
+    in-out property <string> confirm-file-password;
+    in-out property <string> admin-username;
+    in-out property <string> admin-password;
+    in-out property <string> confirm-admin-password;
+    // 校验或初始化失败提示。
+    in property <string> error-text;
+    // 初始化成功提示。
+    in property <bool> success: false;
+    // 初始化进行中：禁用表单，避免重复提交。
+    in property <bool> busy: false;
+
+    // 提交初始化。
+    callback submit();
+
+    background: Theme.bg;
+
+    Card {
+        width: 560px;
+        height: parent.height - 48px;
+        x: (parent.width - self.width) / 2;
+        y: 24px;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            Text {
+                text: "数据库初始化配置";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                interactive: true;
+                // 内容宽度固定为卡片内宽，避免与布局收缩相互依赖形成绑定循环。
+                content-width: 520px;
+                content-height: form.preferred-height;
+
+                form := VerticalLayout {
+                    width: 520px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "数据库名称";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.db-name;
+                        placeholder: "请输入数据库名称";
+                        label: "数据库名称";
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "数据库账户";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.db-user;
+                        placeholder: "请输入数据库账户";
+                        label: "数据库账户";
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "数据库密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.db-password;
+                        placeholder: "请输入数据库密码";
+                        label: "数据库密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "确认数据库密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.confirm-db-password;
+                        placeholder: "请再次输入数据库密码";
+                        label: "确认数据库密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "文件加密密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.file-password;
+                        placeholder: "请输入文件加密密码";
+                        label: "文件加密密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "确认文件加密密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.confirm-file-password;
+                        placeholder: "请再次输入文件加密密码";
+                        label: "确认文件加密密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "管理员用户名";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.admin-username;
+                        placeholder: "请输入管理员用户名";
+                        label: "管理员用户名";
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "管理员密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.admin-password;
+                        placeholder: "请输入管理员密码";
+                        label: "管理员密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    Text {
+                        text: "确认管理员密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                    Input {
+                        text <=> root.confirm-admin-password;
+                        placeholder: "请再次输入管理员密码";
+                        label: "确认管理员密码";
+                        password: true;
+                        enabled: !root.busy;
+                    }
+
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        color: Theme.danger;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
+                    }
+
+                    if root.success : Text {
+                        text: "数据库初始化成功！";
+                        color: Theme.success;
+                        font-size: Theme.font-size-md;
+                    }
+
+                    Button {
+                        text: root.busy ? "初始化中..." : "初始化数据库";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.submit();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

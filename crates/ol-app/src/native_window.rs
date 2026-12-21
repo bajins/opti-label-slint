@@ -16,10 +16,10 @@ mod platform {
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT,
-        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, IsZoomed, MINMAXINFO,
-        SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos, WM_GETMINMAXINFO,
-        WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        GetCursorPos, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+        IsZoomed, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+        SetForegroundWindow, SetWindowPos, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN,
     };
 
     /// 窗口子类化标识；单窗口应用使用固定值即可。
@@ -54,6 +54,17 @@ mod platform {
             _ => Err(AppError::internal(
                 "当前窗口不是 Win32 窗口，无法安装原生窗口行为",
             )),
+        }
+    }
+
+    /// 返回主屏分辨率（物理像素）；查询失败时回退 1920×1080。
+    pub fn primary_screen_size() -> (u32, u32) {
+        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        if width > 0 && height > 0 {
+            (width as u32, height as u32)
+        } else {
+            (1920, 1080)
         }
     }
 
@@ -252,6 +263,11 @@ mod platform {
         Err(AppError::internal("当前平台不支持原生窗口行为"))
     }
 
+    /// 非 Windows 平台返回与 1200×800 初始窗口对应的虚拟主屏分辨率。
+    pub fn primary_screen_size() -> (u32, u32) {
+        (1600, 1000)
+    }
+
     /// 非 Windows 平台的拖动为空操作。
     ///
     /// - `_hwnd`：窗口句柄（未使用）。
@@ -272,5 +288,6 @@ mod platform {
 }
 
 pub use platform::{
-    focus_window, install_window_behaviors, set_always_on_top, start_drag, window_hwnd,
+    focus_window, install_window_behaviors, primary_screen_size, set_always_on_top, start_drag,
+    window_hwnd,
 };

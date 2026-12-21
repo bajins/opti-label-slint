@@ -3,6 +3,10 @@
 
 import { Theme } from "theme.slint";
 import { LoadingPage } from "pages/loading.slint";
+import { LicensePage } from "pages/license.slint";
+import { DbSetupPage } from "pages/db_setup.slint";
+import { LoginPage } from "pages/login.slint";
+import { DeveloperPage } from "pages/developer.slint";
 import { TitleBar } from "widgets/title_bar.slint";
 import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
@@ -222,7 +226,7 @@ component ConfirmExitDialog inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    // 启动流页面编号；0 为加载页。
+    // 启动流页面编号；0 加载页、1 许可证激活、2 数据库初始化、3 登录、4 开发者、9 启动错误、10 主界面占位。
     in-out property <int> page: 0;
     // 窗口是否已置顶。
     in-out property <bool> pinned: false;
@@ -230,6 +234,48 @@ export component AppWindow inherits Window {
     in-out property <bool> close-action-dialog-visible: false;
     // 退出确认弹窗是否可见。
     in-out property <bool> confirm-exit-visible: false;
+    // 是否处于试用模式（登录页显示返回许可证激活页的箭头）。
+    in-out property <bool> trial-mode: false;
+    // 启动错误页标题与内容。
+    in-out property <string> startup-error-title: "启动失败";
+    in-out property <string> startup-error-text;
+
+    // 许可证激活页状态。
+    in-out property <string> license-fingerprint;
+    in-out property <bool> license-copied: false;
+    in-out property <string> license-status-text;
+    in-out property <bool> license-status-visible: false;
+    in-out property <string> license-error-text;
+    in-out property <bool> license-trial-enabled: false;
+
+    // 数据库初始化表单与状态。
+    in-out property <string> db-name: "optilabel";
+    in-out property <string> db-user;
+    in-out property <string> db-password;
+    in-out property <string> confirm-db-password;
+    in-out property <string> file-password;
+    in-out property <string> confirm-file-password;
+    in-out property <string> admin-username;
+    in-out property <string> admin-password;
+    in-out property <string> confirm-admin-password;
+    in-out property <string> db-setup-error-text;
+    in-out property <bool> db-setup-success: false;
+    in-out property <bool> db-setup-busy: false;
+
+    // 登录页状态。
+    in-out property <string> login-username;
+    in-out property <string> login-password;
+    in-out property <string> login-error-text;
+
+    // 开发者验证页状态。
+    in-out property <string> developer-password;
+    in-out property <string> developer-error-text;
+    in-out property <bool> developer-verified: false;
+    in-out property <string> developer-db-name;
+    in-out property <string> developer-db-user;
+    in-out property <string> developer-db-password;
+    in-out property <string> developer-file-password;
+    in-out property <string> developer-db-path;
 
     // 置顶按钮点击。
     callback toggled-pin();
@@ -251,6 +297,26 @@ export component AppWindow inherits Window {
     callback confirm-exit-accept();
     // 退出确认：取消退出。
     callback confirm-exit-cancel();
+    // 复制机器指纹。
+    callback copy-fingerprint();
+    // 导入授权文件。
+    callback import-license();
+    // 进入试用。
+    callback enter-trial();
+    // 从登录页返回许可证激活页。
+    callback back-to-license();
+    // 提交数据库初始化。
+    callback submit-db-setup();
+    // 提交登录。
+    callback submit-login();
+    // 登录页鼠标按键事件：0 左键、1 右键。
+    callback login-mouse-button(int);
+    // 打开开发者验证页。
+    callback open-developer();
+    // 提交开发者密码。
+    callback submit-developer();
+    // 从开发者验证页返回登录页。
+    callback back-to-login();
 
     title: "图码通";
     background: Theme.bg;
@@ -292,6 +358,150 @@ export component AppWindow inherits Window {
             if page == 0 : LoadingPage {
                 width: parent.width;
                 height: parent.height;
+            }
+
+            // 许可证激活页。
+            if page == 1 : LicensePage {
+                width: parent.width;
+                height: parent.height;
+
+                fingerprint: root.license-fingerprint;
+                copied: root.license-copied;
+                status-text: root.license-status-text;
+                status-visible: root.license-status-visible;
+                error-text: root.license-error-text;
+                trial-enabled: root.license-trial-enabled;
+
+                copy-fingerprint => {
+                    root.copy-fingerprint();
+                }
+                import-license => {
+                    root.import-license();
+                }
+                enter-trial => {
+                    root.enter-trial();
+                }
+            }
+
+            // 数据库初始化页。
+            if page == 2 : DbSetupPage {
+                width: parent.width;
+                height: parent.height;
+
+                db-name <=> root.db-name;
+                db-user <=> root.db-user;
+                db-password <=> root.db-password;
+                confirm-db-password <=> root.confirm-db-password;
+                file-password <=> root.file-password;
+                confirm-file-password <=> root.confirm-file-password;
+                admin-username <=> root.admin-username;
+                admin-password <=> root.admin-password;
+                confirm-admin-password <=> root.confirm-admin-password;
+                error-text: root.db-setup-error-text;
+                success: root.db-setup-success;
+                busy: root.db-setup-busy;
+
+                submit => {
+                    root.submit-db-setup();
+                }
+            }
+
+            // 登录页。
+            if page == 3 : LoginPage {
+                width: parent.width;
+                height: parent.height;
+
+                username <=> root.login-username;
+                password <=> root.login-password;
+                error-text: root.login-error-text;
+                trial-mode: root.trial-mode;
+
+                submit => {
+                    root.submit-login();
+                }
+                back-to-license => {
+                    root.back-to-license();
+                }
+                open-developer => {
+                    root.open-developer();
+                }
+                mouse-button(code) => {
+                    root.login-mouse-button(code);
+                }
+            }
+
+            // 开发者验证页。
+            if page == 4 : DeveloperPage {
+                width: parent.width;
+                height: parent.height;
+
+                password <=> root.developer-password;
+                error-text: root.developer-error-text;
+                verified: root.developer-verified;
+                db-name: root.developer-db-name;
+                db-user: root.developer-db-user;
+                db-password: root.developer-db-password;
+                file-password: root.developer-file-password;
+                db-path: root.developer-db-path;
+
+                submit => {
+                    root.submit-developer();
+                }
+                back => {
+                    root.back-to-login();
+                }
+            }
+
+            // 启动错误页（单实例冲突、启动异常等）：关闭窗口即退出程序。
+            if page == 9 : Rectangle {
+                background: Theme.bg;
+
+                VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+
+                    Card {
+                        width: 480px;
+                        height: startup-error-layout.preferred-height + 40px;
+
+                        startup-error-layout := VerticalLayout {
+                            x: 20px;
+                            y: 20px;
+                            width: parent.width - 40px;
+                            height: parent.height - 40px;
+                            spacing: 12px;
+
+                            Text {
+                                text: root.startup-error-title;
+                                color: Theme.text;
+                                font-size: 18px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: root.startup-error-text;
+                                color: Theme.muted;
+                                font-size: Theme.font-size-md;
+                                wrap: word-wrap;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 主界面占位页：登录成功后进入，后续任务替换为主壳。
+            if page == 10 : Rectangle {
+                background: Theme.bg;
+
+                Text {
+                    text: "页面施工中";
+                    color: Theme.muted;
+                    font-size: 20px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
 
             // 关闭行为选择弹窗（模态）：只覆盖内容区，标题栏始终可交互。

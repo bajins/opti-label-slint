@@ -1,22 +1,36 @@
-//! Opti-Label 桌面端入口：创建无边框主窗口，安装原生窗口行为与系统托盘后进入事件循环。
+//! Opti-Label 桌面端入口：初始化日志与单实例守卫，创建无边框主窗口，
+//! 执行启动判定（许可证 → 数据库 → 登录），安装系统托盘后进入事件循环。
 
 mod app;
 mod close_handler;
+mod context;
 mod native_window;
+mod pages;
+mod session;
+mod startup;
 mod theme;
 mod tray;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::Duration;
 
+use ol_core::config::load_config;
+use ol_core::fingerprint::collect_hardware_fingerprint;
+use ol_core::logging::init_logging;
+use ol_core::single_instance::{InstanceError, try_acquire};
 use slint::ComponentHandle;
 
-use app::{AppWindowUi, PAGE_LOADING};
+use app::{AppWindowUi, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PAGE_LOADING, PAGE_STARTUP_ERROR};
+use context::build_context;
+use pages::StartupController;
 
-/// 窗口最小宽度（逻辑像素），同时作为原生窗口最小尺寸。
-const MIN_WINDOW_WIDTH: u32 = 1024;
+/// 应用数据目录，与源项目保持一致。
+const DATA_DIR: &str = "data";
 
-/// 窗口最小高度（逻辑像素），同时作为原生窗口最小尺寸。
-const MIN_WINDOW_HEIGHT: u32 = 680;
+/// 日志目录，与源项目保持一致。
+const LOG_DIR: &str = "logs";
 
 fn main() -> ExitCode {
     match run() {
@@ -28,23 +42,95 @@ fn main() -> ExitCode {
     }
 }
 
-/// 创建主窗口、安装窗口行为与托盘并运行 Slint 事件循环。
+/// 初始化日志、创建设置并运行主窗口事件循环。
 ///
 /// 返回 `slint::PlatformError` 表示窗口创建、显示或事件循环运行失败。
 fn run() -> Result<(), slint::PlatformError> {
+    let data_dir = PathBuf::from(DATA_DIR);
+    // 日志初始化失败不阻断启动：界面仍可运行，错误输出到标准错误流。
+    if let Err(error) = init_logging(&PathBuf::from(LOG_DIR), false) {
+        eprintln!("初始化日志失败：{error}");
+    }
+
+    let cli_port = parse_server_port_arg(std::env::args().skip(1));
+    let env_port = std::env::var("OPTILABEL_SERVER_PORT").ok();
+    let config = load_config(&data_dir, cli_port, env_port.as_deref());
+
     let ui = AppWindowUi::new()?;
     ui.window().set_page(PAGE_LOADING);
     ui.bind_callbacks();
     ui.install_close_handler();
+
+    // 单实例守卫必须存活到事件循环结束；失败时展示信息页，关闭窗口即退出。
+    let guard = match try_acquire(&data_dir.join("optilabel.lock"), config.server.port) {
+        Ok(guard) => guard,
+        Err(InstanceError::AlreadyRunning) => {
+            ui.window().set_startup_error_title("应用已在运行".into());
+            ui.window().set_startup_error_text(
+                "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。".into(),
+            );
+            ui.window().set_page(PAGE_STARTUP_ERROR);
+            ui.show()?;
+            app::apply_initial_window_geometry(ui.window().window());
+            ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+            return slint::run_event_loop_until_quit();
+        }
+    };
+
+    // 指纹只采集一次，供授权校验与许可证激活页复用。
+    let fingerprint = collect_hardware_fingerprint();
+    let context = build_context(config, data_dir, fingerprint);
+    let controller = StartupController::new(&ui, context);
+    controller.wire();
+
     ui.show()?;
+    app::apply_initial_window_geometry(ui.window().window());
     // 窗口句柄通常在首轮事件循环后才可用，安装失败时内部会自动重试。
     ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
 
+    // 先让加载页绘制一帧，再执行启动判定与页面切换。
+    let weak_controller = Rc::downgrade(&controller);
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        if let Some(controller) = weak_controller.upgrade() {
+            controller.start();
+        }
+    });
+
     // 托盘句柄必须存活到事件循环结束，否则系统托盘图标会被立即移除。
     let _tray = install_tray(&ui);
-
+    // 控制器持有界面回调；主引用与单实例守卫保持到事件循环结束。
+    let _controller = controller;
+    let _guard = guard;
     // 隐藏到托盘后没有可见窗口，必须使用「直到显式退出」的事件循环，否则程序会自行结束。
     slint::run_event_loop_until_quit()
+}
+
+/// 解析 `--server-port <port>` 与 `--server-port=<port>` 命令行参数。
+///
+/// 非法值（非数字、0、越界）会被忽略并继续查找后续参数。
+///
+/// 形参 `args`：跳过程序名后的命令行参数。
+fn parse_server_port_arg(mut args: impl Iterator<Item = String>) -> Option<u16> {
+    while let Some(argument) = args.next() {
+        if let Some(value) = argument.strip_prefix("--server-port=") {
+            if let Some(port) = valid_port(value) {
+                return Some(port);
+            }
+        } else if argument == "--server-port"
+            && let Some(value) = args.next()
+            && let Some(port) = valid_port(&value)
+        {
+            return Some(port);
+        }
+    }
+    None
+}
+
+/// 把命令行端口文本解析为合法端口；0 与非法值返回 `None`。
+///
+/// 形参 `value`：命令行中的端口文本。
+fn valid_port(value: &str) -> Option<u16> {
+    value.trim().parse::<u16>().ok().filter(|port| *port != 0)
 }
 
 /// 安装系统托盘：左键或「显示主界面」恢复窗口，「退出」清理后直接退出进程。

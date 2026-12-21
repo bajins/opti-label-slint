@@ -1,0 +1,133 @@
+// 许可证激活页：展示机器指纹与试用状态，支持复制指纹、导入授权文件或进入试用。
+// 状态文案三分支（时间回拨 / 授权已到期 / 试用期已过期）由 Rust 侧计算后通过属性传入。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Card } from "../widgets/card.slint";
+
+export component LicensePage inherits Rectangle {
+    // 当前机器指纹（只读展示）。
+    in property <string> fingerprint;
+    // 复制按钮是否处于「已复制」反馈状态。
+    in property <bool> copied: false;
+    // 状态提示文案；仅在 status-visible 为 true 时展示。
+    in property <string> status-text;
+    // 是否展示状态提示。
+    in property <bool> status-visible: false;
+    // 导入授权文件的错误提示。
+    in property <string> error-text;
+    // 「进入试用」是否可用。
+    in property <bool> trial-enabled: false;
+
+    // 复制机器指纹。
+    callback copy-fingerprint();
+    // 打开文件选择器导入授权文件。
+    callback import-license();
+    // 进入试用。
+    callback enter-trial();
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        alignment: center;
+        padding: 24px;
+
+        Card {
+            width: 560px;
+            height: content.preferred-height + 40px;
+
+            content := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 12px;
+
+                Text {
+                    text: "许可证激活";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    Text {
+                        text: "机器指纹：";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-md;
+                        vertical-alignment: center;
+                    }
+
+                    Button {
+                        text: root.copied ? "已复制" : "复制";
+                        variant: 2;
+                        small: true;
+                        clicked => {
+                            root.copy-fingerprint();
+                        }
+                    }
+                }
+
+                // 只读六行指纹区域：固定高度内自动换行，超出内容裁剪。
+                Rectangle {
+                    height: 132px;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-md;
+                    clip: true;
+
+                    Text {
+                        x: 8px;
+                        y: 6px;
+                        width: parent.width - 16px;
+                        height: parent.height - 12px;
+                        text: root.fingerprint;
+                        color: Theme.text;
+                        font-size: 12px;
+                        wrap: char-wrap;
+                        vertical-alignment: top;
+                        accessible-role: text;
+                        accessible-label: "机器指纹";
+                    }
+                }
+
+                if root.status-visible : Text {
+                    text: root.status-text;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                }
+
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                }
+
+                Button {
+                    text: "导入授权文件";
+                    width: parent.width;
+                    clicked => {
+                        root.import-license();
+                    }
+                }
+
+                Button {
+                    text: "进入试用";
+                    variant: 2;
+                    width: parent.width;
+                    enabled: root.trial-enabled;
+                    clicked => {
+                        root.enter-trial();
+                    }
+                }
+            }
+        }
+    }
+}

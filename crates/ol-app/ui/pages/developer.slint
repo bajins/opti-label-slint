@@ -1,0 +1,180 @@
+// 开发者验证页：输入开发者密码，验证通过后展示解密后的数据库连接信息。
+// 密码错误显示「密码错误」并清空输入；右上角箭头返回登录页。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Card } from "../widgets/card.slint";
+import { Input } from "../widgets/input.slint";
+
+// 信息行：左侧固定宽度标签，右侧自动换行的只读值。
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: 8px;
+
+    Text {
+        text: root.label + ":";
+        color: Theme.muted;
+        font-size: 13px;
+        width: 88px;
+    }
+
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 13px;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        accessible-role: text;
+        accessible-label: root.label;
+    }
+}
+
+export component DeveloperPage inherits Rectangle {
+    in-out property <string> password;
+    // 密码错误提示。
+    in property <string> error-text;
+    // 是否已通过验证。
+    in property <bool> verified: false;
+    in property <string> db-name;
+    in property <string> db-user;
+    in property <string> db-password;
+    in property <string> file-password;
+    in property <string> db-path;
+
+    // 验证密码。
+    callback submit();
+    // 返回登录页。
+    callback back();
+
+    background: Theme.bg;
+
+    // 右上角返回登录页。
+    Rectangle {
+        x: parent.width - 56px;
+        y: 16px;
+        width: 40px;
+        height: 32px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-md;
+
+        Text {
+            text: "←";
+            color: back-touch.has-hover ? Theme.primary : Theme.text;
+            font-size: 18px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        back-touch := TouchArea {
+            accessible-role: button;
+            accessible-label: "返回登录";
+            mouse-cursor: pointer;
+            clicked => {
+                root.back();
+            }
+        }
+    }
+
+    Card {
+        width: 380px;
+        height: card-layout.preferred-height + 48px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+
+        card-layout := VerticalLayout {
+            x: 24px;
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 48px;
+            spacing: 12px;
+
+            if root.verified : VerticalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: "数据库连接信息（已解密）";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                InfoRow {
+                    label: "数据库名称";
+                    value: root.db-name;
+                }
+                InfoRow {
+                    label: "数据库账户";
+                    value: root.db-user;
+                }
+                InfoRow {
+                    label: "数据库密码";
+                    value: root.db-password;
+                }
+                InfoRow {
+                    label: "文件密码";
+                    value: root.file-password;
+                }
+                InfoRow {
+                    label: "SQLite 路径";
+                    value: root.db-path;
+                }
+
+                Button {
+                    text: "返回登录";
+                    width: parent.width;
+                    clicked => {
+                        root.back();
+                    }
+                }
+            }
+
+            if !root.verified : VerticalLayout {
+                spacing: 12px;
+
+                Text {
+                    text: "开发人员验证";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "请输入开发人员密码";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                Input {
+                    text <=> root.password;
+                    placeholder: "开发人员密码";
+                    label: "开发人员密码";
+                    password: true;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-md;
+                }
+
+                Button {
+                    text: "验证";
+                    width: parent.width;
+                    clicked => {
+                        root.submit();
+                    }
+                }
+            }
+        }
+    }
+}

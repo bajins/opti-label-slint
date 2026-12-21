@@ -19,6 +19,18 @@ slint::include_modules!();
 /// 加载页在 `AppWindow.page` 中的编号。
 pub const PAGE_LOADING: i32 = 0;
 
+/// 启动错误页编号；启动期页面的最后一个编号。
+pub const PAGE_STARTUP_ERROR: i32 = 9;
+
+/// 登录成功后的主界面占位页编号。
+pub const PAGE_PLACEHOLDER: i32 = 10;
+
+/// 窗口最小宽度（逻辑像素），同时作为原生窗口最小尺寸。
+pub const MIN_WINDOW_WIDTH: u32 = 1024;
+
+/// 窗口最小高度（逻辑像素），同时作为原生窗口最小尺寸。
+pub const MIN_WINDOW_HEIGHT: u32 = 680;
+
 /// 原生窗口行为安装失败后的重试间隔。
 const NATIVE_RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -196,6 +208,38 @@ impl AppWindowUi {
     }
 }
 
+/// 判断页面编号是否属于启动期页面（加载、许可证、数据库、登录、开发者、启动错误）。
+///
+/// - `page`：`AppWindow.page` 的当前值。
+pub fn is_startup_page(page: i32) -> bool {
+    (PAGE_LOADING..=PAGE_STARTUP_ERROR).contains(&page)
+}
+
+/// 设置初始窗口尺寸与位置：主屏 75%×80%，居中，且不小于 1024×680 逻辑像素。
+///
+/// 需在窗口显示后调用：窗口适配器在 `show` 之前可能尚不可用。
+///
+/// - `window`：Slint 顶层窗口。
+pub fn apply_initial_window_geometry(window: &slint::Window) {
+    let (screen_width, screen_height) = native_window::primary_screen_size();
+    // 显示前的缩放因子可能不可靠，取安全下限避免尺寸过小。
+    let scale = f64::from(window.scale_factor().max(0.5));
+    let min_width = (f64::from(MIN_WINDOW_WIDTH) * scale).round() as u32;
+    let min_height = (f64::from(MIN_WINDOW_HEIGHT) * scale).round() as u32;
+    let width = ((f64::from(screen_width) * 0.75).round() as u32).max(min_width);
+    let height = ((f64::from(screen_height) * 0.80).round() as u32).max(min_height);
+
+    window.set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
+        width, height,
+    )));
+    // 以主屏物理像素坐标居中；屏幕小于窗口时贴左/上边缘。
+    let x = i32::try_from(screen_width.saturating_sub(width) / 2).unwrap_or(0);
+    let y = i32::try_from(screen_height.saturating_sub(height) / 2).unwrap_or(0);
+    window.set_position(slint::WindowPosition::Physical(
+        slint::PhysicalPosition::new(x, y),
+    ));
+}
+
 /// 恢复并聚焦主窗口（托盘左键单击或菜单「显示主界面」）。
 ///
 /// - `window`：主窗口组件实例。
@@ -243,7 +287,8 @@ fn toggle_pinned(window: &AppWindow, state: &AppState) {
 /// 返回给 Slint 的关闭应答：需要保留窗口时返回 `KeepWindowShown`，
 /// 隐藏到托盘时返回 `HideWindow` 交由 Slint 完成隐藏。
 fn request_close(window: &AppWindow, state: &AppState) -> CloseRequestResponse {
-    let input = if window.get_page() == PAGE_LOADING {
+    // 启动期页面（含启动错误页）关闭即退出；主界面占位页起走统一的关闭行为流程。
+    let input = if is_startup_page(window.get_page()) {
         CloseInput::StartupPage
     } else {
         CloseInput::MainWindow

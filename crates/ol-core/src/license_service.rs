@@ -554,7 +554,7 @@ fn parse_java_local_datetime(text: &str) -> Option<NaiveDateTime> {
 /// 秒固定输出；小数部分按纳秒精度输出 0、3、6 或 9 位。
 ///
 /// 形参 `value`：待格式化的本地日期时间。
-fn java_local_datetime_to_string(value: NaiveDateTime) -> String {
+pub fn java_local_datetime_to_string(value: NaiveDateTime) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     let nanos = value.nanosecond();
     if nanos == 0 {

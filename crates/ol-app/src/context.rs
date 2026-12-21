@@ -1,0 +1,162 @@
+//! 应用运行期上下文：配置、数据目录、授权校验器、数据库连接池与各服务。
+//!
+//! 启动早期数据库尚未就绪，授权校验器通过 [`LazyTrialStore`] 以「服务就绪前尽力而为、
+//! 就绪后共享同一实例」的方式访问 `system_config`；数据库初始化完成或启动判定确认
+//! 数据库可用后，由 [`ensure_services`] 一次性填充连接池、系统配置与认证服务。
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use ol_core::config::Config;
+use ol_core::db::{DbName, DbPool, open_pool, run_migrations, validate_db_open};
+use ol_core::dbpass::{DbPassConfig, DbPassStore};
+use ol_core::error::AppError;
+use ol_core::license_service::{LicenseValidator, SystemClock, TrialStore};
+use ol_core::service::auth::AuthService;
+use ol_core::service::system_config::SystemConfigService;
+
+use crate::session::Session;
+
+/// 授权校验器共享的系统配置服务单元格；服务就绪前为空。
+pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
+
+/// 应用运行期上下文，按启动进度逐步填充。
+pub struct AppContext {
+    /// 合并后的应用配置；主界面与标题栏倒计时在后续任务中读取。
+    #[allow(dead_code)]
+    pub config: Config,
+    /// 应用数据目录（通常为 `./data`）。
+    pub data_dir: PathBuf,
+    /// 授权校验器。
+    pub license: Arc<LicenseValidator>,
+    /// 当前机器指纹。
+    pub fingerprint: String,
+    /// 数据库连接池；启动判定确认数据库可用或初始化完成后填充。
+    pub db_pool: OnceLock<DbPool>,
+    /// 系统配置服务；与连接池同时填充。
+    pub system_config: SystemConfigCell,
+    /// 认证服务；与连接池同时填充。
+    pub auth: OnceLock<Arc<AuthService>>,
+    /// 当前登录会话；登录成功前为 `None`。
+    pub session: RwLock<Option<Session>>,
+}
+
+/// 延迟绑定的试用期记录存储：服务未就绪时读取返回空、写入静默忽略。
+///
+/// 启动早期（数据库尚未初始化）授权校验器已经在运行，此时试用期记录的持久化位置
+/// 尚不存在；数据库就绪后调用 `sync_first_install_to_db` 与 `record_boot_time`
+/// 会把记录补写到数据库，因此这里的写入失败不影响最终一致性。
+struct LazyTrialStore {
+    /// 系统配置服务单元格，与 [`AppContext::system_config`] 共享。
+    cell: SystemConfigCell,
+}
+
+impl TrialStore for LazyTrialStore {
+    /// 读取试用期冗余记录；服务未就绪时返回 `None`。
+    ///
+    /// 形参 `key`：`first_install_date` 或 `last_boot_time`。
+    fn get(&self, key: &str) -> Option<String> {
+        self.cell.get().and_then(|service| service.get(key))
+    }
+
+    /// 写入试用期冗余记录；服务未就绪时静默忽略（后续会补写）。
+    ///
+    /// 形参 `key`：`first_install_date` 或 `last_boot_time`；
+    /// 形参 `value`：待写入的时间文本。
+    fn set(&self, key: &str, value: &str) {
+        if let Some(service) = self.cell.get() {
+            let _ = service.set(key, value);
+        }
+    }
+}
+
+/// 构建应用运行期上下文，并注入已采集的机器指纹。
+///
+/// 形参 `config`：合并后的应用配置；
+/// 形参 `data_dir`：应用数据目录；
+/// 形参 `fingerprint`：本次启动采集的机器指纹。
+pub fn build_context(config: Config, data_dir: PathBuf, fingerprint: String) -> Arc<AppContext> {
+    let system_config: SystemConfigCell = Arc::new(OnceLock::new());
+    let store: Arc<dyn TrialStore> = Arc::new(LazyTrialStore {
+        cell: Arc::clone(&system_config),
+    });
+    let license = LicenseValidator::new(
+        data_dir.join("license.lic"),
+        DbPassStore::new(data_dir.join(".dbpass")),
+        store,
+        Arc::new(SystemClock),
+    )
+    .with_fingerprint(fingerprint.clone());
+
+    Arc::new(AppContext {
+        config,
+        data_dir,
+        license: Arc::new(license),
+        fingerprint,
+        db_pool: OnceLock::new(),
+        system_config,
+        auth: OnceLock::new(),
+        session: RwLock::new(None),
+    })
+}
+
+/// 读取并解密 `.dbpass`；文件缺失或解密失败返回 `None`。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn db_pass_config(context: &AppContext) -> Option<DbPassConfig> {
+    DbPassStore::new(context.data_dir.join(".dbpass")).read()
+}
+
+/// 返回数据库文件路径；`.dbpass` 缺失或数据库名非法时返回 `None`。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn database_path(context: &AppContext) -> Option<PathBuf> {
+    let config = db_pass_config(context)?;
+    let name = DbName::parse(&config.db_name).ok()?;
+    Some(name.db_path(&context.data_dir))
+}
+
+/// 判断数据库是否就绪：`.dbpass` 可读、数据库文件存在且能被文件密码打开。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn database_ready(context: &AppContext) -> bool {
+    let Some(config) = db_pass_config(context) else {
+        return false;
+    };
+    let Ok(name) = DbName::parse(&config.db_name) else {
+        return false;
+    };
+    let path = name.db_path(&context.data_dir);
+    // 先确认文件存在，避免 `validate_db_open` 对缺失路径按空库创建。
+    path.is_file() && validate_db_open(&path, &config.file_password).is_ok()
+}
+
+/// 填充连接池、系统配置与认证服务；重复调用为无操作。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
+    if context.auth.get().is_some() {
+        return Ok(());
+    }
+    let config = db_pass_config(context)
+        .ok_or_else(|| AppError::internal("数据库配置缺失或无法解密，无法初始化服务"))?;
+    let name = DbName::parse(&config.db_name)?;
+    let path = name.db_path(&context.data_dir);
+
+    let pool = open_pool(&path, &config.file_password)?;
+    {
+        let mut conn = pool
+            .get()
+            .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
+        // 迁移幂等：初始化流程已执行过时这里为无操作。
+        run_migrations(&mut conn).map_err(AppError::from)?;
+    }
+
+    // OnceLock 并发写入失败表示已由其他路径填充，保留先写入的实例即可。
+    let _ = context.db_pool.set(pool.clone());
+    let _ = context
+        .system_config
+        .set(Arc::new(SystemConfigService::new(pool.clone())));
+    let _ = context.auth.set(Arc::new(AuthService::new(pool)));
+    Ok(())
+}

@@ -8,7 +8,7 @@ use ol_core::model::CloseAction;
 /// 触发关闭判定的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseInput {
-    /// 启动期页面（加载、许可证激活、数据库配置、登录）；此时关闭窗口即退出程序。
+    /// 启动期页面（加载、许可证激活、数据库配置、登录、开发者验证、启动错误）；此时关闭窗口即退出程序。
     StartupPage,
     /// 主界面中用户主动关闭窗口。
     MainWindow,

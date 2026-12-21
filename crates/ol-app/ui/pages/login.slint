@@ -1,0 +1,151 @@
+// 登录页：应用名、副标题、用户名/密码与错误提示；Enter 提交。
+// 隐藏入口：Ctrl+F1 或 3 秒内鼠标「右右左右」打开开发者验证页；
+// 试用模式右上角显示返回许可证激活页的箭头。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Card } from "../widgets/card.slint";
+import { Input } from "../widgets/input.slint";
+
+export component LoginPage inherits Rectangle {
+    in-out property <string> username;
+    in-out property <string> password;
+    // 校验或认证失败提示。
+    in property <string> error-text;
+    // 是否处于试用模式（从许可证激活页进入）。
+    in property <bool> trial-mode: false;
+
+    // 提交登录。
+    callback submit();
+    // 返回许可证激活页。
+    callback back-to-license();
+    // 打开开发者验证页。
+    callback open-developer();
+    // 鼠标按键事件：0 左键、1 右键。
+    callback mouse-button(int);
+
+    background: Theme.bg;
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        // Ctrl+F1 打开开发者验证页；其余按键交给输入控件处理。
+        key-pressed(event) => {
+            if (event.modifiers.control && event.text == Key.F1) {
+                root.open-developer();
+                return accept;
+            }
+            return reject;
+        }
+
+        // 手势记录层位于卡片下方：未被输入控件消费的鼠标按下会落到这里。
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    if (event.button == PointerEventButton.right) {
+                        root.mouse-button(1);
+                    } else if (event.button == PointerEventButton.left) {
+                        root.mouse-button(0);
+                    }
+                }
+            }
+        }
+
+        // 试用模式右上角返回箭头。
+        if root.trial-mode : Rectangle {
+            x: parent.width - 56px;
+            y: 16px;
+            width: 40px;
+            height: 32px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            Text {
+                text: "←";
+                color: back-touch.has-hover ? Theme.primary : Theme.text;
+                font-size: 18px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            back-touch := TouchArea {
+                accessible-role: button;
+                accessible-label: "返回许可证激活";
+                mouse-cursor: pointer;
+                clicked => {
+                    root.back-to-license();
+                }
+            }
+        }
+
+        Card {
+            width: 380px;
+            height: card-layout.preferred-height + 48px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            card-layout := VerticalLayout {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                height: parent.height - 48px;
+                spacing: 14px;
+
+                Text {
+                    text: "图码通";
+                    color: Theme.text;
+                    font-size: 24px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "产品标签OCR识别与打印系统";
+                    color: Theme.muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+
+                Input {
+                    text <=> root.username;
+                    placeholder: "用户名";
+                    label: "用户名";
+                    accepted => {
+                        root.submit();
+                    }
+                }
+
+                Input {
+                    text <=> root.password;
+                    placeholder: "密码";
+                    label: "密码";
+                    password: true;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                }
+
+                Button {
+                    text: "登录";
+                    width: parent.width;
+                    clicked => {
+                        root.submit();
+                    }
+                }
+            }
+        }
+    }
+}

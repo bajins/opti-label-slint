@@ -1,0 +1,249 @@
+//! 登录页的纯逻辑：表单校验与开发者入口的鼠标按键手势识别。
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use super::{PAGE_LOGIN, StartupController, developer, license};
+
+/// 开发者入口手势允许的最大时间跨度。
+const GESTURE_WINDOW: Duration = Duration::from_secs(3);
+
+/// 登录表单输入。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoginForm {
+    /// 用户名。
+    pub username: String,
+    /// 明文密码。
+    pub password: String,
+}
+
+/// 参与开发者入口手势的鼠标按键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    /// 左键。
+    Left,
+    /// 右键。
+    Right,
+}
+
+/// 校验登录表单：用户名与密码都不能为空。
+///
+/// 形参 `form`：登录表单输入。
+pub fn validate_login_form(form: &LoginForm) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if form.username.trim().is_empty() {
+        errors.push("请输入用户名".to_owned());
+    }
+    if form.password.is_empty() {
+        errors.push("请输入密码".to_owned());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// 判断鼠标按键序列是否匹配开发者入口手势「右右左右」。
+///
+/// 只检查最后四个按键事件，且首个与末个事件的时间跨度不超过 3 秒。
+///
+/// 形参 `events`：按发生顺序记录的鼠标按键与时间。
+pub fn is_dev_gesture(events: &[(MouseButton, Instant)]) -> bool {
+    let Some(window) = events.get(events.len().saturating_sub(4)..) else {
+        return false;
+    };
+    let [first, second, third, fourth] = window else {
+        return false;
+    };
+    let within_window = fourth
+        .1
+        .checked_duration_since(first.1)
+        .is_some_and(|span| span <= GESTURE_WINDOW);
+    within_window
+        && matches!(
+            (first.0, second.0, third.0, fourth.0),
+            (
+                MouseButton::Right,
+                MouseButton::Right,
+                MouseButton::Left,
+                MouseButton::Right
+            )
+        )
+}
+
+/// 绑定登录页的提交、返回、开发者入口与鼠标手势回调。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn bind(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_submit_login(move || submit(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_back_to_license(move || license::show(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_open_developer(move || developer::show(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_login_mouse_button(move |code| record_mouse_button(&controller, code));
+    }
+}
+
+/// 进入登录页：清空错误与密码，并按试用模式显示返回许可证页的箭头。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn show(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    window.set_login_error_text("".into());
+    window.set_login_password("".into());
+    window.set_trial_mode(controller.trial_mode.get());
+    window.set_page(PAGE_LOGIN);
+}
+
+/// 校验表单并执行认证；成功后写入会话并进入主界面占位页。
+///
+/// 形参 `controller`：启动流控制器。
+fn submit(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let form = LoginForm {
+        username: window.get_login_username().to_string(),
+        password: window.get_login_password().to_string(),
+    };
+    if let Err(errors) = validate_login_form(&form) {
+        window.set_login_error_text(errors.join("\n").into());
+        return;
+    }
+
+    let Some(auth) = controller.context.auth.get() else {
+        window.set_login_error_text("系统尚未就绪，请重新启动应用".into());
+        return;
+    };
+    match auth.authenticate(&form.username, &form.password) {
+        Ok(user) => {
+            window.set_login_error_text("".into());
+            controller.login_succeeded(user);
+        }
+        Err(_) => {
+            window.set_login_error_text("用户名或密码错误".into());
+            window.set_login_password("".into());
+        }
+    }
+}
+
+/// 记录一次鼠标按键并检测「右右左右」手势；命中后打开开发者验证页。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `code`：界面传入的按键编码，0 为左键、1 为右键。
+fn record_mouse_button(controller: &Rc<StartupController>, code: i32) {
+    let button = if code == 1 {
+        MouseButton::Right
+    } else {
+        MouseButton::Left
+    };
+    let matched = {
+        let mut events = controller.mouse_events.borrow_mut();
+        events.push((button, Instant::now()));
+        // 只保留最近 8 次，避免长期运行时无界增长。
+        if events.len() > 8 {
+            let excess = events.len() - 8;
+            events.drain(..excess);
+        }
+        is_dev_gesture(&events)
+    };
+    if matched {
+        controller.mouse_events.borrow_mut().clear();
+        developer::show(controller);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{LoginForm, MouseButton, is_dev_gesture, validate_login_form};
+
+    /// 构造右右左右手势，各事件间隔由 `step` 决定。
+    fn gesture(step: Duration) -> Vec<(MouseButton, Instant)> {
+        let start = Instant::now();
+        vec![
+            (MouseButton::Right, start),
+            (MouseButton::Right, start + step),
+            (MouseButton::Left, start + step * 2),
+            (MouseButton::Right, start + step * 3),
+        ]
+    }
+
+    #[test]
+    fn should_detect_dev_gesture_within_three_seconds() {
+        assert!(is_dev_gesture(&gesture(Duration::from_secs(1))));
+        // 首末事件恰好相隔 3 秒仍视为有效。
+        assert!(is_dev_gesture(&gesture(Duration::from_millis(1000))));
+    }
+
+    #[test]
+    fn should_reject_dev_gesture_outside_three_seconds() {
+        let start = Instant::now();
+        let events = vec![
+            (MouseButton::Right, start),
+            (MouseButton::Right, start + Duration::from_millis(1000)),
+            (MouseButton::Left, start + Duration::from_millis(2000)),
+            (MouseButton::Right, start + Duration::from_millis(3001)),
+        ];
+        assert!(!is_dev_gesture(&events));
+    }
+
+    #[test]
+    fn should_reject_incomplete_dev_gesture() {
+        let start = Instant::now();
+        let events = vec![
+            (MouseButton::Right, start),
+            (MouseButton::Right, start + Duration::from_millis(100)),
+            (MouseButton::Left, start + Duration::from_millis(200)),
+        ];
+        assert!(!is_dev_gesture(&events));
+        assert!(!is_dev_gesture(&[]));
+    }
+
+    #[test]
+    fn should_reject_dev_gesture_with_extra_left_click() {
+        let start = Instant::now();
+        let events = vec![
+            (MouseButton::Right, start),
+            (MouseButton::Right, start + Duration::from_millis(100)),
+            (MouseButton::Left, start + Duration::from_millis(200)),
+            (MouseButton::Left, start + Duration::from_millis(300)),
+            (MouseButton::Right, start + Duration::from_millis(400)),
+        ];
+        assert!(!is_dev_gesture(&events));
+    }
+
+    #[test]
+    fn should_validate_login_form() {
+        let valid = LoginForm {
+            username: "admin".to_owned(),
+            password: "secret".to_owned(),
+        };
+        assert!(validate_login_form(&valid).is_ok());
+
+        let empty = LoginForm::default();
+        let errors = validate_login_form(&empty).unwrap_err();
+        assert!(errors.contains(&"请输入用户名".to_owned()));
+        assert!(errors.contains(&"请输入密码".to_owned()));
+    }
+}

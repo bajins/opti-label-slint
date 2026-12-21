@@ -1,5 +1,6 @@
 // 基础文本输入框：主题化边框与占位符，聚焦态显示主色焦点环，错误态使用危险色边框。
 // 占位符用叠加文字实现，避免依赖 TextInput 之外的控件样式。
+// 密码模式下默认掩码显示，右侧「显示/隐藏」按钮切换明文，供登录与数据库配置页复用。
 
 import { Theme } from "../theme.slint";
 
@@ -10,6 +11,13 @@ export component Input inherits Rectangle {
     in property <string> label;
     in property <bool> error: false;
     in property <bool> enabled: true;
+    // 是否为密码输入：为 true 时默认掩码显示，并提供显示/隐藏切换。
+    in property <bool> password: false;
+    // 是否以明文显示密码；非密码输入时无效果。
+    in-out property <bool> show-password: false;
+
+    // 按下 Enter 键确认输入。
+    callback accepted();
 
     height: 32px;
     background: Theme.bg;
@@ -20,14 +28,19 @@ export component Input inherits Rectangle {
 
     input := TextInput {
         x: 8px;
-        width: parent.width - 16px;
+        width: parent.width - 16px - (root.password ? 52px : 0px);
         height: parent.height;
         enabled: root.enabled;
         color: Theme.text;
         font-size: Theme.font-size-md;
         vertical-alignment: center;
+        input-type: root.password && !root.show-password ? InputType.password : InputType.text;
         accessible-label: root.label != "" ? root.label : root.placeholder;
         text <=> root.text;
+
+        accepted => {
+            root.accepted();
+        }
     }
 
     if input.text == "" && root.placeholder != "" : Text {
@@ -37,5 +50,31 @@ export component Input inherits Rectangle {
         font-size: Theme.font-size-md;
         vertical-alignment: center;
         accessible-role: none;
+    }
+
+    // 密码显示切换：使用文字按钮避免引入额外图标资源。
+    if root.password && root.enabled : Rectangle {
+        x: parent.width - 52px;
+        width: 52px;
+        height: parent.height;
+        background: transparent;
+
+        Text {
+            text: root.show-password ? "隐藏" : "显示";
+            color: toggle.has-hover ? Theme.primary : Theme.muted;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        toggle := TouchArea {
+            accessible-role: button;
+            accessible-label: root.show-password ? "隐藏密码" : "显示密码";
+            mouse-cursor: pointer;
+            clicked => {
+                root.show-password = !root.show-password;
+            }
+        }
     }
 }
