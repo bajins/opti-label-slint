@@ -2,5 +2,7 @@
 //!
 //! 模块随后续实现任务逐步加入。
 
+pub mod crypto;
+pub mod dbpass;
 pub mod error;
 pub mod javacompat;
