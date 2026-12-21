@@ -269,7 +269,14 @@ impl Write for RollingFileWriter {
 /// 返回值：序号耗尽、读写失败或删除原文件失败时返回 IO 错误。
 fn compress_active_file(dir: &Path, active_path: &Path, date: NaiveDate) -> io::Result<()> {
     let mut source = File::open(active_path)?;
-    let mut index = 0u32;
+    // 序号按 logback 的 %i 语义单调递增：取当天已有最大序号 + 1，不复用清理产生的空洞，
+    // 避免刚滚出的日志因序号最小而在随后的清理中被当作最旧文件删除
+    let mut index = list_rolled_files(dir)
+        .iter()
+        .filter(|file| file.date == date)
+        .map(|file| file.index)
+        .max()
+        .map_or(0, |max_index| max_index.saturating_add(1));
     loop {
         let target_path = dir.join(format!("{ROLLED_PREFIX}{date}.{index}{ROLLED_SUFFIX}"));
         // create_new 保证不覆盖同名历史文件；已存在则顺延到下一个序号
@@ -324,10 +331,15 @@ impl SharedLogWriter {
 struct LockedLogWriter<'a>(MutexGuard<'a, RollingFileWriter>);
 
 impl Write for LockedLogWriter<'_> {
+    /// 在持锁状态下写入日志字节。
+    ///
+    /// 形参 `buf`：待写入的字节切片；
+    /// 返回值：底层滚动写入器返回的实际写入字节数。
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.write(buf)
     }
 
+    /// 在持锁状态下刷新底层滚动写入器。
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
@@ -363,6 +375,10 @@ struct MessageVisitor {
 }
 
 impl Visit for MessageVisitor {
+    /// 记录字符串字段；`message` 作为正文，其余字段以 `key=value` 追加。
+    ///
+    /// 形参 `field`：字段元信息（字段名等）；
+    /// 形参 `value`：字段的字符串值。
     fn record_str(&mut self, field: &Field, value: &str) {
         if field.name() == "message" {
             self.message.push_str(value);
@@ -371,6 +387,10 @@ impl Visit for MessageVisitor {
         }
     }
 
+    /// 记录 Debug 字段；`message` 展开为正文，其余字段以 `key=value` 追加。
+    ///
+    /// 形参 `field`：字段元信息（字段名等）；
+    /// 形参 `value`：字段的 Debug 显示值。
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         if field.name() == "message" {
             // 消息以 `format_args!` 的 Debug 形式记录，展开即原始文本
@@ -607,6 +627,58 @@ mod tests {
             temp.path().join("optilabel.log").exists(),
             "活动日志不应被删除"
         );
+    }
+
+    #[test]
+    fn should_not_reuse_freed_roll_index() {
+        let temp = TempDir::new("monotonic-index");
+        let today = Local::now().date_naive();
+        for index in 0..=1 {
+            let path = temp
+                .path()
+                .join(format!("optilabel.{today}.{index}.log.gz"));
+            std::fs::write(&path, vec![b'f'; 100]).expect("写入假滚动日志");
+        }
+
+        // 构造清理会删除 .0 仅保留 .1；若复用空洞，新滚动会生成 .0 并被随后清理当作最旧删除
+        let policy = RollingPolicy {
+            max_bytes: 16,
+            keep_days: 30,
+            max_total_bytes: 110,
+        };
+        let mut writer = RollingFileWriter::new_with_policy(temp.path().to_path_buf(), policy)
+            .expect("创建写入器");
+        assert!(
+            !temp
+                .path()
+                .join(format!("optilabel.{today}.0.log.gz"))
+                .exists(),
+            "构造清理应删除更旧的 .0"
+        );
+
+        writer.write_all(&[b'x'; 64]).expect("写入日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        let fresh = temp.path().join(format!("optilabel.{today}.2.log.gz"));
+        assert!(
+            fresh.exists(),
+            "新滚动应使用最大序号 + 1，而不是复用空洞 .0"
+        );
+        assert!(
+            !temp
+                .path()
+                .join(format!("optilabel.{today}.1.log.gz"))
+                .exists(),
+            "滚动后清理应删除更旧的 .1"
+        );
+        let mut total = 0u64;
+        for (_, path) in rolled_files(temp.path()) {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                total += meta.len();
+            }
+        }
+        assert!(total <= 110, "滚动日志总量 {total} 应不超过上限");
     }
 
     #[test]
