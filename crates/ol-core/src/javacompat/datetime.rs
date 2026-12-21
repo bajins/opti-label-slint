@@ -656,8 +656,8 @@ fn parse_digits(chars: &[char], pos: usize, min: usize, max: usize) -> Option<(i
 
 /// 按归一化规则把字段集合组装为 `NaiveDateTime`。
 ///
-/// 优先级：有小时 → 日期时间（月/日默认 1，时间缺省 0）；有日 → 起始日；
-/// 年+月 → 当月 1 日；周历年+周 → ISO 周周一；否则按完整日期取起始日。
+/// 优先级：有小时 → 日期时间（日期须完整，时间缺省 0）；有日 → 起始日（须有年与月）；
+/// 年+月 → 当月 1 日；周历年+周 → ISO 周周一；否则失败。
 ///
 /// 形参 `fields`：解析收集的字段。
 fn normalize(fields: &ParsedFields) -> Option<NaiveDateTime> {
@@ -671,11 +671,15 @@ fn normalize(fields: &ParsedFields) -> Option<NaiveDateTime> {
         )?;
         return Some(NaiveDateTime::new(date, time));
     }
-    if fields.day.is_some() {
-        let date = resolve_date(fields)?;
+    if let Some(day) = fields.day {
+        // 对齐 LocalDate.from 语义：日字段必须同时具备年与月，不做缺省补齐。
+        let year = fields.year?;
+        let month = fields.month?;
+        let date = clamp_date(year, month, day)?;
         return Some(NaiveDateTime::new(date, NaiveTime::MIN));
     }
     if let (Some(year), Some(month)) = (fields.year, fields.month) {
+        // YEAR+MONTH 分支是唯一允许把日缺省为 1 的路径。
         let date = NaiveDate::from_ymd_opt(year, month, 1)?;
         return Some(NaiveDateTime::new(date, NaiveTime::MIN));
     }
@@ -683,22 +687,17 @@ fn normalize(fields: &ParsedFields) -> Option<NaiveDateTime> {
         let date = normalize_week_date(week_year, week)?;
         return Some(NaiveDateTime::new(date, NaiveTime::MIN));
     }
-    // 兜底：要求完整日历日期。
-    let date = resolve_date(fields)?;
-    if fields.month.is_none() || fields.day.is_none() {
-        return None;
-    }
-    Some(NaiveDateTime::new(date, NaiveTime::MIN))
+    None
 }
 
-/// 从字段集合解析日期：优先日历年+月+日（缺省 1、按 SMART 钳制），
+/// 从字段集合解析完整日期：日历年路径要求年、月、日均存在（按 SMART 钳制），
 /// 否则回退到周历年+周的 ISO 周一。
 ///
 /// 形参 `fields`：解析收集的字段。
 fn resolve_date(fields: &ParsedFields) -> Option<NaiveDate> {
     if let Some(year) = fields.year {
-        let month = fields.month.unwrap_or(1);
-        let day = fields.day.unwrap_or(1);
+        let month = fields.month?;
+        let day = fields.day?;
         return clamp_date(year, month, day);
     }
     let week_year = fields.week_year?;
@@ -985,6 +984,24 @@ mod tests {
         assert_eq!(parse_and_normalize("yyyy-MM-dd", "2024-01-00"), None);
         assert_eq!(parse_and_normalize("yyyy-MM-dd", "2024-01-32"), None);
         assert_eq!(parse_and_normalize("yyyy-MM-dd HH", "2024-01-01 24"), None);
+    }
+
+    #[test]
+    fn should_reject_incomplete_dates_in_normalization() {
+        // 小时分支缺月或日时对齐 LocalDateTime.from：解析失败而非补齐默认值。
+        assert_eq!(parse_and_normalize("yyyy HH", "2024 08"), None);
+        assert_eq!(parse_and_normalize("yyyy-MM HH:mm", "2024-02 08:00"), None);
+        // 日分支缺月时对齐 LocalDate.from：解析失败。
+        assert_eq!(parse_and_normalize("yyyy-dd", "2024-05"), None);
+        // 正向对照：YEAR+MONTH 分支合法缺省日为 1，完整日期时间正常解析。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM", "2024-02"),
+            Some(dt(2024, 2, 1, 0, 0, 0, 0))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm", "2024-02-03 08:00"),
+            Some(dt(2024, 2, 3, 8, 0, 0, 0))
+        );
     }
 
     #[test]
