@@ -32,7 +32,8 @@ pub enum JavaReplaceError {
     UnknownGroup(String),
     /// 替换串以孤立的反斜杠结尾。
     TrailingEscape,
-    /// `$` 后没有合法的分组引用形式（含 `${name` 未闭合、末尾孤立 `$` 等）。
+    /// `$` 后没有合法的分组引用形式（含 `${name` 未闭合、末尾孤立 `$`、`$$`、
+    /// `$` 后接字母等非法分组引用）。
     BadDollar,
 }
 
@@ -174,9 +175,14 @@ impl fmt::Debug for JavaMatch<'_> {
 /// 前进一个码点以避免死循环，同时保留被跳过的输入字符。若正则从未命中，
 /// 即使替换串非法也返回原文。
 ///
+/// 替换串规则与 Java `Matcher.appendReplacement` 一致：`\` 转义下一字符
+/// （`\$` 是输出字面 `$` 的唯一方式）；`$` 后接数字为编号分组引用（按最长合法
+/// 前缀取组号，组 0 为整段匹配）；`${name}` 是唯一合法的命名分组语法；
+/// `$$`、`$name` 等其他 `$` 形式均视为非法分组引用并返回 [`JavaReplaceError::BadDollar`]。
+///
 /// 形参 `re`：已编译的正则；
 /// 形参 `text`：待替换的原始文本；
-/// 形参 `replacement`：Java 风格的替换串（`$n`、`${name}`、`\` 转义、`$$`）。
+/// 形参 `replacement`：Java 风格的替换串（`$n`、`${name}`、`\` 转义）。
 pub fn java_replace_all(
     re: &JavaRegex,
     text: &str,
@@ -256,12 +262,7 @@ fn append_replacement(
                     return Err(JavaReplaceError::BadDollar);
                 };
                 match next {
-                    // `$$` 转义为字面 `$`。
-                    '$' => {
-                        out.push('$');
-                        pos += 2;
-                    }
-                    // `${name}` 形式的分组引用。
+                    // `${name}` 是唯一合法的命名分组语法。
                     '{' => {
                         let inner = &after[1..];
                         let Some(close) = inner.find('}') else {
@@ -300,16 +301,7 @@ fn append_replacement(
                         out.push_str(m.group(idx).unwrap_or(""));
                         pos += 1 + prefix_len;
                     }
-                    // `$` 后接 ASCII 字母：读取名称形式的分组引用。
-                    c if c.is_ascii_alphabetic() => {
-                        let name_len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
-                        let name = &after[..name_len];
-                        let Some(idx) = m.named_group_index(name) else {
-                            return Err(JavaReplaceError::UnknownGroup(name.to_string()));
-                        };
-                        out.push_str(m.group(idx).unwrap_or(""));
-                        pos += 1 + name_len;
-                    }
+                    // `$$`、`$name` 等其余 `$` 形式均为非法分组引用。
                     _ => return Err(JavaReplaceError::BadDollar),
                 }
             }
@@ -435,7 +427,13 @@ mod tests {
         assert_eq!(java_replace_all(&one, "12", "$1x"), Ok("12x".to_string()));
         assert_eq!(java_replace_all(&one, "12", "$12"), Ok("122".to_string()));
         assert_eq!(java_replace_all(&one, "12", r"\$1"), Ok("$1".to_string()));
-        assert_eq!(java_replace_all(&one, "12", "$$"), Ok("$".to_string()));
+
+        let named = JavaRegex::compile(r"(?<a>X)(Y)").expect("pattern compiles");
+        assert_eq!(java_replace_all(&named, "XY", "${a}"), Ok("X".to_string()));
+        assert_eq!(
+            java_replace_all(&named, "XY", "$a"),
+            Err(JavaReplaceError::BadDollar)
+        );
     }
 
     #[test]
@@ -522,6 +520,10 @@ mod tests {
     #[test]
     fn should_report_malformed_replacement() {
         let re = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        assert_eq!(
+            java_replace_all(&re, "12", "$$"),
+            Err(JavaReplaceError::BadDollar)
+        );
         assert_eq!(
             java_replace_all(&re, "12", "$"),
             Err(JavaReplaceError::BadDollar)
