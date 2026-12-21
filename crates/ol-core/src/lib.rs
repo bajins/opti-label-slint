@@ -13,6 +13,7 @@ mod fingerprint_win;
 pub mod javacompat;
 pub mod license;
 pub mod license_service;
+pub mod logging;
 pub mod model;
 pub mod service;
 pub mod single_instance;
