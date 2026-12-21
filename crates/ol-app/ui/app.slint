@@ -17,6 +17,8 @@ import { Input } from "widgets/input.slint";
 
 // 关闭行为选择弹窗：关闭行为未配置时询问用户。
 component CloseActionDialog inherits Rectangle {
+    // 系统托盘是否可用；不可用时隐藏「最小化到托盘」，避免窗口隐藏后无法恢复。
+    in property <bool> tray-available: false;
     // 选择「最小化到托盘」。
     callback hide-to-tray();
     // 选择「退出程序」。
@@ -79,7 +81,7 @@ component CloseActionDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    Button {
+                    if root.tray-available : Button {
                         text: "最小化到托盘";
                         clicked => {
                             root.hide-to-tray();
@@ -239,6 +241,8 @@ export component AppWindow inherits Window {
     in-out property <bool> confirm-exit-visible: false;
     // 是否处于试用模式（登录页显示返回许可证激活页的箭头）。
     in-out property <bool> trial-mode: false;
+    // 系统托盘是否可用；不可用时关闭行为弹窗隐藏「最小化到托盘」选项。
+    in-out property <bool> tray-available: false;
     // 启动错误页标题与内容。
     in-out property <string> startup-error-title: "启动失败";
     in-out property <string> startup-error-text;
@@ -628,6 +632,7 @@ export component AppWindow inherits Window {
                 CloseActionDialog {
                     width: 100%;
                     height: 100%;
+                    tray-available: root.tray-available;
 
                     hide-to-tray => {
                         root.close-hide-to-tray();

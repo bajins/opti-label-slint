@@ -21,7 +21,8 @@
 - 用 PCRE2 global match（find 或 matches 语义按调用点；`EscapeExpressionProcessor.applyEscape` 用 Java `String.replaceAll` = `Pattern.compile(search).matcher(value).replaceAll(replace)`）。
 - 替换串解析（Java `Matcher.appendReplacement` 规则）：
   - `\` 后跟任意字符 → 字面该字符（`\\` → `\`，`\$` → `$`）。
-  - `$` 后 `{name}` → 命名组（不存在 → 错误）；`$` 后数字：贪婪读取后续数字，使组号 `<= groupCount` 的最长前缀成立，其余数字作字面（如 groupCount=1 时 `$12` = group1 + `"2"`）；`$` 后字母开头名称 → 命名组 `[A-Za-z0-9]+`（不存在 → 错误）；组号 0 = 整段匹配；组号 > groupCount → 错误。
+  - `$` 后 `{name}` → 命名组（不存在 → 错误）；`$` 后数字：贪婪读取后续数字，使组号 `<= groupCount` 的最长前缀成立，其余数字作字面（如 groupCount=1 时 `$12` = group1 + `"2"`）；组号 0 = 整段匹配；组号 > groupCount → 错误。
+  - Java 实测：只有 `${name}` 是合法的命名组引用；`$name`（无花括号）与 `$$` 都不是合法组引用，Java 抛出 `IllegalArgumentException: Illegal group reference`（内部报错 `BadDollar`），实现映射为 `JavaReplaceError`。`replaceGroupRefs` 的 `$name`/`$$` 语义见 §1.2，本函数不复用。
   - 末尾孤立 `\` 或 `$`（无合法内容）→ 错误。
 - 匹配到但引用不存在的组 → 返回 `JavaReplaceError`；调用方（EscapeExpressionProcessor）按源码语义 warn 跳过该行、保留原值。
 - 未匹配任何位置时结果 = 原值。

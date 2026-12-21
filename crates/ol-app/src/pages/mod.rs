@@ -21,7 +21,7 @@ use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR};
 use crate::context::{self, AppContext};
 use crate::session::Session;
 use crate::shell::{self, ShellState};
-use crate::startup::{StartupDestination, resolve_startup_destination};
+use crate::startup::{StartupDestination, admin_repair_required, resolve_startup_destination};
 use crate::theme::ThemePreferences;
 
 /// 许可证激活页编号。
@@ -32,6 +32,10 @@ pub const PAGE_DB_SETUP: i32 = 2;
 pub const PAGE_LOGIN: i32 = 3;
 /// 开发者验证页编号。
 pub const PAGE_DEVELOPER: i32 = 4;
+
+/// 数据库缺少启用管理员时数据库修复页的提示文本。
+pub const ADMIN_REPAIR_MESSAGE: &str =
+    "当前数据库没有启用状态的管理员账户，请配置管理员账户以完成恢复";
 
 /// 启动流控制器：封装上下文、窗口弱引用与页面间共享的临时状态。
 pub struct StartupController {
@@ -89,7 +93,7 @@ impl StartupController {
     /// 执行启动判定并切换到目标页面。
     ///
     /// 授权无效时进入许可证激活页；授权有效但数据库不可用时进入数据库配置页；
-    /// 两者都就绪时准备服务并进入登录页。
+    /// 两者都就绪时准备服务，存在启用管理员则进入登录页，否则进入数据库修复页。
     pub fn start(self: &Rc<Self>) {
         let license_valid = self.context.license.is_valid();
         let db_ready = context::database_ready(&self.context);
@@ -101,22 +105,18 @@ impl StartupController {
             }
             StartupDestination::Login => {
                 self.trial_mode.set(false);
-                if self.prepare_services() {
-                    login::show(self);
-                }
+                self.enter_after_services();
             }
         }
     }
 
-    /// 授权激活成功或进入试用后继续启动：数据库就绪进入登录页，否则进入数据库配置页。
+    /// 授权激活成功或进入试用后继续启动：数据库就绪准备服务并选择落点，否则进入数据库配置页。
     ///
     /// 形参 `trial`：本次是否通过试用进入（决定登录页是否显示返回箭头）。
     pub fn continue_after_license(self: &Rc<Self>, trial: bool) {
         self.trial_mode.set(trial);
         if context::database_ready(&self.context) {
-            if self.prepare_services() {
-                login::show(self);
-            }
+            self.enter_after_services();
         } else {
             db_setup::show(self);
         }
@@ -155,6 +155,28 @@ impl StartupController {
         window.set_startup_error_title(title.into());
         window.set_startup_error_text(message.into());
         window.set_page(PAGE_STARTUP_ERROR);
+    }
+
+    /// 准备数据库服务并选择落点：有启用管理员进入登录页，否则进入数据库修复页。
+    ///
+    /// 数据库可打开但缺少启用状态的管理员时登录必然失败，且非试用登录页没有返回
+    /// 入口；这里复用数据库配置页作为修复入口，允许补建管理员并重写 `.dbpass`。
+    fn enter_after_services(self: &Rc<Self>) {
+        if !self.prepare_services() {
+            return;
+        }
+        let Some(pool) = self.context.db_pool.get() else {
+            self.show_startup_error("启动失败", "数据库服务未正确初始化，请重试或联系技术支持。");
+            return;
+        };
+        match context::has_enabled_admin_in_pool(pool) {
+            Ok(has_admin) if !admin_repair_required(has_admin) => login::show(self),
+            Ok(_) => db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE),
+            Err(error) => self.show_startup_error(
+                "启动失败",
+                &format!("检查管理员账户失败，请重试或联系技术支持。\n{error}"),
+            ),
+        }
     }
 
     /// 准备数据库服务；失败时切换到启动错误页并返回 `false`。

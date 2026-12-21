@@ -106,7 +106,10 @@ fn run() -> Result<(), slint::PlatformError> {
     });
 
     // 托盘句柄必须存活到事件循环结束，否则系统托盘图标会被立即移除。
-    let _tray = install_tray(&ui);
+    let tray = install_tray(&ui);
+    // 托盘不可用时界面隐藏「最小化到托盘」，关闭流程回退为退出确认。
+    ui.set_tray_available(tray.is_some());
+    let _tray = tray;
     // 控制器持有界面回调；主引用与单实例守卫保持到事件循环结束。
     let _controller = controller;
     let _guard = guard;

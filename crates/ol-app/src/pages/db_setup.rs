@@ -1,8 +1,9 @@
 //! 数据库初始化表单与原子初始化流程。
 //!
-//! 初始化顺序固定为：校验表单 → 建库并迁移 → 创建管理员并确认存在启用管理员 →
-//! 最后写入 `.dbpass`。任一步骤失败都会删除半成品数据库文件（含 WAL/SHM 旁文件），
-//! 由于 `.dbpass` 最后写入，失败时不会留下可被启动判定误认为「数据库已就绪」的配置。
+//! 初始化顺序固定为：校验表单 → 建库并迁移 → 确保存在启用管理员 → 最后写入
+//! `.dbpass`。失败时只回滚本次新建的数据库文件（含 WAL/SHM 旁文件）；调用前已存在
+//! 的数据库（例如仅丢失 `.dbpass`，或需要补建管理员）一律保留。由于 `.dbpass` 最后
+//! 写入，失败时不会留下可被启动判定误认为「数据库已就绪」的配置。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,12 +67,12 @@ pub fn validate(form: &DbSetupForm) -> Result<(), Vec<String>> {
     if form.db_password.is_empty() {
         errors.push("数据库密码不能为空".to_owned());
     } else if form.db_password != form.confirm_db_password {
-        errors.push("两次输入的数据库密码不一致".to_owned());
+        errors.push("数据库密码两次输入不一致".to_owned());
     }
     if form.file_password.is_empty() {
         errors.push("文件加密密码不能为空".to_owned());
     } else if form.file_password != form.confirm_file_password {
-        errors.push("两次输入的文件加密密码不一致".to_owned());
+        errors.push("文件加密密码两次输入不一致".to_owned());
     }
     if form.admin_username.trim().is_empty() {
         errors.push("管理员用户名不能为空".to_owned());
@@ -79,7 +80,7 @@ pub fn validate(form: &DbSetupForm) -> Result<(), Vec<String>> {
     if form.admin_password.is_empty() {
         errors.push("管理员密码不能为空".to_owned());
     } else if form.admin_password != form.confirm_admin_password {
-        errors.push("两次输入的管理员密码不一致".to_owned());
+        errors.push("管理员密码两次输入不一致".to_owned());
     }
 
     if errors.is_empty() {
@@ -91,7 +92,7 @@ pub fn validate(form: &DbSetupForm) -> Result<(), Vec<String>> {
 
 /// 原子初始化数据库：校验表单、建库迁移、创建管理员，最后写入 `.dbpass`。
 ///
-/// 任一步骤失败时删除半成品数据库文件（含 WAL/SHM 旁文件），且不写入 `.dbpass`。
+/// 失败时仅删除本次新建的数据库文件（含 WAL/SHM 旁文件），调用前已存在的数据库保留。
 ///
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `form`：数据库初始化表单输入。
@@ -110,7 +111,7 @@ pub fn initialize_database(data_dir: &Path, form: &DbSetupForm) -> Result<(), Ap
 ///
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `form`：数据库初始化表单输入；
-/// 形参 `create_admin`：管理员创建步骤，失败时触发整体回滚。
+/// 形参 `create_admin`：管理员创建步骤，失败时触发整体回滚（仅限本次新建的数据库）。
 fn initialize_database_with_admin(
     data_dir: &Path,
     form: &DbSetupForm,
@@ -127,17 +128,24 @@ fn initialize_database_with_admin(
     fs::create_dir_all(data_dir)
         .map_err(|error| AppError::internal(format!("创建数据目录失败：{error}")))?;
     let db_path = db_name.db_path(data_dir);
+    // 必须在打开前记录：`validate_db_open` 会为缺失路径创建空库，打开后再判断会失真。
+    let db_existed = db_path.exists();
 
     let result = create_database(&db_name, &db_path, data_dir, form, create_admin);
     if let Err(error) = result {
-        // 连接池与连接已在初始化函数返回时释放，这里删除半成品文件。
-        remove_database_files(&db_path);
+        // 既有数据库（含用户数据）不能因本次操作失败而删除；只回滚本次新建的库。
+        if !db_existed {
+            remove_database_files(&db_path);
+        }
         return Err(error);
     }
     Ok(())
 }
 
 /// 执行建库、迁移、管理员创建与 `.dbpass` 写入；失败时由调用方负责回滚。
+///
+/// 既有数据库若已存在启用管理员（例如仅丢失 `.dbpass`），跳过创建管理员，
+/// 直接复用现有账户写入配置，避免重名错误导致初始化失败。
 ///
 /// 形参 `db_name`：已校验的数据库名；
 /// 形参 `db_path`：数据库文件路径；
@@ -160,7 +168,16 @@ fn create_database(
     }
 
     let auth = AuthService::new(pool.clone());
-    create_admin(&auth, form)?;
+    let has_admin = {
+        let conn = pool
+            .get()
+            .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
+        has_enabled_admin(&conn).map_err(AppError::from)?
+    };
+    // 既有库已有启用管理员时无需也无法重复创建同名账户，直接进入配置写入。
+    if !has_admin {
+        create_admin(&auth, form)?;
+    }
     {
         let conn = pool
             .get()
@@ -230,13 +247,29 @@ pub fn bind(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
+    show_with_notice(controller, "");
+}
+
+/// 进入数据库修复页：显示修复原因，表单用于为既有数据库补建管理员。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `notice`：修复原因提示。
+pub fn show_repair(controller: &Rc<StartupController>, notice: &str) {
+    show_with_notice(controller, notice);
+}
+
+/// 进入数据库配置页并设置提示文本。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `notice`：页面顶部的提示文本，空串表示无提示。
+fn show_with_notice(controller: &Rc<StartupController>, notice: &str) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
     if window.get_db_name().is_empty() {
         window.set_db_name("optilabel".into());
     }
-    window.set_db_setup_error_text("".into());
+    window.set_db_setup_error_text(notice.into());
     window.set_db_setup_success(false);
     window.set_db_setup_busy(false);
     window.set_page(PAGE_DB_SETUP);
@@ -364,8 +397,8 @@ mod tests {
         for expected in [
             "数据库名称格式不正确",
             "数据库账户不能为空",
-            "两次输入的数据库密码不一致",
-            "两次输入的文件加密密码不一致",
+            "数据库密码两次输入不一致",
+            "文件加密密码两次输入不一致",
             "管理员用户名不能为空",
         ] {
             assert!(
@@ -422,9 +455,49 @@ mod tests {
     }
 
     #[test]
-    fn should_rewrite_first_install_time_when_reinitializing() {
+    fn should_recover_dbpass_for_existing_database_with_enabled_admin() {
+        let dir = temp_dir();
+        let form = sample_form();
+        initialize_database(&dir, &form).unwrap();
+
+        // 模拟 `.dbpass` 丢失：数据库与管理员仍在，再次初始化必须复用现有管理员。
+        let dbpass_path = dir.join(".dbpass");
+        fs::remove_file(&dbpass_path).unwrap();
+        initialize_database(&dir, &form).unwrap();
+
+        let config = DbPassStore::new(dbpass_path.clone()).read().unwrap();
+        assert_eq!(config.db_name, form.db_name);
+        assert_eq!(config.file_password, form.file_password);
+        let db_path = DbName::parse(&config.db_name).unwrap().db_path(&dir);
+        // 既有数据库（含可能存在的 WAL/SHM 旁文件）不得被删除。
+        assert!(db_path.is_file());
+        assert!(dbpass_path.is_file());
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_keep_existing_database_when_file_password_is_wrong() {
         let dir = temp_dir();
         let mut form = sample_form();
+        initialize_database(&dir, &form).unwrap();
+        fs::remove_file(dir.join(".dbpass")).unwrap();
+
+        // 文件密码错误：打开失败，但既有数据库必须保留，不得按半成品回滚。
+        form.file_password = "wrong-file-pass".to_owned();
+        form.confirm_file_password = "wrong-file-pass".to_owned();
+        initialize_database(&dir, &form).unwrap_err();
+
+        assert!(dir.join("optilabel.db").is_file());
+        assert!(!dir.join(".dbpass").exists());
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_rewrite_first_install_time_when_reinitializing() {
+        let dir = temp_dir();
+        let form = sample_form();
         initialize_database(&dir, &form).unwrap();
 
         // 模拟旧配置中的历史首装时间。
@@ -433,8 +506,7 @@ mod tests {
         config.first_install_date = Some("2000-01-01T00:00".to_owned());
         store.write(&config).unwrap();
 
-        // 二次初始化使用新的管理员用户名，避免用户名唯一约束冲突。
-        form.admin_username = "admin2".to_owned();
+        // 二次初始化复用已有启用管理员，无需更换用户名。
         initialize_database(&dir, &form).unwrap();
 
         let config = store.read().unwrap();

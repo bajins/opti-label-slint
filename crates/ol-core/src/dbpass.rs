@@ -21,16 +21,23 @@ use crate::error::AppError;
 use crate::javacompat::str::java_trim;
 
 /// 数据库连接配置，序列化字段顺序与 Java 版 `.dbpass` 完全一致。
+///
+/// 四个数据库字段允许缺失：旧版 Java 可能只写入 `firstInstallDate`/`lastBootTime`
+/// （时间戳配置），读取时按空串兼容，避免整份配置解析失败。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbPassConfig {
     /// 数据库名（`dbName`）。
+    #[serde(default)]
     pub db_name: String,
     /// 数据库用户名（`dbUser`）。
+    #[serde(default)]
     pub db_user: String,
     /// 数据库密码（`dbPassword`）。
+    #[serde(default)]
     pub db_password: String,
     /// SQLCipher 文件密码（`filePassword`）。
+    #[serde(default)]
     pub file_password: String,
     /// 首次安装时间，Java `LocalDateTime.toString()` 格式（`firstInstallDate`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,13 +99,8 @@ impl DbPassStore {
             )));
         }
 
-        // Windows 的 rename 对已存在目标不保证覆盖，先删除目标再重命名。
-        if self.path.exists()
-            && let Err(error) = fs::remove_file(&self.path)
-        {
-            let _ = fs::remove_file(&temp_path);
-            return Err(AppError::internal(format!("删除旧数据库配置失败：{error}")));
-        }
+        // `std::fs::rename` 在 Windows 上使用 MoveFileEx，原子替换已存在的目标；
+        // 先删除再重命名会在重命名失败时丢失原配置，因此直接重命名。
         if let Err(error) = fs::rename(&temp_path, &self.path) {
             let _ = fs::remove_file(&temp_path);
             return Err(AppError::internal(format!(
@@ -157,7 +159,7 @@ fn temp_sibling(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{DbPassConfig, DbPassStore};
+    use super::{DbPassConfig, DbPassStore, encode_v2};
     use crate::crypto::{aes_ecb_encrypt_pkcs5, b64_encode, derive_aes_key};
     use std::fs;
     use std::path::PathBuf;
@@ -210,6 +212,49 @@ mod tests {
         };
         store.write(&minimal).unwrap();
         assert_eq!(store.read(), Some(minimal));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn should_overwrite_existing_dbpass() {
+        let dir = temp_dir();
+        let path = dir.join(".dbpass");
+        let store = DbPassStore::new(path.clone());
+        store.write(&sample_config()).unwrap();
+
+        // 目标文件已存在时必须原子替换成功，并读回第二次写入的配置。
+        let mut second = sample_config();
+        second.db_name = "second".to_owned();
+        second.file_password = "second-pass".to_owned();
+        store.write(&second).unwrap();
+        assert_eq!(store.read(), Some(second));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn should_read_time_only_payload_with_empty_db_fields() {
+        let dir = temp_dir();
+        let path = dir.join(".dbpass");
+        // 旧版 Java 只写入时间戳配置：四个数据库字段缺失时按空串兼容。
+        let json =
+            r#"{"firstInstallDate":"2026-12-21T08:30","lastBootTime":"2026-12-21T09:05:12"}"#;
+        fs::write(&path, encode_v2(json).unwrap()).unwrap();
+
+        let config = DbPassStore::new(path).read().unwrap();
+        assert_eq!(config.db_name, "");
+        assert_eq!(config.db_user, "");
+        assert_eq!(config.db_password, "");
+        assert_eq!(config.file_password, "");
+        assert_eq!(
+            config.first_install_date.as_deref(),
+            Some("2026-12-21T08:30")
+        );
+        assert_eq!(
+            config.last_boot_time.as_deref(),
+            Some("2026-12-21T09:05:12")
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

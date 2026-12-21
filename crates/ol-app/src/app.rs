@@ -11,7 +11,7 @@ use std::time::Duration;
 use ol_core::model::CloseAction;
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Weak};
 
-use crate::close_handler::{CloseDecision, CloseInput, decide_close};
+use crate::close_handler::{CloseDecision, CloseInput, decide_close, decide_close_with_tray};
 use crate::context::SystemConfigCell;
 use crate::native_window;
 
@@ -47,6 +47,8 @@ pub(crate) struct AppState {
     system_config: RefCell<Option<SystemConfigCell>>,
     /// 窗口是否已置顶。
     pinned: Cell<bool>,
+    /// 系统托盘是否可用；不可用时禁止「最小化到托盘」，避免窗口无法恢复。
+    tray_available: Cell<bool>,
     /// 原生窗口句柄；窗口创建前为 `None`。
     hwnd: Cell<Option<isize>>,
 }
@@ -129,6 +131,16 @@ impl AppWindowUi {
     /// 形参 `cell`：与 [`crate::context::AppContext::system_config`] 共享的单元格。
     pub fn attach_system_config(&self, cell: SystemConfigCell) {
         self.state.attach_system_config(cell);
+    }
+
+    /// 记录系统托盘是否可用，并同步到界面状态。
+    ///
+    /// 托盘不可用时界面隐藏「最小化到托盘」选项，关闭流程回退为退出确认。
+    ///
+    /// 形参 `available`：托盘图标与菜单是否安装成功。
+    pub fn set_tray_available(&self, available: bool) {
+        self.state.tray_available.set(available);
+        self.window.set_tray_available(available);
     }
 
     /// 绑定标题栏、窗口控制与关闭弹窗的全部界面回调。
@@ -349,7 +361,8 @@ fn request_close(window: &AppWindow, state: &AppState) -> CloseRequestResponse {
     } else {
         CloseInput::MainWindow
     };
-    let decision = decide_close(input, state.close_action.get());
+    let decision =
+        decide_close_with_tray(input, state.close_action.get(), state.tray_available.get());
     apply_close_decision(window, decision)
 }
 
@@ -388,12 +401,23 @@ fn apply_close_decision(window: &AppWindow, decision: CloseDecision) -> CloseReq
 
 /// 执行「最小化到托盘」选择：记录关闭行为并隐藏窗口。
 ///
+/// 托盘不可用时按钮已在界面隐藏，这里仍按托盘感知判定兜底，避免隐藏后无法恢复。
+///
 /// - `window`：主窗口组件实例；
-/// - `state`：运行期状态，记录用户选择的关闭行为。
+/// - `state`：运行期状态，记录用户选择的关闭行为并读取托盘可用性。
 fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
+    let decision = decide_close_with_tray(
+        CloseInput::MainWindow,
+        Some(CloseAction::HideToTray),
+        state.tray_available.get(),
+    );
+    window.set_close_action_dialog_visible(false);
+    if decision != CloseDecision::HideToTray {
+        let _ = apply_close_decision(window, decision);
+        return;
+    }
     // 记录并持久化关闭行为，然后立即隐藏窗口。
     state.persist_close_action(CloseAction::HideToTray);
-    window.set_close_action_dialog_visible(false);
     if let Err(error) = window.hide() {
         eprintln!("隐藏到托盘失败，转为退出确认：{error}");
         let fallback = decide_close(CloseInput::HideFailed, state.close_action.get());

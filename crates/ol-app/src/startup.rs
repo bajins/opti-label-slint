@@ -28,9 +28,25 @@ pub fn resolve_startup_destination(license_valid: bool, db_ready: bool) -> Start
     }
 }
 
+/// 判断是否需要进入管理员修复流程。
+///
+/// 数据库中不存在启用状态的管理员时，登录必然失败且用户无法自行恢复；
+/// 设计规范要求此时提供修复入口，即复用数据库配置页补建管理员。
+///
+/// 形参 `has_admin`：数据库中是否存在启用状态的管理员账户。
+pub fn admin_repair_required(has_admin: bool) -> bool {
+    !has_admin
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{StartupDestination, resolve_startup_destination};
+    use super::{StartupDestination, admin_repair_required, resolve_startup_destination};
+
+    #[test]
+    fn should_require_admin_repair_without_enabled_admin() {
+        assert!(admin_repair_required(false));
+        assert!(!admin_repair_required(true));
+    }
 
     #[test]
     fn should_require_license_when_license_invalid() {

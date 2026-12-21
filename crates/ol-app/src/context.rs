@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use ol_core::config::Config;
-use ol_core::db::{DbName, DbPool, open_pool, run_migrations, validate_db_open};
+use ol_core::db::{DbName, DbPool, has_enabled_admin, open_pool, run_migrations, validate_db_open};
 use ol_core::dbpass::{DbPassConfig, DbPassStore};
 use ol_core::error::AppError;
 use ol_core::license_service::{LicenseValidator, SystemClock, TrialStore};
@@ -22,8 +22,7 @@ pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
 
 /// 应用运行期上下文，按启动进度逐步填充。
 pub struct AppContext {
-    /// 合并后的应用配置；主界面与标题栏倒计时在后续任务中读取。
-    #[allow(dead_code)]
+    /// 合并后的应用配置；主界面壳与标题栏倒计时读取。
     pub config: Config,
     /// 应用数据目录（通常为 `./data`）。
     pub data_dir: PathBuf,
@@ -131,6 +130,16 @@ pub fn database_ready(context: &AppContext) -> bool {
     path.is_file() && validate_db_open(&path, &config.file_password).is_ok()
 }
 
+/// 查询连接池中是否存在启用状态的管理员账户。
+///
+/// 形参 `pool`：已迁移的 SQLCipher 连接池；调用方需先通过 [`ensure_services`] 取得连接池。
+pub fn has_enabled_admin_in_pool(pool: &DbPool) -> Result<bool, AppError> {
+    let conn = pool
+        .get()
+        .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
+    has_enabled_admin(&conn).map_err(AppError::from)
+}
+
 /// 填充连接池、系统配置与认证服务；重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
@@ -159,4 +168,69 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
         .set(Arc::new(SystemConfigService::new(pool.clone())));
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ol_core::db::repo_users::UserRepo;
+    use ol_core::db::{open_pool, run_migrations};
+    use ol_core::model::Role;
+    use ol_core::service::auth::AuthService;
+
+    use super::has_enabled_admin_in_pool;
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录。
+    fn temp_dir() -> PathBuf {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-app-context-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 删除测试临时目录；连接池后台线程可能短暂持有文件句柄，故重试。
+    fn remove_temp_dir(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_detect_missing_enabled_admin() {
+        let dir = temp_dir();
+        let pool = open_pool(&dir.join("optilabel.db"), "file-pass").unwrap();
+        {
+            let mut conn = pool.get().unwrap();
+            run_migrations(&mut conn).unwrap();
+            // 新建库没有用户，必须进入管理员修复流程。
+            assert!(!has_enabled_admin_in_pool(&pool).unwrap());
+        }
+
+        let auth = AuthService::new(pool.clone());
+        let admin_id = auth
+            .create_user("admin", "admin-pass", Role::Admin)
+            .unwrap();
+        assert!(has_enabled_admin_in_pool(&pool).unwrap());
+
+        // 仅存在禁用管理员时同样必须进入修复流程。
+        {
+            let conn = pool.get().unwrap();
+            UserRepo(&conn).set_enabled(admin_id, false).unwrap();
+            assert!(!has_enabled_admin_in_pool(&pool).unwrap());
+        }
+
+        drop(auth);
+        drop(pool);
+        remove_temp_dir(&dir);
+    }
 }

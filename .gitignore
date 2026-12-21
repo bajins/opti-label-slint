@@ -1,6 +1,7 @@
 /target
 /data
 /logs
+/license.lic
 /license-keypair
 /spikes/*/target
 *.pdb

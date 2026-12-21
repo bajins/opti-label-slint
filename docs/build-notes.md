@@ -84,7 +84,7 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
   - `OcrEngine::new` 接受 dll / onemodel 绝对路径（或按变体目录）：现状 `src/ffi.rs` 以 `link!("oneocr.dll" "system")` 导入，`src/ocr_engine.rs` 的 `get_model_path()` 固定取 `current_exe().parent()/oneocr.onemodel`；需改为动态加载或按变体改名 DLL。
   - `ImageInput` 支持 RGBA 输入：`ImageInput::Buffer(ImageBuffer<Rgba<u8>, Vec<u8>>)` 已具备，剪贴板 BGRA 数据需在调用前转换。
   - `max_recognition_line_count = 1000` 配置：`OcrOptions` 默认 100、上限 1000，创建引擎时显式传入。
-  - SNIPPINGTOOL / PHOTOS 双变体可共存：同名 `oneocr.dll` 不能在同一进程内并存，需按完整路径加载不同副本，并为每个变体维护独立模型与 pipeline。
+  - SNIPPINGTOOL / PHOTOS 双变体可共存：Windows 加载器按完整路径区分模块，不同路径的同名 `oneocr.dll` 可以共存；真正的障碍是现状以裸 DLL 名 `link!("oneocr.dll" "system")` 导入，只会解析到搜索顺序中的单一模块。需改为 `LoadLibraryExW` 按完整路径加载，并为每个变体维护独立模型与 pipeline。
 
 ### 3.5 SQLCipher（rusqlite + vendored OpenSSL）
 

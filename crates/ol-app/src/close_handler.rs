@@ -51,9 +51,28 @@ pub fn decide_close(input: CloseInput, action: Option<CloseAction>) -> CloseDeci
     }
 }
 
+/// 计算关闭流程应执行的动作，并把系统托盘可用性纳入判定。
+///
+/// - `input`：本次关闭的来源；
+/// - `action`：已配置的关闭行为，`None` 表示尚未配置；
+/// - `tray_available`：系统托盘是否安装成功。托盘不可用时「最小化到托盘」会把
+///   窗口隐藏后无法恢复，必须按源项目「隐藏失败」语义回退为退出确认。
+pub fn decide_close_with_tray(
+    input: CloseInput,
+    action: Option<CloseAction>,
+    tray_available: bool,
+) -> CloseDecision {
+    let decision = decide_close(input, action);
+    if decision == CloseDecision::HideToTray && !tray_available {
+        CloseDecision::ConfirmExit
+    } else {
+        decision
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CloseDecision, CloseInput, decide_close};
+    use super::{CloseDecision, CloseInput, decide_close, decide_close_with_tray};
     use ol_core::model::CloseAction;
 
     #[test]
@@ -106,5 +125,43 @@ mod tests {
             decide_close(CloseInput::HideFailed, Some(CloseAction::Exit)),
             CloseDecision::ConfirmExit
         );
+    }
+
+    #[test]
+    fn should_confirm_exit_when_hide_to_tray_without_tray() {
+        assert_eq!(
+            decide_close_with_tray(CloseInput::MainWindow, Some(CloseAction::HideToTray), false),
+            CloseDecision::ConfirmExit
+        );
+        assert_eq!(
+            decide_close_with_tray(CloseInput::MainWindow, Some(CloseAction::HideToTray), true),
+            CloseDecision::HideToTray
+        );
+    }
+
+    #[test]
+    fn should_keep_other_decisions_independent_of_tray() {
+        for tray_available in [false, true] {
+            assert_eq!(
+                decide_close_with_tray(CloseInput::StartupPage, None, tray_available),
+                CloseDecision::ExitDirect
+            );
+            assert_eq!(
+                decide_close_with_tray(CloseInput::MainWindow, None, tray_available),
+                CloseDecision::AskOnce
+            );
+            assert_eq!(
+                decide_close_with_tray(
+                    CloseInput::MainWindow,
+                    Some(CloseAction::Exit),
+                    tray_available
+                ),
+                CloseDecision::ConfirmExit
+            );
+            assert_eq!(
+                decide_close_with_tray(CloseInput::HideFailed, None, tray_available),
+                CloseDecision::ConfirmExit
+            );
+        }
     }
 }
