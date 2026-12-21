@@ -3,10 +3,12 @@
 //! CPU 取 `Win32_Processor.ProcessorId`（非空时 trim，全 `0` 视为空串）；主板取
 //! `Win32_BaseBoard.SerialNumber`；整机取 `Win32_ComputerSystemProduct.IdentifyingNumber`，
 //! 无效时回退 BIOS 序列号；BIOS 由 Description、Version、Manufacturer 三字段以 `|`
-//! 拼接（null/空值取 `unknown`）；MAC 按系统枚举顺序取首个非回环网卡地址（仅按名称
-//! 过滤 `lo` 前缀，不做物理网卡类型限制）；磁盘取首个磁盘序列号并先做十六进制还原。
-//! 单项查询失败退化为对应 unknown 占位，连接层失败由调用方走兜底指纹。
+//! 拼接（null/空值取 `unknown`）；MAC 优先通过 network-interface 按 `GetAdaptersAddresses`
+//! 适配器链的系统顺序枚举（与 JDK `NetworkInterface` 同源，含无 IP 的适配器），枚举失败
+//! 时回退 WMI；磁盘取首个磁盘序列号并先做十六进制还原。
+//! 单项采集失败退化为对应 unknown 占位，连接层失败由调用方走兜底指纹。
 
+use network_interface::{NetworkInterface as NetworkInterfaceInfo, NetworkInterfaceConfig};
 use serde::Deserialize;
 use wmi::WMIConnection;
 
@@ -25,7 +27,7 @@ const SYSTEM_PRODUCT_QUERY: &str = "SELECT IdentifyingNumber FROM Win32_Computer
 /// 主 BIOS 的信息与序列号查询（序列号同时用于整机序列号回退）。
 const BIOS_QUERY: &str = "SELECT SerialNumber, Description, Version, Manufacturer FROM Win32_BIOS WHERE PrimaryBIOS = TRUE";
 
-/// 网卡查询，按系统枚举顺序返回；不限制物理网卡类型，以对齐 Java 端枚举范围。
+/// 网卡查询（仅作 network-interface 枚举失败时的回退），按系统枚举顺序返回。
 const NETWORK_ADAPTER_QUERY: &str = "SELECT Name, MACAddress FROM Win32_NetworkAdapter";
 
 /// 磁盘驱动器查询，按系统枚举顺序返回。
@@ -196,10 +198,43 @@ fn bios_field(value: Option<&str>) -> &str {
 
 /// 采集首个非回环网卡的 MAC 地址（大写十六进制，无分隔符）。
 ///
-/// 形参 `connection`：WMI 连接。
-/// 仅按名称过滤以 `lo` 开头的接口（与 Java 端一致），跳过缺失、空或全零的地址；
-/// 不限制物理网卡类型，避免漏掉 Java 端会枚举到的虚拟/无 IP 适配器。
+/// 形参 `connection`：WMI 连接，仅在接口枚举失败时用于回退。
+/// 优先按 `GetAdaptersAddresses` 适配器链的系统顺序枚举；仅按名称过滤以 `lo`
+/// 开头的接口（与 Java 端一致），跳过缺失、空或全零的地址，不限制物理网卡类型。
 fn collect_mac(connection: &WMIConnection) -> String {
+    match collect_mac_from_interfaces() {
+        Ok(Some(mac)) => mac,
+        Ok(None) => "unknown-mac".to_owned(),
+        // 仅在接口枚举整体失败时回退 WMI，避免掩盖正常的“无有效 MAC”结果。
+        Err(_) => collect_mac_from_wmi(connection),
+    }
+}
+
+/// 通过 network-interface 枚举接口并返回首个有效 MAC。
+///
+/// 返回 `Err` 表示接口枚举失败（调用方回退 WMI）；`Ok(None)` 表示枚举成功但
+/// 没有满足条件的 MAC。
+fn collect_mac_from_interfaces() -> network_interface::Result<Option<String>> {
+    let interfaces = <NetworkInterfaceInfo as NetworkInterfaceConfig>::show()?;
+    for interface in interfaces {
+        if interface.name.to_lowercase().starts_with("lo") {
+            continue;
+        }
+        let Some(mac) = interface.mac_addr else {
+            continue;
+        };
+        if mac.is_empty() || mac == "00:00:00:00:00:00" {
+            continue;
+        }
+        return Ok(Some(mac.replace([':', '-'], "").to_uppercase()));
+    }
+    Ok(None)
+}
+
+/// 通过 WMI 枚举网卡并返回首个有效 MAC（接口枚举失败时的回退路径）。
+///
+/// 形参 `connection`：WMI 连接。
+fn collect_mac_from_wmi(connection: &WMIConnection) -> String {
     let Ok(adapters) = connection.raw_query::<Win32NetworkAdapter>(NETWORK_ADAPTER_QUERY) else {
         return "unknown-mac".to_owned();
     };
