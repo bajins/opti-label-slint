@@ -14,3 +14,4 @@ pub mod license;
 pub mod license_service;
 pub mod model;
 pub mod service;
+pub mod single_instance;
