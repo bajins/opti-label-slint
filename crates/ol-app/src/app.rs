@@ -1,12 +1,45 @@
-//! 主窗口的 Rust 侧封装：集中创建 Slint 组件实例，并提供显示与句柄访问入口。
+//! 主窗口的 Rust 侧封装：创建 Slint 组件、安装原生窗口行为并驱动关闭流程。
+//!
+//! 关闭行为在 P0 阶段只保存在内存中；接入系统配置服务后，在关闭行为弹窗的选择回调里
+//! 把已选行为持久化即可，关闭判定本身无需修改。
 
-use slint::{ComponentHandle, PlatformError};
+use std::cell::Cell;
+use std::process;
+use std::rc::Rc;
+use std::time::Duration;
+
+use ol_core::model::CloseAction;
+use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Weak};
+
+use crate::close_handler::{CloseDecision, CloseInput, decide_close};
+use crate::native_window;
 
 slint::include_modules!();
 
-/// 应用主窗口句柄，持有 Slint 生成的强引用组件实例。
+/// 加载页在 `AppWindow.page` 中的编号。
+pub const PAGE_LOADING: i32 = 0;
+
+/// 原生窗口行为安装失败后的重试间隔。
+const NATIVE_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+/// 原生窗口行为的最大尝试次数；窗口句柄通常在首轮事件循环之后才可用。
+const NATIVE_MAX_ATTEMPTS: u32 = 40;
+
+/// 主窗口运行期状态，由界面回调与关闭流程共享。
+#[derive(Default)]
+struct AppState {
+    /// 已生效的关闭行为；P0 阶段仅保存在内存中。
+    close_action: Cell<Option<CloseAction>>,
+    /// 窗口是否已置顶。
+    pinned: Cell<bool>,
+    /// 原生窗口句柄；窗口创建前为 `None`。
+    hwnd: Cell<Option<isize>>,
+}
+
+/// 应用主窗口句柄，持有 Slint 生成的强引用组件实例与运行期状态。
 pub struct AppWindowUi {
     window: AppWindow,
+    state: Rc<AppState>,
 }
 
 impl AppWindowUi {
@@ -16,6 +49,7 @@ impl AppWindowUi {
     pub fn new() -> Result<Self, PlatformError> {
         Ok(Self {
             window: AppWindow::new()?,
+            state: Rc::new(AppState::default()),
         })
     }
 
@@ -26,8 +60,281 @@ impl AppWindowUi {
         self.window.show()
     }
 
-    /// 返回内部 Slint 组件句柄，供属性设置与回调绑定使用。
+    /// 返回内部 Slint 组件句柄，供属性设置与弱引用创建使用。
     pub fn window(&self) -> &AppWindow {
         &self.window
+    }
+
+    /// 绑定标题栏、窗口控制与关闭弹窗的全部界面回调。
+    pub fn bind_callbacks(&self) {
+        let weak = self.window.as_weak();
+
+        {
+            let weak = weak.clone();
+            self.window.on_minimize(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.window().set_minimized(true);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            self.window.on_maximize(move || {
+                if let Some(window) = weak.upgrade() {
+                    let api = window.window();
+                    api.set_maximized(!api.is_maximized());
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            let state = Rc::clone(&self.state);
+            self.window.on_toggled_pin(move || {
+                if let Some(window) = weak.upgrade() {
+                    toggle_pinned(&window, &state);
+                }
+            });
+        }
+
+        {
+            let state = Rc::clone(&self.state);
+            self.window.on_drag(move || {
+                if let Some(hwnd) = state.hwnd.get() {
+                    native_window::start_drag(hwnd);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            let state = Rc::clone(&self.state);
+            self.window.on_close(move || {
+                if let Some(window) = weak.upgrade() {
+                    let _ = request_close(&window, &state);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            let state = Rc::clone(&self.state);
+            self.window.on_close_hide_to_tray(move || {
+                if let Some(window) = weak.upgrade() {
+                    choose_hide_to_tray(&window, &state);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            let state = Rc::clone(&self.state);
+            self.window.on_close_choose_exit(move || {
+                if let Some(window) = weak.upgrade() {
+                    // 关闭行为只写入内存；接入系统配置服务后在此持久化。
+                    state.close_action.set(Some(CloseAction::Exit));
+                    window.set_close_action_dialog_visible(false);
+                    window.set_confirm_exit_visible(true);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            self.window.on_close_cancel(move || {
+                if let Some(window) = weak.upgrade() {
+                    let _ = apply_close_decision(&window, CloseDecision::Cancel);
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            self.window.on_confirm_exit_accept(move || {
+                // 确认后直接结束进程；确保窗口仍然存活，避免已销毁的界面触发退出。
+                if weak.upgrade().is_some() {
+                    exit_now();
+                }
+            });
+        }
+
+        {
+            let weak = weak.clone();
+            self.window.on_confirm_exit_cancel(move || {
+                if let Some(window) = weak.upgrade() {
+                    let _ = apply_close_decision(&window, CloseDecision::Cancel);
+                }
+            });
+        }
+    }
+
+    /// 注册系统关闭请求的处理：标题栏 ✕、Alt+F4 与任务栏关闭都会进入统一关闭流程。
+    pub fn install_close_handler(&self) {
+        let weak = self.window.as_weak();
+        let state = Rc::clone(&self.state);
+        self.window.window().on_close_requested(move || {
+            let Some(window) = weak.upgrade() else {
+                return CloseRequestResponse::HideWindow;
+            };
+            request_close(&window, &state)
+        });
+    }
+
+    /// 安装无边框窗口的原生行为；窗口句柄尚未就绪时按固定间隔重试。
+    ///
+    /// - `min_width`：窗口最小宽度（物理像素）；
+    /// - `min_height`：窗口最小高度（物理像素）。
+    pub fn setup_native_behaviors(&self, min_width: u32, min_height: u32) {
+        attempt_native_behaviors(
+            self.window.as_weak(),
+            Rc::clone(&self.state),
+            min_width,
+            min_height,
+            0,
+        );
+    }
+}
+
+/// 恢复并聚焦主窗口（托盘左键单击或菜单「显示主界面」）。
+///
+/// - `window`：主窗口组件实例。
+pub fn show_main_window(window: &AppWindow) {
+    let api = window.window();
+    api.set_minimized(false);
+    if let Err(error) = window.show() {
+        eprintln!("显示主窗口失败：{error}");
+        return;
+    }
+    match native_window::window_hwnd(api) {
+        Ok(hwnd) => native_window::focus_window(hwnd),
+        Err(error) => eprintln!("获取窗口句柄失败，无法聚焦主窗口：{error}"),
+    }
+}
+
+/// 统一的进程退出入口：执行清理后结束进程。
+///
+/// 当前阶段没有需要停止的后台任务；接入文件夹监控、任务队列与后台服务后，
+/// 在结束进程前补充对应的停机与资源释放逻辑。
+pub fn exit_now() -> ! {
+    process::exit(0);
+}
+
+/// 切换窗口置顶状态，并同步界面与原生窗口。
+///
+/// - `window`：主窗口组件实例；
+/// - `state`：运行期状态，保存置顶状态与窗口句柄。
+fn toggle_pinned(window: &AppWindow, state: &AppState) {
+    let pinned = !state.pinned.get();
+    state.pinned.set(pinned);
+    window.set_pinned(pinned);
+    if let Some(hwnd) = state.hwnd.get()
+        && let Err(error) = native_window::set_always_on_top(hwnd, pinned)
+    {
+        eprintln!("切换窗口置顶失败：{error}");
+    }
+}
+
+/// 执行一次关闭判定并应用结果。
+///
+/// - `window`：主窗口组件实例；
+/// - `state`：运行期状态，提供已配置的关闭行为。
+///
+/// 返回给 Slint 的关闭应答：需要保留窗口时返回 `KeepWindowShown`，
+/// 隐藏到托盘时返回 `HideWindow` 交由 Slint 完成隐藏。
+fn request_close(window: &AppWindow, state: &AppState) -> CloseRequestResponse {
+    let input = if window.get_page() == PAGE_LOADING {
+        CloseInput::StartupPage
+    } else {
+        CloseInput::MainWindow
+    };
+    let decision = decide_close(input, state.close_action.get());
+    apply_close_decision(window, decision)
+}
+
+/// 按关闭判定结果执行界面动作。
+///
+/// - `window`：主窗口组件实例；
+/// - `decision`：关闭判定结果。
+fn apply_close_decision(window: &AppWindow, decision: CloseDecision) -> CloseRequestResponse {
+    match decision {
+        // 启动期页面直接退出，无需展示界面。
+        CloseDecision::ExitDirect => exit_now(),
+        CloseDecision::AskOnce => {
+            window.set_close_action_dialog_visible(true);
+            CloseRequestResponse::KeepWindowShown
+        }
+        // 隐藏失败时按统一关闭判定回退为退出确认，避免窗口无响应。
+        CloseDecision::HideToTray => match window.hide() {
+            Ok(()) => CloseRequestResponse::HideWindow,
+            Err(error) => {
+                eprintln!("隐藏到托盘失败，转为退出确认：{error}");
+                apply_close_decision(window, decide_close(CloseInput::HideFailed, None))
+            }
+        },
+        CloseDecision::ConfirmExit => {
+            window.set_confirm_exit_visible(true);
+            CloseRequestResponse::KeepWindowShown
+        }
+        // 取消关闭：收起所有关闭弹窗并保持窗口显示。
+        CloseDecision::Cancel => {
+            window.set_close_action_dialog_visible(false);
+            window.set_confirm_exit_visible(false);
+            CloseRequestResponse::KeepWindowShown
+        }
+    }
+}
+
+/// 执行「最小化到托盘」选择：记录关闭行为并隐藏窗口。
+///
+/// - `window`：主窗口组件实例；
+/// - `state`：运行期状态，记录用户选择的关闭行为。
+fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
+    // 关闭行为只写入内存；接入系统配置服务后在此持久化。
+    state.close_action.set(Some(CloseAction::HideToTray));
+    window.set_close_action_dialog_visible(false);
+    if let Err(error) = window.hide() {
+        eprintln!("隐藏到托盘失败，转为退出确认：{error}");
+        let fallback = decide_close(CloseInput::HideFailed, state.close_action.get());
+        let _ = apply_close_decision(window, fallback);
+    }
+}
+
+/// 尝试安装原生窗口行为，成功前按固定间隔重试。
+///
+/// - `weak`：主窗口弱引用；窗口已释放时停止重试；
+/// - `state`：运行期状态，用于记录窗口句柄并同步置顶状态；
+/// - `min_width`：窗口最小宽度（物理像素）；
+/// - `min_height`：窗口最小高度（物理像素）；
+/// - `attempt`：当前是第几次尝试。
+fn attempt_native_behaviors(
+    weak: Weak<AppWindow>,
+    state: Rc<AppState>,
+    min_width: u32,
+    min_height: u32,
+    attempt: u32,
+) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    match native_window::install_window_behaviors(window.window(), min_width, min_height) {
+        Ok(()) => {
+            if let Ok(hwnd) = native_window::window_hwnd(window.window()) {
+                state.hwnd.set(Some(hwnd));
+                // 安装完成前用户可能已切换置顶，这里补一次同步。
+                if state.pinned.get()
+                    && let Err(error) = native_window::set_always_on_top(hwnd, true)
+                {
+                    eprintln!("恢复窗口置顶状态失败：{error}");
+                }
+            }
+        }
+        // 窗口尚未创建时句柄不可用，属于预期内失败，静默等待下一轮。
+        Err(_) if attempt + 1 < NATIVE_MAX_ATTEMPTS => {
+            slint::Timer::single_shot(NATIVE_RETRY_DELAY, move || {
+                attempt_native_behaviors(weak, state, min_width, min_height, attempt + 1);
+            });
+        }
+        Err(error) => eprintln!("安装无边框窗口行为失败：{error}"),
     }
 }

@@ -22,6 +22,11 @@ export component Button inherits Rectangle {
     // Tab 焦点转发给内部 FocusScope，键盘可进入按钮。
     forward-focus: focus-scope;
 
+    // 把键盘焦点移动到按钮内部；供弹窗把取消按钮设为初始焦点。
+    public function take-focus() {
+        focus-scope.focus();
+    }
+
     height: root.small ? 26px : 32px;
     min-width: 72px;
     border-radius: Theme.radius-md;

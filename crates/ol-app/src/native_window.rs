@@ -1,0 +1,276 @@
+//! 无边框主窗口的原生行为：标题栏拖动、8px 边缘缩放、最小尺寸约束、置顶与聚焦。
+//!
+//! Slint 的窗口 API 不暴露拖动与置顶，这里用 Windows 子类化处理相关消息；
+//! 所有 Win32 调用集中在本模块，其余模块只使用本模块导出的安全封装。
+
+#![allow(unsafe_code)]
+
+/// Windows 平台实现。
+#[cfg(windows)]
+mod platform {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use ol_core::error::AppError;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT,
+        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, IsZoomed, MINMAXINFO,
+        SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowPos, WM_GETMINMAXINFO,
+        WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    };
+
+    /// 窗口子类化标识；单窗口应用使用固定值即可。
+    const SUBCLASS_ID: usize = 0x0F1A_0001;
+
+    /// 边缘缩放判定宽度（物理像素，暂不随 DPI 缩放）。
+    const RESIZE_BORDER: i32 = 8;
+
+    /// 窗口最小宽度（物理像素）；由安装函数写入。
+    static MIN_WIDTH: AtomicU32 = AtomicU32::new(1024);
+
+    /// 窗口最小高度（物理像素）；由安装函数写入。
+    static MIN_HEIGHT: AtomicU32 = AtomicU32::new(680);
+
+    /// 把原始句柄整数转换为 windows 库的 `HWND` 包装类型。
+    ///
+    /// - `hwnd`：`raw-window-handle` 暴露的窗口句柄整数值。
+    fn hwnd_from_isize(hwnd: isize) -> HWND {
+        HWND(hwnd as *mut core::ffi::c_void)
+    }
+
+    /// 提取 Slint 窗口对应的原生 HWND。
+    ///
+    /// - `window`：Slint 顶层窗口；窗口尚未创建或后端不支持时返回错误。
+    pub fn window_hwnd(window: &slint::Window) -> Result<isize, AppError> {
+        let handle = window.window_handle();
+        let raw = handle
+            .window_handle()
+            .map_err(|error| AppError::internal(format!("无法获取原生窗口句柄：{error}")))?;
+        match raw.as_raw() {
+            RawWindowHandle::Win32(win32) => Ok(win32.hwnd.get()),
+            _ => Err(AppError::internal(
+                "当前窗口不是 Win32 窗口，无法安装原生窗口行为",
+            )),
+        }
+    }
+
+    /// 安装无边框窗口行为：子类化窗口以处理边缘缩放与最小尺寸约束。
+    ///
+    /// - `window`：Slint 顶层窗口；
+    /// - `min_width`：窗口最小宽度（物理像素）；
+    /// - `min_height`：窗口最小高度（物理像素）。
+    pub fn install_window_behaviors(
+        window: &slint::Window,
+        min_width: u32,
+        min_height: u32,
+    ) -> Result<(), AppError> {
+        let hwnd = window_hwnd(window)?;
+        MIN_WIDTH.store(min_width, Ordering::Relaxed);
+        MIN_HEIGHT.store(min_height, Ordering::Relaxed);
+        // 子类化回调会先于 winit 的窗口过程处理消息，卸载由系统在窗口销毁时完成。
+        let installed = unsafe {
+            SetWindowSubclass(hwnd_from_isize(hwnd), Some(subclass_proc), SUBCLASS_ID, 0)
+        };
+        if installed.as_bool() {
+            Ok(())
+        } else {
+            Err(AppError::internal("安装窗口子类化失败"))
+        }
+    }
+
+    /// 让系统进入原生窗口拖动循环。
+    ///
+    /// - `hwnd`：目标窗口句柄。
+    pub fn start_drag(hwnd: isize) {
+        unsafe {
+            let _ = ReleaseCapture();
+            // 发送非客户区左键按下消息，由系统接管后续移动与释放。
+            SendMessageW(
+                hwnd_from_isize(hwnd),
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+
+    /// 设置或取消窗口置顶。
+    ///
+    /// - `hwnd`：目标窗口句柄；
+    /// - `top`：`true` 表示置顶，`false` 表示取消置顶。
+    pub fn set_always_on_top(hwnd: isize, top: bool) -> Result<(), AppError> {
+        let insert_after = if top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        unsafe {
+            SetWindowPos(
+                hwnd_from_isize(hwnd),
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            )
+            .map_err(|error| AppError::internal(format!("设置窗口置顶失败：{error}")))
+        }
+    }
+
+    /// 把窗口带到前台并聚焦。
+    ///
+    /// - `hwnd`：目标窗口句柄；系统可能因前台权限限制忽略该请求。
+    pub fn focus_window(hwnd: isize) {
+        // SetForegroundWindow 失败只表示系统拒绝抢焦点，窗口仍可用，无需向上报错。
+        let _ = unsafe { SetForegroundWindow(hwnd_from_isize(hwnd)) };
+    }
+
+    /// 子类化回调：叠加边缘命中测试与最小尺寸约束，其余消息交给默认处理。
+    ///
+    /// - `hwnd`：被处理的窗口句柄；
+    /// - `message`：窗口消息编号；
+    /// - `wparam`：消息附加参数；
+    /// - `lparam`：消息附加参数，`WM_GETMINMAXINFO` 时指向 `MINMAXINFO`。
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _subclass_id: usize,
+        _reference_data: usize,
+    ) -> LRESULT {
+        match message {
+            WM_NCHITTEST => {
+                let hit = unsafe { hit_test_resize_border(hwnd, lparam) };
+                if hit != 0 {
+                    return LRESULT(hit as isize);
+                }
+            }
+            WM_GETMINMAXINFO => {
+                // 先让 winit 写入按 DPI 折算的尺寸约束，再叠加本应用的物理像素下限。
+                let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                let min_width = MIN_WIDTH.load(Ordering::Relaxed) as i32;
+                let min_height = MIN_HEIGHT.load(Ordering::Relaxed) as i32;
+                info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(min_width);
+                info.ptMinTrackSize.y = info.ptMinTrackSize.y.max(min_height);
+                return result;
+            }
+            _ => {}
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// 在窗口未最大化时判定光标是否位于 8px 边缘。
+    ///
+    /// - `hwnd`：目标窗口句柄；
+    /// - `lparam`：`WM_NCHITTEST` 自带的屏幕坐标；为 0 时回退到当前光标位置。
+    ///
+    /// 返回对应的 `HT*` 命中值；0 表示不在边缘，应交给默认命中测试。
+    unsafe fn hit_test_resize_border(hwnd: HWND, lparam: LPARAM) -> u32 {
+        if unsafe { IsZoomed(hwnd) }.as_bool() {
+            return 0;
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return 0;
+        }
+        // 优先使用消息附带的屏幕坐标；合成消息没有坐标时才读取当前光标位置。
+        let point = match screen_point_from_lparam(lparam) {
+            Some(point) => point,
+            None => {
+                let mut cursor = POINT::default();
+                if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+                    return 0;
+                }
+                cursor
+            }
+        };
+        // 光标不在窗口内时不参与边缘命中，避免拖动缩放过程中方向被误切换。
+        if point.x < rect.left
+            || point.x >= rect.right
+            || point.y < rect.top
+            || point.y >= rect.bottom
+        {
+            return 0;
+        }
+        let near_left = point.x < rect.left + RESIZE_BORDER;
+        let near_right = point.x >= rect.right - RESIZE_BORDER;
+        let near_top = point.y < rect.top + RESIZE_BORDER;
+        let near_bottom = point.y >= rect.bottom - RESIZE_BORDER;
+        match (near_left, near_right, near_top, near_bottom) {
+            (true, _, true, _) => HTTOPLEFT,
+            (_, true, true, _) => HTTOPRIGHT,
+            (true, _, _, true) => HTBOTTOMLEFT,
+            (_, true, _, true) => HTBOTTOMRIGHT,
+            (true, _, _, _) => HTLEFT,
+            (_, true, _, _) => HTRIGHT,
+            (_, _, true, _) => HTTOP,
+            (_, _, _, true) => HTBOTTOM,
+            _ => 0,
+        }
+    }
+
+    /// 从 `WM_NCHITTEST` 的 `lparam` 中解包屏幕坐标。
+    ///
+    /// - `lparam`：低 16 位为 x、高 16 位为 y；为 0 表示没有携带坐标。
+    ///
+    /// 坐标按 16 位有符号数解释，支持位于主屏左侧或上方的负坐标显示器。
+    fn screen_point_from_lparam(lparam: LPARAM) -> Option<POINT> {
+        if lparam.0 == 0 {
+            return None;
+        }
+        let raw = lparam.0 as u32;
+        let x = (raw & 0xFFFF) as u16 as i16 as i32;
+        let y = ((raw >> 16) & 0xFFFF) as u16 as i16 as i32;
+        Some(POINT { x, y })
+    }
+}
+
+/// 非 Windows 平台的空实现：项目目标为 Windows，其他平台保持可编译但不提供原生行为。
+#[cfg(not(windows))]
+mod platform {
+    use ol_core::error::AppError;
+
+    /// 非 Windows 平台无需安装窗口行为。
+    ///
+    /// - `_window`：Slint 顶层窗口（未使用）；
+    /// - `_min_width`：窗口最小宽度（未使用）；
+    /// - `_min_height`：窗口最小高度（未使用）。
+    pub fn install_window_behaviors(
+        _window: &slint::Window,
+        _min_width: u32,
+        _min_height: u32,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    /// 非 Windows 平台没有 HWND。
+    ///
+    /// - `_window`：Slint 顶层窗口（未使用）。
+    pub fn window_hwnd(_window: &slint::Window) -> Result<isize, AppError> {
+        Err(AppError::internal("当前平台不支持原生窗口行为"))
+    }
+
+    /// 非 Windows 平台的拖动为空操作。
+    ///
+    /// - `_hwnd`：窗口句柄（未使用）。
+    pub fn start_drag(_hwnd: isize) {}
+
+    /// 非 Windows 平台的置顶为空操作。
+    ///
+    /// - `_hwnd`：窗口句柄（未使用）；
+    /// - `_top`：是否置顶（未使用）。
+    pub fn set_always_on_top(_hwnd: isize, _top: bool) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    /// 非 Windows 平台的聚焦为空操作。
+    ///
+    /// - `_hwnd`：窗口句柄（未使用）。
+    pub fn focus_window(_hwnd: isize) {}
+}
+
+pub use platform::{
+    focus_window, install_window_behaviors, set_always_on_top, start_drag, window_hwnd,
+};

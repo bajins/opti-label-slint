@@ -1,0 +1,172 @@
+// 自绘标题栏：左侧业务插槽、居中标题、右侧置顶/最小化/最大化/关闭按钮。
+// 无边框窗口下同时提供拖动区域；单击不拖动，移动超过阈值才触发原生拖动，保证双击最大化可用。
+
+import { Theme } from "../theme.slint";
+
+// 标题栏右侧的图标按钮：46×38，悬停有背景反馈，关闭按钮悬停转为危险色。
+component TitleBarButton inherits Rectangle {
+    // 无障碍名称，例如「最小化」。
+    in property <string> label;
+    // 按钮图形字符。
+    in property <string> glyph;
+    // 是否为危险操作（关闭）；悬停时使用危险色背景与白色图形。
+    in property <bool> danger: false;
+    // 是否为激活状态（例如已置顶）；激活时图形使用主色。
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 46px;
+    height: 38px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? (root.danger ? Theme.danger : Theme.bg) : transparent;
+
+    accessible-role: button;
+    accessible-label: root.label;
+
+    Text {
+        text: root.glyph;
+        color: root.danger && touch.has-hover ? #ffffff : (root.active ? Theme.primary : Theme.text);
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    // 居中显示的窗口标题。
+    in property <string> title: "图码通";
+    // 窗口是否已置顶。
+    in property <bool> pinned: false;
+    // 窗口是否已最大化，用于切换最大化/还原图形。
+    in property <bool> maximized: false;
+    // 置顶按钮点击。
+    callback toggled-pin();
+    // 最小化按钮点击。
+    callback minimize();
+    // 最大化/还原按钮点击。
+    callback maximize();
+    // 关闭按钮点击。
+    callback close();
+    // 拖动区域触发原生窗口拖动。
+    callback drag();
+
+    height: 40px;
+    background: Theme.surface;
+
+    // 底部 1px 分割线。
+    Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    // 拖动区域：避开右侧 184px 按钮区；位移超过 4px 才进入原生拖动。
+    drag-area := TouchArea {
+        width: parent.width - 184px;
+        height: parent.height;
+        mouse-cursor: move;
+
+        // 按下位置，用于判断是否超过拖动阈值。
+        property <length> press-x;
+        property <length> press-y;
+        // 是否处于「按下且尚未开始拖动」状态。
+        property <bool> armed;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
+                self.armed = true;
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                self.armed = false;
+            }
+        }
+
+        moved => {
+            if (self.armed
+                && (Math.abs(self.mouse-x - self.press-x) > 4px
+                    || Math.abs(self.mouse-y - self.press-y) > 4px)) {
+                self.armed = false;
+                root.drag();
+            }
+        }
+
+        // 双击标题栏切换最大化/还原；因为单击不会触发拖动，双击可以被正常识别。
+        double-clicked => {
+            root.maximize();
+        }
+    }
+
+    // 左侧业务插槽区域：使用方通过子元素填充用户信息、倒计时等内容。
+    HorizontalLayout {
+        x: 12px;
+        width: 220px;
+        height: parent.height;
+        alignment: start;
+        spacing: 8px;
+        @children
+    }
+
+    // 居中标题。
+    Text {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.title;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // 右侧窗口控制按钮。
+    HorizontalLayout {
+        x: parent.width - 184px;
+        y: 1px;
+        width: 184px;
+        height: 38px;
+
+        TitleBarButton {
+            label: root.pinned ? "取消置顶" : "置顶";
+            glyph: "⇧";
+            active: root.pinned;
+            clicked => {
+                root.toggled-pin();
+            }
+        }
+
+        TitleBarButton {
+            label: "最小化";
+            glyph: "−";
+            clicked => {
+                root.minimize();
+            }
+        }
+
+        TitleBarButton {
+            label: root.maximized ? "还原" : "最大化";
+            glyph: root.maximized ? "❐" : "□";
+            clicked => {
+                root.maximize();
+            }
+        }
+
+        TitleBarButton {
+            label: "关闭";
+            glyph: "✕";
+            danger: true;
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
