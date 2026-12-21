@@ -4,7 +4,7 @@
 //! 就绪后共享同一实例」的方式访问 `system_config`；数据库初始化完成或启动判定确认
 //! 数据库可用后，由 [`ensure_services`] 一次性填充连接池、系统配置与认证服务。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use ol_core::config::Config;
@@ -140,6 +140,33 @@ pub fn has_enabled_admin_in_pool(pool: &DbPool) -> Result<bool, AppError> {
     has_enabled_admin(&conn).map_err(AppError::from)
 }
 
+/// 在 `.dbpass` 指向的数据库上检查是否存在启用管理员。
+///
+/// 打开临时连接池并执行幂等迁移后立即释放，不填充应用上下文。启动期必须先完成
+/// 管理员判定再决定是否绑定服务：缺少管理员时修复页会重写 `.dbpass`，若提前绑定
+/// 服务，登录仍会使用旧库并导致认证失败。
+///
+/// 形参 `data_dir`：应用数据目录；
+/// 形参 `config`：已解密的 `.dbpass` 配置，数据库名与文件密码决定目标库。
+pub fn has_enabled_admin_in_configured_db(
+    data_dir: &Path,
+    config: &DbPassConfig,
+) -> Result<bool, AppError> {
+    let name = DbName::parse(&config.db_name)?;
+    let path = name.db_path(data_dir);
+    let pool = open_pool(&path, &config.file_password)?;
+    {
+        let mut conn = pool
+            .get()
+            .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
+        // 迁移幂等：既有库通常已迁移；半初始化库补齐 users 表后再查询。
+        run_migrations(&mut conn).map_err(AppError::from)?;
+    }
+    let present = has_enabled_admin_in_pool(&pool)?;
+    drop(pool);
+    Ok(present)
+}
+
 /// 填充连接池、系统配置与认证服务；重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
@@ -178,10 +205,11 @@ mod tests {
 
     use ol_core::db::repo_users::UserRepo;
     use ol_core::db::{open_pool, run_migrations};
+    use ol_core::dbpass::DbPassConfig;
     use ol_core::model::Role;
     use ol_core::service::auth::AuthService;
 
-    use super::has_enabled_admin_in_pool;
+    use super::{has_enabled_admin_in_configured_db, has_enabled_admin_in_pool};
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -228,6 +256,46 @@ mod tests {
             UserRepo(&conn).set_enabled(admin_id, false).unwrap();
             assert!(!has_enabled_admin_in_pool(&pool).unwrap());
         }
+
+        drop(auth);
+        drop(pool);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_check_admin_in_configured_database_by_dbpass_target() {
+        let dir = temp_dir();
+        let file_password = "custom-file-pass";
+        let db_path = dir.join("custom-db.db");
+        let pool = open_pool(&db_path, file_password).unwrap();
+        {
+            let mut conn = pool.get().unwrap();
+            run_migrations(&mut conn).unwrap();
+        }
+        let auth = AuthService::new(pool.clone());
+        // 库名与文件密码均与界面默认值不同，判定必须使用 `.dbpass` 的目标库。
+        let config = DbPassConfig {
+            db_name: "custom-db".to_owned(),
+            db_user: "sa".to_owned(),
+            db_password: "db-pass".to_owned(),
+            file_password: file_password.to_owned(),
+            first_install_date: None,
+            last_boot_time: None,
+        };
+
+        assert!(!has_enabled_admin_in_configured_db(&dir, &config).unwrap());
+        assert!(!dir.join("optilabel.db").exists());
+
+        let admin_id = auth
+            .create_user("admin", "admin-pass", Role::Admin)
+            .unwrap();
+        assert!(has_enabled_admin_in_configured_db(&dir, &config).unwrap());
+
+        {
+            let conn = pool.get().unwrap();
+            UserRepo(&conn).set_enabled(admin_id, false).unwrap();
+        }
+        assert!(!has_enabled_admin_in_configured_db(&dir, &config).unwrap());
 
         drop(auth);
         drop(pool);

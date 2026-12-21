@@ -105,7 +105,7 @@ impl StartupController {
             }
             StartupDestination::Login => {
                 self.trial_mode.set(false);
-                self.enter_after_services();
+                self.enter_authenticated_startup();
             }
         }
     }
@@ -116,7 +116,7 @@ impl StartupController {
     pub fn continue_after_license(self: &Rc<Self>, trial: bool) {
         self.trial_mode.set(trial);
         if context::database_ready(&self.context) {
-            self.enter_after_services();
+            self.enter_authenticated_startup();
         } else {
             db_setup::show(self);
         }
@@ -157,21 +157,26 @@ impl StartupController {
         window.set_page(PAGE_STARTUP_ERROR);
     }
 
-    /// 准备数据库服务并选择落点：有启用管理员进入登录页，否则进入数据库修复页。
+    /// 数据库就绪后的落点：先检查启用管理员，再决定是否初始化服务。
     ///
-    /// 数据库可打开但缺少启用状态的管理员时登录必然失败，且非试用登录页没有返回
-    /// 入口；这里复用数据库配置页作为修复入口，允许补建管理员并重写 `.dbpass`。
-    fn enter_after_services(self: &Rc<Self>) {
-        if !self.prepare_services() {
-            return;
-        }
-        let Some(pool) = self.context.db_pool.get() else {
-            self.show_startup_error("启动失败", "数据库服务未正确初始化，请重试或联系技术支持。");
+    /// 检查必须先于 `ensure_services`：缺少启用管理员时进入修复页，修复页提交后会
+    /// 重写 `.dbpass`；若提前绑定服务，登录仍会使用旧库并导致认证失败。存在启用
+    /// 管理员时才准备服务并进入登录页。
+    fn enter_authenticated_startup(self: &Rc<Self>) {
+        let Some(config) = context::db_pass_config(&self.context) else {
+            self.show_startup_error(
+                "启动失败",
+                "数据库配置缺失或无法解密，请重新初始化数据库或联系技术支持。",
+            );
             return;
         };
-        match context::has_enabled_admin_in_pool(pool) {
-            Ok(has_admin) if !admin_repair_required(has_admin) => login::show(self),
-            Ok(_) => db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE),
+        match context::has_enabled_admin_in_configured_db(&self.context.data_dir, &config) {
+            Ok(has_admin) if !admin_repair_required(has_admin) => {
+                if self.prepare_services() {
+                    login::show(self);
+                }
+            }
+            Ok(_) => db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE, &config.db_name),
             Err(error) => self.show_startup_error(
                 "启动失败",
                 &format!("检查管理员账户失败，请重试或联系技术支持。\n{error}"),

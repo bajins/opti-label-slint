@@ -247,26 +247,30 @@ pub fn bind(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
-    show_with_notice(controller, "");
+    show_with_notice(controller, "", None);
 }
 
-/// 进入数据库修复页：显示修复原因，表单用于为既有数据库补建管理员。
+/// 进入数据库修复页：显示修复原因并预填既有数据库名，表单用于补建管理员。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `notice`：修复原因提示。
-pub fn show_repair(controller: &Rc<StartupController>, notice: &str) {
-    show_with_notice(controller, notice);
+/// 形参 `notice`：修复原因提示；
+/// 形参 `db_name`：既有 `.dbpass` 指向的数据库名，预填后默认修复原库而不是新建默认库。
+pub fn show_repair(controller: &Rc<StartupController>, notice: &str, db_name: &str) {
+    show_with_notice(controller, notice, Some(db_name));
 }
 
-/// 进入数据库配置页并设置提示文本。
+/// 进入数据库配置页并设置提示文本与可选的预填数据库名。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `notice`：页面顶部的提示文本，空串表示无提示。
-fn show_with_notice(controller: &Rc<StartupController>, notice: &str) {
+/// 形参 `notice`：页面顶部的提示文本，空串表示无提示；
+/// 形参 `db_name`：修复场景下要预填的既有数据库名；`None` 表示保留当前输入。
+fn show_with_notice(controller: &Rc<StartupController>, notice: &str, db_name: Option<&str>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    if window.get_db_name().is_empty() {
+    if let Some(db_name) = db_name.filter(|name| !name.is_empty()) {
+        window.set_db_name(db_name.into());
+    } else if window.get_db_name().is_empty() {
         window.set_db_name("optilabel".into());
     }
     window.set_db_setup_error_text(notice.into());
