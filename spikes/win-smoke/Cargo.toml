@@ -1,0 +1,15 @@
+# Windows 壳层冒烟：验证 WebView2/托盘/菜单/文件对话框依赖树在同一工程内的版本兼容。
+[package]
+name = "win-smoke"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+windows = "0.62"
+webview2-com = "0.39"
+tray-icon = "0.28"
+muda = "0.22"
+rfd = "0.18"
+
+# 空 [workspace] 表：使该目录成为独立工作区，不并入主工作区。
+[workspace]

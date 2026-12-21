@@ -1,0 +1,11 @@
+# ocr-rs 构建冒烟：验证 MNN 预编译下载、cmake 与 bindgen/libclang 需求。
+[package]
+name = "ocr-rs-smoke"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ocr-rs = "2.4.1"
+
+# 空 [workspace] 表：使该目录成为独立工作区，不并入主工作区。
+[workspace]

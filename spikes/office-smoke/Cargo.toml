@@ -1,0 +1,12 @@
+# 办公渲染冒烟：验证 pdfium-render 与 resvg 的编译链路及 pdfium 动态库需求。
+[package]
+name = "office-smoke"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+pdfium-render = "0.9.8"
+resvg = "0.51.0"
+
+# 空 [workspace] 表：使该目录成为独立工作区，不并入主工作区。
+[workspace]

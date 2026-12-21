@@ -1,71 +1,88 @@
 # 构建笔记（Build Notes）
 
 本文件记录 Opti-Label（Rust + Slint）构建环境的现状、依赖构建冒烟的实测结果与备选方案。
-Task 18（重依赖构建冒烟）完成后将补全各 spike 的 PASS/FAIL 结论、所需 PATH/环境变量与替代方案。
+Task 18（重依赖构建冒烟）已于 2026-12-21 完成，各 spike 的 PASS/FAIL、所需 PATH/环境变量与替代方案见下文各节。
 
 ## 1. 本机工具链现状
 
 | 项目 | 现状 | 说明 |
 | --- | --- | --- |
 | Rust / Cargo | 1.100.1（MSVC 工具链，edition 2024） | `rustc 1.100.1`、`cargo 1.100.1` |
-| MSVC | VS 18 Enterprise 工具链可用 | 链接器与 Windows SDK 就绪 |
-| Perl | 可用（`/usr/bin/perl`） | OpenSSL vendored 构建所需 |
-| CMake | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/cmake` |
-| NASM | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/nasm` |
+| MSVC | VS 18 Enterprise 工具链可用 | 链接器与 Windows SDK 就绪；`cl.exe` 可供 cc/cmake 使用 |
+| Perl | **系统 Perl 不适用** | 需便携版 Strawberry Perl 5.42.3.2（`%TEMP%/optilabel-tools/strawberry`），通过 `PERL` 环境变量指定；Git for Windows Perl 缺模块、MSYS2 Perl 不产出 Windows 路径 |
+| CMake | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/cmake`（3.31.6） |
+| NASM | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/nasm`（2.16.03） |
+| libclang / LLVM | **系统未安装** | ocr-rs 的 bindgen 因此失败；备选为 `%TEMP%/optilabel-tools/llvm` + `LIBCLANG_PATH` |
 | WebView2 Runtime | 159 已安装 | HTML→PDF 打印依赖系统运行时 |
 | BarTender / CodeSoft | **本机未安装** | COM 自动化相关测试需 env-gate 或在目标机验证 |
 | 实体标签打印机 | **本机无** | 仅有 Microsoft Print to PDF / OneNote / WPS PDF 虚拟打印机 |
 | Cargo 镜像 | rsproxy-sparse（`~/.cargo/config.toml`） | registry 走 `sparse+https://rsproxy.cn/index/` |
 
-## 2. 便携工具目录（cmake / nasm）
+## 2. 便携工具目录（cmake / nasm / Strawberry Perl）
 
 `scripts/bootstrap-tools.sh` 负责在缺少时从官方/GitHub Releases 下载便携 Windows x64 版本并解压到 `%TEMP%/optilabel-tools`：
 
 - `%TEMP%/optilabel-tools/cmake/bin/cmake.exe`（CMake 3.31.6，来自 Kitware/CMake GitHub Releases）
 - `%TEMP%/optilabel-tools/nasm/nasm.exe`（NASM 2.16.03，来自 nasm.us releasebuilds）
+- `%TEMP%/optilabel-tools/strawberry/perl/bin/perl.exe`（Strawberry Perl 5.42.3.2 portable，来自 StrawberryPerl/Perl-Dist-Strawberry Releases，压缩包约 291 MB）
 
-脚本仅准备目录并打印用法，**不修改系统 PATH**；在构建命令前临时导出：
+三个工具均幂等准备，已存在可执行文件时跳过下载。脚本仅准备目录并打印用法，**不修改系统 PATH**；在构建命令前临时导出：
 
 ```bash
 export PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH"
+export PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe"
 ```
 
-Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚本输出中会给出对应路径）。解压优先使用 `unzip`，本机 Git Bash 无 `unzip` 时自动回退到 PowerShell `Expand-Archive`。
+Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚本输出中会给出对应路径）。解压优先使用 `unzip`，本机 Git Bash 无 `unzip` 时自动回退到 PowerShell `Expand-Archive`；Strawberry Perl 压缩包若含单层顶级目录会自动展平。
 
-## 3. 依赖构建冒烟结果（Task 18 填充）
+## 3. 依赖构建冒烟结果（Task 18，2026-12-21）
 
 ### 3.1 ocr-rs
 
-> 状态：待 Task 18 冒烟（`spikes/ocr-rs-smoke`，依赖 `ocr-rs = "2.4.1"`）。
+> 状态：**FAIL（bindgen 缺 libclang）**；工程 `spikes/ocr-rs-smoke`，依赖 `ocr-rs = "2.4.1"`。
 
-- 是否需要 cmake / bindgen（libclang）：
-- MNN prebuilt 下载与离线缓存位置：
-- 结果（PASS/FAIL）与备选方案（`mnn-dynamic` / 预编译产物）：
+- 结果：`cargo check` 在编译阶段失败，MNN 预编译包下载与 C++ wrapper 编译均已完成，最后卡在 bindgen 生成 Rust 绑定。
+- 确切错误：
+
+  ```text
+  thread 'main' panicked at ...\bindgen-0.69.5\lib.rs:622:31:
+  Unable to find libclang: "couldn't find any valid shared libraries matching: ['clang.dll', 'libclang.dll'], set the `LIBCLANG_PATH` environment variable to a path where one of these files can be found (invalid: [])"
+  ```
+
+- MNN prebuilt：自动从 `https://github.com/zibo-chen/MNN-Prebuilds/releases/download/dev/mnn-dev-windows-x86_64.zip` 下载；压缩包约 12 MB，解压后约 114 MB，缓存于 `spikes/ocr-rs-smoke/target/debug/build/ocr-rs/<hash>/out/prebuilt/mnn-dev-windows-x86_64`。默认 prebuilt 模式**不需要 cmake**，C++ wrapper 由 `cc` 调用 MSVC `cl.exe` 编译；`build-mnn-from-source` 特性才使用 cmake。上游把 `dev` 标签写死在 `build.rs`，不适合直接作为可复现构建依据。
+- libclang：本机系统级未安装。bindgen 被上游 `build.rs` 无条件调用，`mnn-dynamic` 特性**不能避开** libclang（它只改变 MNN 链接方式，且还需 `MNN_LIB_DIR`）。
+- 备选方案：
+  1. 便携 LLVM 解压到 `%TEMP%/optilabel-tools/llvm`，设置 `LIBCLANG_PATH=%TEMP%/optilabel-tools/llvm/bin`（bindgen 错误信息明确指向该变量，**预期可修复**，无需系统级安装）；
+  2. 给 vendor 版 `build.rs` 打补丁跳过 bindgen、提交生成的 `bindings.rs`（升级 MNN 头文件时需重新生成）；
+  3. 使用预编译 OCR 产物（`mnn-dynamic` 仍需 libclang，不作为替代）。
 
 ### 3.2 office-smoke（pdfium-render / resvg）
 
-> 状态：待 Task 18 冒烟（`spikes/office-smoke`）。
+> 状态：**PASS**；工程 `spikes/office-smoke`。
 
-- pdfium 动态库获取方式（`data/pdfium/` 或程序目录）与体积：
-- 结果（PASS/FAIL）与备注：
+- 依赖：`pdfium-render = "0.9.8"`（默认特性 `pdfium_latest` / `image_latest` / `thread_safe`，即绑定 pdfium 8179、image 0.25）、`resvg = "0.51.0"`。
+- 结果：`cargo check` 通过（约 18 秒），**编译期不需要 pdfium 动态库**；默认特性不启用静态链接，`bindings` 特性才会引入 bindgen/libclang。resvg 为纯 Rust 实现（tiny-skia/harfrust 等），无本地库依赖。
+- pdfium 动态库获取方式（运行时）：从 `bblanchon/pdfium-binaries` 下载匹配版本 `chromium/8179` 的 `pdfium-win-x64.tgz`（4,046,589 B），解压得到 `bin/pdfium.dll`（7,849,984 B，整包解压约 13 MB）。建议放到 `data/pdfium/`（已被 `.gitignore` 忽略）或程序目录；通过 `Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path("data/pdfium/"))` 绑定，再 `Pdfium::new(bindings)`。最新 `chromium/8218` 也可用（压缩包 4,178,921 B，dll 7,904,768 B），但首选与 `pdfium_latest` 对应的 8179。
 
 ### 3.3 win-smoke（windows 0.62 + webview2-com 0.39 + 托盘/对话框）
 
-> 状态：待 Task 18 冒烟（`spikes/win-smoke`）。
+> 状态：**PASS**；工程 `spikes/win-smoke`。
 
-- `cargo check` 与 `cargo tree -d`（windows 多版本冲突检查）结果：
-- 结果（PASS/FAIL）与备注：
+- 依赖：`windows = "0.62"`、`webview2-com = "0.39"`、`tray-icon = "0.28"`、`muda = "0.22"`、`rfd = "0.18"`。
+- `cargo check` 通过（约 11 秒）；解析版本：windows 0.62.2、webview2-com 0.39.1、webview2-com-sys 0.39.1、tray-icon 0.28.0、muda 0.22.3、rfd 0.18.0。
+- `cargo tree -d`：**无 windows / webview2-com 多版本冲突**；唯一重复项是 proc-macro 生态的 `syn v2.0.119` 与 `syn v3.0.10`（分别来自 webview2-com-macros 与 thiserror-impl），各自编译、无 ABI 冲突。
+- 备注：主应用已编译同一组合，本 spike 验证隔离工程下同样成立。
 
 ### 3.4 oneocr vendor
 
-> 状态：待 Task 18 执行（`git clone --depth 1 https://github.com/wangfu91/oneocr-rs vendor/oneocr-rs`，仅保留源码）。
+> 状态：**PASS（vendor 完成）**；源码位于 `vendor/oneocr-rs`，说明见 `spikes/oneocr/README.md`。
 
-- 需补丁点：
-  - `OcrEngine::new` 接受 dll / onemodel 绝对路径（或按变体目录）
-  - `ImageInput` 支持 RGBA 输入
-  - `max_recognition_line_count = 1000` 配置
-  - SNIPPINGTOOL / PHOTOS 双变体可共存
-- 结果（PASS/FAIL）与备注：
+- 来源与方式：`git clone --depth 1 https://github.com/wangfu91/oneocr-rs vendor/oneocr-rs` 实测成功；上游 `main` 提交 `d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3`，crate 版本 0.3.2，MIT。已删除 `.git` 与 `target/`，作为普通源码纳入版本控制（非 submodule）。
+- 需补丁点（P2 实施）：
+  - `OcrEngine::new` 接受 dll / onemodel 绝对路径（或按变体目录）：现状 `src/ffi.rs` 以 `link!("oneocr.dll" "system")` 导入，`src/ocr_engine.rs` 的 `get_model_path()` 固定取 `current_exe().parent()/oneocr.onemodel`；需改为动态加载或按变体改名 DLL。
+  - `ImageInput` 支持 RGBA 输入：`ImageInput::Buffer(ImageBuffer<Rgba<u8>, Vec<u8>>)` 已具备，剪贴板 BGRA 数据需在调用前转换。
+  - `max_recognition_line_count = 1000` 配置：`OcrOptions` 默认 100、上限 1000，创建引擎时显式传入。
+  - SNIPPINGTOOL / PHOTOS 双变体可共存：同名 `oneocr.dll` 不能在同一进程内并存，需按完整路径加载不同副本，并为每个变体维护独立模型与 pipeline。
 
 ### 3.5 SQLCipher（rusqlite + vendored OpenSSL）
 
@@ -83,12 +100,15 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 | 变量 | 用途 | 取值 |
 | --- | --- | --- |
 | `PATH`（前置） | 便携 cmake / nasm | `$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH` |
-| `PERL` | openssl-src 调用的 Perl | 原生 Windows Strawberry Perl 可执行文件（路径见 SQLCipher 构建小结） |
-| `LIBCLANG_PATH` | bindgen（ocr-rs） | 待 Task 18 确认 |
-| 其他 | 待 Task 18 补充 | |
+| `PERL` | openssl-src（SQLCipher）调用的 Perl | `$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe` |
+| `LIBCLANG_PATH` | bindgen（ocr-rs） | 便携 LLVM 的 `bin` 目录（如 `$TEMP/optilabel-tools/llvm/bin`）；本机尚未安装 |
+| `MNN_LIB_DIR` / `MNN_INCLUDE_DIR` | ocr-rs 的 `mnn-dynamic` / `mnn-static` 模式 | 仅在不用默认 prebuilt 时需要 |
+| `OUT_DIR`（内部） | MNN prebuilt 缓存 | `target/debug/build/ocr-rs/<hash>/out/prebuilt/`，默认不跨工程复用 |
 
 ## 5. 备选方案汇总
 
-- ocr-rs 构建失败：`mnn-dynamic` 特性或预编译产物。
+- ocr-rs 缺 libclang：便携 LLVM（`LIBCLANG_PATH`，首选）；vendor `build.rs` 跳过 bindgen 并提交生成绑定。`mnn-dynamic` 不能替代 libclang。
+- ocr-rs MNN prebuilt 使用上游 `dev` 标签且位于 `OUT_DIR`：如需可复现/离线构建，应在 P2 固定 MNN 压缩包版本并缓存或 patch 下载逻辑。
 - SQLCipher vendored OpenSSL 构建失败：应用层加密 + 普通 SQLite（需重新评审；不使用 libsql，其 encryption 非 SQLCipher 兼容）。
-- OneOCR 上游 API 不足：workspace vendor patched oneocr-rs；若仍不满足，自写 FFI 封装。
+- PDF 渲染：pdfium 动态库放在 `data/pdfium/` 或程序目录；若不便分发，可评估纯 Rust PDF 渲染（功能受限，需另行评审）。
+- OneOCR 上游 API 不足：workspace vendor patched oneocr-rs；若仍不满足，自写 FFI 封装（按完整路径加载 DLL，避免同名 DLL 冲突）。

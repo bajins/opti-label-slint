@@ -1,0 +1,32 @@
+[package]
+name = "oneocr-rs"
+version = "0.3.2"
+edition = "2024"
+authors = ["Fu Wang <wangfu91@hotmail.com>"]
+description = "A Rust binding for OneOCR, an embedded OCR engine in Windows 11 Snipping Tool."
+license = "MIT"
+repository = "https://github.com/wangfu91/oneocr-rs"
+keywords = ["ocr", "windows", "oneocr"]
+categories = ["api-bindings", "os::windows-apis"]
+readme = "README.md"
+
+[package.metadata.docs.rs]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+]
+
+[dependencies]
+image = "0.25.8"
+thiserror = "2.0.16"
+serde = { version = "1.0.219", features = ["derive"] }
+windows-link = "0.2.0"
+
+[dev-dependencies]
+imageproc = "0.25.0"
+criterion = "0.7.0"
+
+[[bench]]
+name = "benchmark"
+harness = false
