@@ -69,16 +69,21 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 
 ### 3.5 SQLCipher（rusqlite + vendored OpenSSL）
 
-> 状态：待 Task 18 / Task 9 实测。
+> 状态：Task 9 实测通过（2026-12-21）。
 
 - 构建所需 PATH（便携 cmake/nasm + perl）与环境变量：
-- 结果（PASS/FAIL）与备选方案（应用层加密 + 普通 SQLite，需重新评审）：
+  - `PATH` 前置 `%TEMP%/optilabel-tools/cmake/bin` 与 `%TEMP%/optilabel-tools/nasm`（Git Bash 下等价于 `/tmp/optilabel-tools/cmake/bin`、`/tmp/optilabel-tools/nasm`）；nasm 供 OpenSSL 汇编例程使用。
+  - **Perl 必须是原生 Windows 实现**：Git for Windows 自带 Perl 缺少 `Locale::Maketext::Simple`、`ExtUtils::MakeMaker`；MSYS2/Cygwin Perl 因不产出 Windows 风格路径被 OpenSSL `Configure` 拒绝。实测使用便携版 Strawberry Perl 5.42.3.2（解压至 `%TEMP%/optilabel-tools/strawberry`），通过 `PERL` 环境变量指定可执行文件（如 `.../strawberry/perl/bin/perl.exe`）；openssl-src 也接受 `OPENSSL_SRC_PERL`。
+  - 实测版本：rusqlite 0.43.0、libsqlite3-sys 0.40.0、sqlcipher-src 420.0.0（SQLCipher 4.20.0 / SQLite 3.54.1）、openssl-src 400.1.0（OpenSSL 4.1.0）、r2d2 0.8.10、r2d2_sqlite 0.38.0。
+- 结果（PASS/FAIL）与备选方案（应用层加密 + 普通 SQLite，需重新评审）：**PASS**。首次完整编译约 8–10 分钟；`cargo test -p ol-core db:: --lib` 6 项通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 依赖差异提示：r2d2_sqlite 0.38 已移除 `with_customizer`，可用 `SqliteConnectionManager::with_init` 或 `r2d2::Builder::connection_customizer`；r2d2 0.8.10 的 `Error` 是不可构造的不透明结构体，连接初始化应实现 `CustomizeConnection<_, rusqlite::Error>`。
 
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |
 | --- | --- | --- |
 | `PATH`（前置） | 便携 cmake / nasm | `$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH` |
+| `PERL` | openssl-src 调用的 Perl | 原生 Windows Strawberry Perl 可执行文件（路径见 SQLCipher 构建小结） |
 | `LIBCLANG_PATH` | bindgen（ocr-rs） | 待 Task 18 确认 |
 | 其他 | 待 Task 18 补充 | |
 

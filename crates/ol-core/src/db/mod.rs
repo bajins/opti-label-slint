@@ -1,0 +1,544 @@
+//! SQLCipher 数据层：数据库名校验、打开校验、连接池与结构迁移。
+//!
+//! 核心逻辑：所有池连接在取得时先执行 `PRAGMA key` 解锁 SQLCipher，再启用外键、
+//! 忙等待与 `synchronous=NORMAL`；打开数据库前用临时直连做一次解密校验，
+//! 以区分「密钥错误/文件损坏」与普通 IO/SQLite 故障；迁移按 `schema_migrations`
+//! 版本号幂等推进，版本 1 建 11 张业务表并写入 6 条目标字段种子。
+
+mod migrations;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use r2d2::{CustomizeConnection, Pool};
+use r2d2_sqlite::SqliteConnectionManager;
+use rusqlite::{Connection, ErrorCode};
+use thiserror::Error;
+
+use crate::error::{AppError, BusinessCode};
+
+pub use migrations::run_migrations;
+
+/// 每个新连接解锁后立即生效的 PRAGMA 序列。
+const CONNECTION_PRAGMAS: &str =
+    "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;";
+
+/// SQLCipher 连接池类型别名。
+pub type DbPool = Pool<SqliteConnectionManager>;
+
+/// 已校验的数据库名：仅允许 1–64 位 ASCII 字母、数字、下划线或连字符。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbName(String);
+
+impl DbName {
+    /// 校验并构造数据库名，非法输入返回业务错误。
+    ///
+    /// 形参 `candidate`：待校验的数据库名（不含扩展名）。
+    pub fn parse(candidate: &str) -> Result<Self, AppError> {
+        let valid_length = (1..=64).contains(&candidate.len());
+        let valid_chars = candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        if valid_length && valid_chars {
+            Ok(Self(candidate.to_owned()))
+        } else {
+            Err(AppError::business(
+                BusinessCode::BadRequest,
+                "数据库名称只能包含 1-64 位字母、数字、下划线或连字符",
+            ))
+        }
+    }
+
+    /// 返回校验后的数据库名。
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// 在数据目录下解析数据库文件路径，形如 `{data_dir}/{db_name}.db`。
+    ///
+    /// 形参 `data_dir`：应用数据目录。
+    pub fn db_path(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join(format!("{}.db", self.0))
+    }
+}
+
+impl fmt::Display for DbName {
+    /// 输出数据库名本身。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// 数据层错误：区分密钥/文件损坏、IO、SQLite 与连接池四类故障。
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum DbError {
+    /// 密钥错误或数据库文件已损坏（SQLCipher 无法解密）。
+    #[error("数据库密钥错误或文件损坏")]
+    WrongKeyOrCorrupt,
+    /// 文件打开或读写失败。
+    #[error("数据库文件访问失败：{0}")]
+    Io(String),
+    /// SQLite/SQLCipher 语句执行失败。
+    #[error("数据库操作失败：{0}")]
+    Sqlite(String),
+    /// 连接池创建失败。
+    #[error("数据库连接池初始化失败：{0}")]
+    Pool(String),
+}
+
+impl From<DbError> for AppError {
+    /// 将数据层错误收敛为内部故障，保留可识别的错误标记与中文提示。
+    ///
+    /// 形参 `error`：数据层错误。
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::WrongKeyOrCorrupt => {
+                Self::internal("数据库打开失败：密钥错误或文件损坏（WrongKeyOrCorrupt）")
+            }
+            DbError::Io(detail) => Self::internal(format!("数据库文件访问失败：{detail}")),
+            DbError::Sqlite(detail) => Self::internal(format!("数据库操作失败：{detail}")),
+            DbError::Pool(detail) => Self::internal(format!("数据库连接池初始化失败：{detail}")),
+        }
+    }
+}
+
+/// 连接初始化器：逐连接解锁 SQLCipher 并设置连接级 PRAGMA。
+pub struct SqliteCustomizer {
+    /// SQLCipher 文件密钥（口令形式）。
+    pub key: String,
+}
+
+impl fmt::Debug for SqliteCustomizer {
+    /// 调试输出固定脱敏密钥，避免日志泄露。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SqliteCustomizer")
+            .field("key", &"<redacted>")
+            .finish()
+    }
+}
+
+impl SqliteCustomizer {
+    /// 依次执行解锁与连接级 PRAGMA。
+    ///
+    /// 形参 `conn`：新建的 SQLite 连接。
+    fn apply(&self, conn: &mut Connection) -> rusqlite::Result<()> {
+        apply_key(conn, &self.key)?;
+        conn.execute_batch(CONNECTION_PRAGMAS)
+    }
+}
+
+impl CustomizeConnection<Connection, rusqlite::Error> for SqliteCustomizer {
+    /// 连接从 `connect` 返回后立即初始化；失败时该连接被丢弃。
+    ///
+    /// 形参 `conn`：新建的 SQLite 连接。
+    fn on_acquire(&self, conn: &mut Connection) -> Result<(), rusqlite::Error> {
+        self.apply(conn)
+    }
+}
+
+/// 打开数据库连接池：先做一次解密校验，再启用 WAL 并创建连接池。
+///
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+pub fn open_pool(db_path: &Path, key: &str) -> Result<DbPool, DbError> {
+    validate_db_open(db_path, key)?;
+    enable_wal(db_path, key)?;
+    Pool::builder()
+        .max_size(8)
+        .min_idle(Some(1))
+        .connection_customizer(Box::new(SqliteCustomizer {
+            key: key.to_owned(),
+        }))
+        .build(SqliteConnectionManager::file(db_path))
+        .map_err(|error| DbError::Pool(error.to_string()))
+}
+
+/// 校验数据库可被给定密钥打开；不存在的文件会按空库创建。
+///
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+pub fn validate_db_open(db_path: &Path, key: &str) -> Result<(), DbError> {
+    let conn = Connection::open(db_path).map_err(classify_sqlite)?;
+    apply_key(&conn, key).map_err(classify_sqlite)?;
+    // 只要 sqlite_master 可读即证明密钥正确；查询结果本身无需使用。
+    let _: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+        .map_err(classify_sqlite)?;
+    Ok(())
+}
+
+/// 查询是否存在启用状态的管理员账户。
+///
+/// 形参 `conn`：已解锁的连接。
+pub fn has_enabled_admin(conn: &Connection) -> Result<bool, DbError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE enabled = 1 AND role = 'ADMIN')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(classify_sqlite)
+}
+
+/// 在直连上启用 WAL 日志模式；WAL 会持久化到数据库文件，后续连接无需重复设置。
+///
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+fn enable_wal(db_path: &Path, key: &str) -> Result<(), DbError> {
+    let conn = Connection::open(db_path).map_err(classify_sqlite)?;
+    apply_key(&conn, key).map_err(classify_sqlite)?;
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .map_err(classify_sqlite)?;
+    if mode.eq_ignore_ascii_case("wal") {
+        Ok(())
+    } else {
+        Err(DbError::Sqlite(format!(
+            "启用 WAL 日志模式失败：journal_mode={mode}"
+        )))
+    }
+}
+
+/// 执行 `PRAGMA key`。SQLCipher 只接受字面量参数，故对单引号做双写转义。
+///
+/// 形参 `conn`：待解锁的连接；
+/// 形参 `key`：SQLCipher 文件密钥。
+fn apply_key(conn: &Connection, key: &str) -> rusqlite::Result<()> {
+    conn.execute_batch(&format!("PRAGMA key = '{}';", key.replace('\'', "''")))
+}
+
+/// 将 rusqlite 错误归类为数据层错误。
+///
+/// 形参 `error`：rusqlite 返回的原始错误。
+pub(crate) fn classify_sqlite(error: rusqlite::Error) -> DbError {
+    let code = match &error {
+        rusqlite::Error::SqliteFailure(failure, _) => Some(failure.code),
+        _ => None,
+    };
+    match code {
+        // SQLCipher 在密钥错误或文件头无法识别时统一返回「file is not a database」。
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => DbError::WrongKeyOrCorrupt,
+        Some(
+            ErrorCode::CannotOpen
+            | ErrorCode::SystemIoFailure
+            | ErrorCode::ReadOnly
+            | ErrorCode::DiskFull,
+        ) => DbError::Io(error.to_string()),
+        _ => DbError::Sqlite(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rusqlite::{Connection, params};
+
+    use super::{
+        DbError, DbName, apply_key, has_enabled_admin, open_pool, run_migrations, validate_db_open,
+    };
+
+    /// 迁移种子与测试数据统一使用的审计时间。
+    const NOW: &str = "2026-12-21 08:00:00";
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录。
+    ///
+    /// 目录名包含进程号与自增序号，保证并行测试之间互不干扰。
+    fn temp_dir() -> PathBuf {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-core-db-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 删除测试临时目录；Windows 上连接池后台线程可能短暂持有数据库文件句柄，
+    /// 因此以短间隔重试，最迟约两秒后仍失败则让测试失败。
+    ///
+    /// 形参 `dir`：待删除的临时目录。
+    fn remove_temp_dir(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 打开已解锁的直连，供迁移与断言使用。
+    ///
+    /// 形参 `path`：数据库文件路径；
+    /// 形参 `key`：SQLCipher 文件密钥。
+    fn direct_connection(path: &Path, key: &str) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        apply_key(&conn, key).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        conn
+    }
+
+    /// 插入一条标签模板并返回自增主键。
+    ///
+    /// 形参 `conn`：已解锁连接；
+    /// 形参 `code`：模板编码（唯一）。
+    fn insert_template(conn: &Connection, code: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO ocr_label_tpl \
+             (code, name, priority, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, '测试模板', 0, 1, 'tester', ?2, 'tester', ?2)",
+            params![code, NOW],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// 插入一条模板规则并返回自增主键。
+    ///
+    /// 形参 `conn`：已解锁连接；
+    /// 形参 `template_id`：所属模板主键；
+    /// 形参 `target_field`：目标字段编码。
+    fn insert_rule(conn: &Connection, template_id: i64, target_field: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO ocr_label_tpl_rule \
+             (template_id, target_field, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, ?2, 'tester', ?3, 'tester', ?3)",
+            params![template_id, target_field, NOW],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn should_validate_db_name() {
+        assert!(DbName::parse("optilabel").is_ok());
+        assert!(DbName::parse("a-b_1").is_ok());
+        assert!(DbName::parse(&"a".repeat(64)).is_ok());
+
+        let too_long = "a".repeat(65);
+        for invalid in ["../x", "", too_long.as_str(), "a b"] {
+            assert!(
+                DbName::parse(invalid).is_err(),
+                "应拒绝非法库名：{invalid:?}"
+            );
+        }
+
+        let name = DbName::parse("optilabel").unwrap();
+        assert_eq!(
+            name.db_path(Path::new("data")),
+            PathBuf::from("data").join("optilabel.db")
+        );
+    }
+
+    #[test]
+    fn should_reject_wrong_key_and_corrupt_file() {
+        let dir = temp_dir();
+        let path = dir.join("secure.db");
+        validate_db_open(&path, "key-A").unwrap();
+        // SQLCipher 新建库在首次写入前保持 0 字节，任何密钥都可按空库打开；
+        // 先写入一页建立加密文件头，才能验证错误密钥被拒绝。
+        let conn = direct_connection(&path, "key-A");
+        conn.execute_batch("CREATE TABLE probe (id INTEGER);")
+            .unwrap();
+        drop(conn);
+        validate_db_open(&path, "key-A").unwrap();
+        assert_eq!(
+            validate_db_open(&path, "key-B"),
+            Err(DbError::WrongKeyOrCorrupt)
+        );
+
+        // 非 SQLite/SQLCipher 头的垃圾文件必须归类为密钥错误或文件损坏。
+        let garbage = dir.join("garbage.db");
+        fs::write(&garbage, vec![b'x'; 256]).unwrap();
+        assert_eq!(
+            validate_db_open(&garbage, "key-A"),
+            Err(DbError::WrongKeyOrCorrupt)
+        );
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_apply_migrations_idempotently() {
+        let dir = temp_dir();
+        let path = dir.join("migrate.db");
+        validate_db_open(&path, "migrate-key").unwrap();
+        let mut conn = direct_connection(&path, "migrate-key");
+
+        run_migrations(&mut conn).unwrap();
+        // 第二次执行必须为无操作且不重复写入种子。
+        run_migrations(&mut conn).unwrap();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master \
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            tables,
+            [
+                "license_info",
+                "ocr_label_field",
+                "ocr_label_sup",
+                "ocr_label_sup_mtrl",
+                "ocr_label_tpl",
+                "ocr_label_tpl_rule",
+                "ocr_label_tpl_sup",
+                "ocr_log",
+                "printer_tpl",
+                "schema_migrations",
+                "system_config",
+                "users",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        );
+        drop(stmt);
+
+        let mut stmt = conn
+            .prepare("SELECT field_code, field_name FROM ocr_label_field ORDER BY id")
+            .unwrap();
+        let seeds: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            seeds,
+            [
+                ("lotno", "批号"),
+                ("mf_date", "生产日期"),
+                ("qty", "数量"),
+                ("sup_mtrl_code", "供应商物料编码"),
+                ("dc", "日期码"),
+                ("sku_code", "SKU编码"),
+            ]
+            .map(|(code, name)| (code.to_owned(), name.to_owned()))
+            .to_vec()
+        );
+        drop(stmt);
+
+        let applied: i64 = conn
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(applied, 1);
+
+        drop(conn);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_enforce_foreign_keys_and_cascade() {
+        let dir = temp_dir();
+        let path = dir.join("foreign-keys.db");
+        let pool = open_pool(&path, "fk-key").unwrap();
+        let mut conn = pool.get().unwrap();
+        run_migrations(&mut conn).unwrap();
+
+        let foreign_keys: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+
+        let template_id = insert_template(&conn, "TPL-FK");
+        insert_rule(&conn, template_id, "lotno");
+        conn.execute(
+            "INSERT INTO ocr_label_sup \
+             (code, name, created_by, created_at, updated_by, updated_at) \
+             VALUES ('SUP-FK', '测试供应商', 'tester', ?1, 'tester', ?1)",
+            [NOW],
+        )
+        .unwrap();
+        let sup_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO ocr_label_tpl_sup \
+             (template_id, sup_id, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, ?2, 'tester', ?3, 'tester', ?3)",
+            params![template_id, sup_id, NOW],
+        )
+        .unwrap();
+
+        conn.execute("DELETE FROM ocr_label_tpl WHERE id = ?1", [template_id])
+            .unwrap();
+
+        let rules: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ocr_label_tpl_rule", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ocr_label_tpl_sup", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let sups: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ocr_label_sup", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((rules, links, sups), (0, 0, 1));
+
+        drop(conn);
+        drop(pool);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_autoincrement_ids() {
+        let dir = temp_dir();
+        let path = dir.join("autoincrement.db");
+        let pool = open_pool(&path, "inc-key").unwrap();
+        let mut conn = pool.get().unwrap();
+        run_migrations(&mut conn).unwrap();
+
+        let template_id = insert_template(&conn, "TPL-INC");
+        let first = insert_rule(&conn, template_id, "lotno");
+        conn.execute("DELETE FROM ocr_label_tpl_rule WHERE id = ?1", [first])
+            .unwrap();
+        let second = insert_rule(&conn, template_id, "lotno");
+        assert!(
+            second > first,
+            "AUTOINCREMENT 必须保证 id 不复用：{second} <= {first}"
+        );
+
+        drop(conn);
+        drop(pool);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_detect_enabled_admin() {
+        let dir = temp_dir();
+        let path = dir.join("admin.db");
+        let pool = open_pool(&path, "admin-key").unwrap();
+        let mut conn = pool.get().unwrap();
+        run_migrations(&mut conn).unwrap();
+
+        assert!(!has_enabled_admin(&conn).unwrap());
+        conn.execute(
+            "INSERT INTO users \
+             (username, password_hash, role, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES ('admin', 'hash', 'ADMIN', 1, 'system', ?1, 'system', ?1)",
+            [NOW],
+        )
+        .unwrap();
+        assert!(has_enabled_admin(&conn).unwrap());
+
+        // 禁用后不再视为可用管理员。
+        conn.execute("UPDATE users SET enabled = 0", []).unwrap();
+        assert!(!has_enabled_admin(&conn).unwrap());
+
+        drop(conn);
+        drop(pool);
+        remove_temp_dir(&dir);
+    }
+}
