@@ -75,8 +75,7 @@ impl StartupController {
         match resolve_startup_destination(license_valid, db_ready) {
             StartupDestination::LicenseActivation => license::show(self),
             StartupDestination::DatabaseSetup => {
-                // 授权无效却走到数据库页只可能来自试用路径。
-                self.trial_mode.set(!license_valid);
+                // 启动判定仅在授权有效时进入数据库配置页，因此这里不属于试用模式。
                 db_setup::show(self);
             }
             StartupDestination::Login => {

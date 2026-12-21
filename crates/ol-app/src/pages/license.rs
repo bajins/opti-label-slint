@@ -48,12 +48,11 @@ pub fn show(controller: &Rc<StartupController>) {
     };
     let license = &controller.context.license;
 
-    // 先调用 is_trial_active：首次启动会记录首装时间，且时间回拨标记在此置位。
-    let trial_active = license.is_trial_active();
-    let rollback = license.is_clock_rollback_detected();
+    // 状态文案先按调用 is_trial_active 之前的状态计算：源实现在读取回拨标记与授权到期
+    // 时间之后才调用 is_trial_active，保证状态文案不被本次调用刚置位的回拨标记影响。
+    let rollback_before_trial = license.is_clock_rollback_detected();
     let expiry = license.get_license_expiry();
-
-    let status_text = if rollback {
+    let status_text = if rollback_before_trial {
         "检测到系统时间异常，试用不可用，请激活许可证"
     } else if expiry.is_some() {
         "授权已到期，请导入新的授权文件以继续使用"
@@ -61,10 +60,15 @@ pub fn show(controller: &Rc<StartupController>) {
         "试用期已过期，请激活许可证"
     };
 
+    // is_trial_active 可能记录首次安装时间并置位粘性回拨标记；试用按钮与状态可见性
+    // 使用调用后的状态，确保首次发现回拨时立即显示提示。
+    let trial_active = license.is_trial_active();
+    let rollback_after_trial = license.is_clock_rollback_detected();
+
     window.set_license_fingerprint(controller.context.fingerprint.clone().into());
     window.set_license_copied(false);
     window.set_license_status_text(status_text.into());
-    window.set_license_status_visible(rollback || !trial_active || expiry.is_some());
+    window.set_license_status_visible(rollback_after_trial || !trial_active || expiry.is_some());
     window.set_license_trial_enabled(trial_active);
     window.set_license_error_text("".into());
     window.set_page(PAGE_LICENSE);
