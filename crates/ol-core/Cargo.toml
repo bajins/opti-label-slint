@@ -17,10 +17,10 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-wmi = "0.18"
+wmi = { workspace = true }
 
 [dev-dependencies]
-rand = "0.10"
+rand = { workspace = true }
 
 [lints]
 workspace = true

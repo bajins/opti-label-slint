@@ -3,8 +3,9 @@
 //! CPU 取 `Win32_Processor.ProcessorId`（非空时 trim，全 `0` 视为空串）；主板取
 //! `Win32_BaseBoard.SerialNumber`；整机取 `Win32_ComputerSystemProduct.IdentifyingNumber`，
 //! 无效时回退 BIOS 序列号；BIOS 由 Description、Version、Manufacturer 三字段以 `|`
-//! 拼接（null/空值取 `unknown`）；MAC 取首个非回环物理网卡地址；磁盘取首个磁盘序列号
-//! 并先做十六进制还原。单项查询失败退化为对应 unknown 占位，连接层失败由调用方走兜底指纹。
+//! 拼接（null/空值取 `unknown`）；MAC 按系统枚举顺序取首个非回环网卡地址（仅按名称
+//! 过滤 `lo` 前缀，不做物理网卡类型限制）；磁盘取首个磁盘序列号并先做十六进制还原。
+//! 单项查询失败退化为对应 unknown 占位，连接层失败由调用方走兜底指纹。
 
 use serde::Deserialize;
 use wmi::WMIConnection;
@@ -24,9 +25,8 @@ const SYSTEM_PRODUCT_QUERY: &str = "SELECT IdentifyingNumber FROM Win32_Computer
 /// 主 BIOS 的信息与序列号查询（序列号同时用于整机序列号回退）。
 const BIOS_QUERY: &str = "SELECT SerialNumber, Description, Version, Manufacturer FROM Win32_BIOS WHERE PrimaryBIOS = TRUE";
 
-/// 物理网卡查询，按系统枚举顺序返回。
-const NETWORK_ADAPTER_QUERY: &str =
-    "SELECT Name, Description, MACAddress FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE";
+/// 网卡查询，按系统枚举顺序返回；不限制物理网卡类型，以对齐 Java 端枚举范围。
+const NETWORK_ADAPTER_QUERY: &str = "SELECT Name, MACAddress FROM Win32_NetworkAdapter";
 
 /// 磁盘驱动器查询，按系统枚举顺序返回。
 const DISK_DRIVE_QUERY: &str = "SELECT SerialNumber FROM Win32_DiskDrive";
@@ -78,9 +78,6 @@ struct Win32NetworkAdapter {
     /// 网卡名称（回环接口过滤用）。
     #[serde(rename = "Name")]
     name: Option<String>,
-    /// 网卡描述（回环接口过滤用）。
-    #[serde(rename = "Description")]
-    description: Option<String>,
     /// MAC 地址。
     #[serde(rename = "MACAddress")]
     mac_address: Option<String>,
@@ -197,16 +194,19 @@ fn bios_field(value: Option<&str>) -> &str {
     }
 }
 
-/// 采集首个非回环物理网卡的 MAC 地址。
+/// 采集首个非回环网卡的 MAC 地址（大写十六进制，无分隔符）。
 ///
 /// 形参 `connection`：WMI 连接。
+/// 仅按名称过滤以 `lo` 开头的接口（与 Java 端一致），跳过缺失、空或全零的地址；
+/// 不限制物理网卡类型，避免漏掉 Java 端会枚举到的虚拟/无 IP 适配器。
 fn collect_mac(connection: &WMIConnection) -> String {
     let Ok(adapters) = connection.raw_query::<Win32NetworkAdapter>(NETWORK_ADAPTER_QUERY) else {
         return "unknown-mac".to_owned();
     };
     for adapter in adapters {
-        if starts_with_loopback(adapter.name.as_deref())
-            || starts_with_loopback(adapter.description.as_deref())
+        if adapter
+            .name
+            .is_some_and(|name| name.to_lowercase().starts_with("lo"))
         {
             continue;
         }
@@ -219,13 +219,6 @@ fn collect_mac(connection: &WMIConnection) -> String {
         return mac.replace([':', '-'], "").to_uppercase();
     }
     "unknown-mac".to_owned()
-}
-
-/// 判断名称或描述是否以 `lo` 开头（大小写不敏感）。
-///
-/// 形参 `text`：网卡名称或描述。
-fn starts_with_loopback(text: Option<&str>) -> bool {
-    text.is_some_and(|value| value.to_lowercase().starts_with("lo"))
 }
 
 /// 采集首个磁盘序列号，先按 OSHI 语义做十六进制还原。

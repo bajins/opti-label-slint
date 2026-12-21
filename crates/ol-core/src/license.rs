@@ -106,7 +106,10 @@ pub fn validate_license_content(
 
 /// 执行完整校验流程，任一步失败返回 `None`（映射为无效结果）。
 ///
-/// 形参含义同 [`validate_license_content`]。
+/// 形参 `content`：授权文件原始内容；
+/// 形参 `current_fp`：当前机器指纹；
+/// 形参 `now_utc`：校验时刻（UTC）；
+/// 形参 `pubkey_b64`：验签公钥（X.509 DER 的标准 Base64）。
 fn validate_license_inner(
     content: &str,
     current_fp: &str,
