@@ -10,6 +10,18 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
+    // 无障碍语义：按钮角色、名称、可用状态与默认动作（读屏双击）。
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    // Tab 焦点转发给内部 FocusScope，键盘可进入按钮。
+    forward-focus: focus-scope;
+
     height: root.small ? 26px : 32px;
     min-width: 72px;
     border-radius: Theme.radius-md;
@@ -23,21 +35,55 @@ export component Button inherits Rectangle {
     border-color: root.variant == 1 || root.variant == 2 ? Theme.border : transparent;
     opacity: root.enabled ? 1 : 0.55;
 
+    // 按下反馈层；危险按钮的悬停也复用该层做轻微变暗。
+    Rectangle {
+        background: #000000;
+        border-radius: Theme.radius-md;
+        opacity: !root.enabled ? 0 :
+            touch.pressed ? 0.14 :
+            root.variant == 3 && touch.has-hover ? 0.08 : 0;
+    }
+
     Text {
         text: root.text;
         color: !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? #ffffff : Theme.text);
         font-size: Theme.font-size-md;
         horizontal-alignment: center;
         vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    // 焦点环：主色/危险色底上用白色描边保证对比度，其余变体用主色。
+    if focus-scope.has-focus && root.enabled : Rectangle {
+        background: transparent;
+        border-width: 2px;
+        border-radius: Theme.radius-md;
+        border-color: root.variant == 0 || root.variant == 3 ? #ffffff : Theme.primary;
     }
 
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
+            focus-scope.focus();
             if root.enabled {
                 root.clicked();
             }
+        }
+    }
+
+    // 键盘激活：Space/Enter 与鼠标点击语义一致。
+    focus-scope := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                if root.enabled {
+                    root.clicked();
+                }
+                return accept;
+            }
+            return reject;
         }
     }
 }

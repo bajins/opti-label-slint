@@ -1,6 +1,9 @@
 // 应用主窗口：承载启动流页面。Task 14 仅有加载页，后续任务在此基础上叠加登录页与主界面。
 import { Theme } from "theme.slint";
 import { LoadingPage } from "pages/loading.slint";
+import { Button } from "widgets/button.slint";
+import { Card } from "widgets/card.slint";
+import { Input } from "widgets/input.slint";
 
 export component AppWindow inherits Window {
     // 启动流页面编号；0 为加载页。
@@ -11,4 +14,15 @@ export component AppWindow inherits Window {
     height: 800px;
 
     if page == 0 : LoadingPage { }
+
+    // 编译期探针：page 为 -1 时实例化基础控件，保证控件始终参与编译但永不显示。
+    if page == -1 : Rectangle {
+        Button {
+            text: "probe";
+        }
+        Input {
+        }
+        Card {
+        }
+    }
 }

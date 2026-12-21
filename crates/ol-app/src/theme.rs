@@ -201,12 +201,18 @@ mod tests {
             compute_theme(false, AccentColor::Blue, 300).font_size_md,
             at_200
         );
+        // 低于最低档时取下限 50%（14 × 50% = 7）。
+        assert_eq!(
+            compute_theme(false, AccentColor::Blue, 10).font_size_md,
+            7.0
+        );
     }
 
     #[test]
     fn should_scale_metrics() {
         assert_eq!(scale_metric(14.0, 100), 14.0);
         assert_eq!(scale_metric(14.0, 150), 21.0);
+        assert_eq!(scale_metric(14.0, 50), 7.0);
     }
 
     #[test]
