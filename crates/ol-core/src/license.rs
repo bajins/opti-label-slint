@@ -160,7 +160,7 @@ fn validate_license_inner(
 ///
 /// 形参 `node`：`expiresAt` 节点；缺失或 JSON null 返回 `None`，数字取整数值，
 /// 数字字符串尝试解析（失败回退 0），布尔、数组、对象等一律回退 0。
-fn jackson_as_long(node: Option<&Value>) -> Option<i64> {
+pub(crate) fn jackson_as_long(node: Option<&Value>) -> Option<i64> {
     match node? {
         Value::Null => None,
         Value::Number(number) => number

@@ -10,3 +10,4 @@ pub mod fingerprint;
 mod fingerprint_win;
 pub mod javacompat;
 pub mod license;
+pub mod license_service;
