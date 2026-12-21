@@ -1,0 +1,13 @@
+[package]
+name = "ol-app"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[dependencies]
+slint = { workspace = true }
+
+[lints]
+workspace = true

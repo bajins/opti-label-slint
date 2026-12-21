@@ -1,0 +1,14 @@
+// 应用主窗口：承载启动流页面。Task 14 仅有加载页，后续任务在此基础上叠加登录页与主界面。
+import { Theme } from "theme.slint";
+import { LoadingPage } from "pages/loading.slint";
+
+export component AppWindow inherits Window {
+    // 启动流页面编号；0 为加载页。
+    in-out property <int> page: 0;
+    title: "图码通";
+    background: Theme.bg;
+    width: 1200px;
+    height: 800px;
+
+    if page == 0 : LoadingPage { }
+}

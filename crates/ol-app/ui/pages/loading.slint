@@ -1,0 +1,48 @@
+// 启动加载页：居中展示应用标识、旋转加载指示器与应用名称。
+
+import { Theme } from "../theme.slint";
+import { Spinner } from "../widgets/spinner.slint";
+
+export component LoadingPage inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 20px;
+
+        // 应用标识占位：主色圆角方块 + 首字。
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 96px;
+                height: 96px;
+                border-radius: 24px;
+                background: Theme.primary;
+
+                Text {
+                    text: "图";
+                    color: #ffffff;
+                    font-size: 40px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Spinner {
+                size: 40px;
+            }
+        }
+
+        Text {
+            text: "图码通";
+            color: Theme.text;
+            font-size: 24px;
+            horizontal-alignment: center;
+        }
+    }
+}

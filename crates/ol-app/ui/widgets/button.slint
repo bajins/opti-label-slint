@@ -1,0 +1,43 @@
+// 基础按钮控件：按 variant 切换配色，统一使用主题令牌与尺寸档位。
+// variant：0 主按钮、1 次按钮、2 描边按钮、3 危险按钮、4 幽灵按钮。
+
+import { Theme } from "../theme.slint";
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <int> variant: 0;
+    in property <bool> small: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: root.small ? 26px : 32px;
+    min-width: 72px;
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? Theme.surface :
+        root.variant == 0 ? (touch.has-hover ? Theme.primary-hover : Theme.primary) :
+        root.variant == 1 ? (touch.has-hover ? Theme.bg : Theme.surface) :
+        root.variant == 2 ? (touch.has-hover ? Theme.surface : transparent) :
+        root.variant == 3 ? Theme.danger :
+        touch.has-hover ? Theme.surface : transparent;
+    border-width: root.variant == 1 || root.variant == 2 ? 1px : 0px;
+    border-color: root.variant == 1 || root.variant == 2 ? Theme.border : transparent;
+    opacity: root.enabled ? 1 : 0.55;
+
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? #ffffff : Theme.text);
+        font-size: Theme.font-size-md;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}

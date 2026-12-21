@@ -1,8 +1,7 @@
-# 工作区根配置：统一 edition/版本与依赖版本表，后续成员通过 `dep.workspace = true` 引用。
-# `ol-app` 成员在 Task 14 创建时加入。
+# 工作区根配置：统一 edition/版本与依赖版本表，成员 crate 通过 `dep.workspace = true` 引用。
 [workspace]
 resolver = "2"
-members = ["crates/ol-core", "crates/ol-license-issuer"]
+members = ["crates/ol-app", "crates/ol-core", "crates/ol-license-issuer"]
 
 [workspace.package]
 version = "1.0.0"

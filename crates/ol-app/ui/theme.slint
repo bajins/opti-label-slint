@@ -1,0 +1,17 @@
+// 全局主题令牌：控件只引用这里的颜色与尺寸，后续任务由 Rust 按主题与缩放注入实际值。
+// 当前默认值对应浅色主题（Primer 风格），保证界面单独编译与预览时可用。
+
+export global Theme {
+    in-out property <color> bg: #ffffff;
+    in-out property <color> surface: #f6f8fa;
+    in-out property <color> border: #d0d7de;
+    in-out property <color> text: #1f2328;
+    in-out property <color> muted: #656d76;
+    in-out property <color> primary: #0969da;
+    in-out property <color> primary-hover: #0550ae;
+    in-out property <color> danger: #cf222e;
+    in-out property <color> success: #1a7f37;
+    in-out property <color> warning: #9a6700;
+    in-out property <length> radius-md: 6px;
+    in-out property <length> font-size-md: 14px;
+}

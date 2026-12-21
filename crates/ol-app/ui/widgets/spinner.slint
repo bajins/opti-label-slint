@@ -1,0 +1,36 @@
+// 加载指示器：一段圆弧围绕圆心匀速旋转，尺寸可配置，颜色取自主题主色。
+
+import { Theme } from "../theme.slint";
+
+export component Spinner inherits Rectangle {
+    in property <length> size: 24px;
+    // 当前旋转角度，由定时器持续推进。
+    property <angle> angle: 0deg;
+
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.primary;
+        stroke-width: 2.5px;
+        commands: "M 12 2 A 10 10 0 1 1 2 12";
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-rotation: root.angle;
+    }
+
+    Timer {
+        interval: 16ms;
+        running: root.visible;
+        triggered => {
+            root.angle += 8deg;
+            if root.angle >= 360deg {
+                root.angle -= 360deg;
+            }
+        }
+    }
+}

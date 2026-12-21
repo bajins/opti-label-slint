@@ -1,0 +1,37 @@
+// 基础文本输入框：主题化边框与占位符，错误态使用危险色边框。
+// 占位符用叠加文字实现，避免依赖 TextInput 之外的控件样式。
+
+import { Theme } from "../theme.slint";
+
+export component Input inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> error: false;
+    in property <bool> enabled: true;
+
+    height: 32px;
+    background: Theme.bg;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: root.error ? Theme.danger : Theme.border;
+    opacity: root.enabled ? 1 : 0.55;
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        enabled: root.enabled;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        text <=> root.text;
+    }
+
+    if input.text == "" && root.placeholder != "" : Text {
+        x: 10px;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+    }
+}

@@ -1,0 +1,11 @@
+// 基础卡片容器：表面色背景、边框与圆角，内容由使用方通过子元素填充。
+
+import { Theme } from "../theme.slint";
+
+export component Card inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius-md;
+    @children
+}
