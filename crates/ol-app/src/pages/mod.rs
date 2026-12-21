@@ -14,13 +14,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ol_core::error::AppError;
-use ol_core::model::User;
+use ol_core::model::{Role, User};
 use slint::{ComponentHandle, Weak};
 
-use crate::app::{AppWindow, AppWindowUi, PAGE_PLACEHOLDER, PAGE_STARTUP_ERROR};
+use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR};
 use crate::context::{self, AppContext};
 use crate::session::Session;
+use crate::shell::{self, ShellState};
 use crate::startup::{StartupDestination, resolve_startup_destination};
+use crate::theme::ThemePreferences;
 
 /// 许可证激活页编号。
 pub const PAGE_LICENSE: i32 = 1;
@@ -37,6 +39,14 @@ pub struct StartupController {
     pub context: Arc<AppContext>,
     /// 主窗口弱引用。
     pub window: Weak<AppWindow>,
+    /// 主窗口运行期状态，用于服务就绪后刷新关闭行为。
+    pub app_state: Rc<AppState>,
+    /// 主界面会话状态（当前角色、当前页面与页面缓存）。
+    pub shell: RefCell<ShellState>,
+    /// 导航分组展开状态，与当前角色的导航分组一一对应。
+    pub nav_expanded: RefCell<Vec<bool>>,
+    /// 当前主题偏好；主题弹窗修改后持久化并立即应用。
+    pub preferences: RefCell<ThemePreferences>,
     /// 是否处于试用模式（登录页显示返回许可证页的箭头）。
     pub trial_mode: Cell<bool>,
     /// 登录页最近记录的鼠标按键，用于识别「右右左右」开发者入口手势。
@@ -46,23 +56,34 @@ pub struct StartupController {
 impl StartupController {
     /// 创建启动流控制器。
     ///
-    /// 形参 `ui`：主窗口封装，用于取得窗口弱引用；
-    /// 形参 `context`：应用运行期上下文。
-    pub fn new(ui: &AppWindowUi, context: Arc<AppContext>) -> Rc<Self> {
+    /// 形参 `ui`：主窗口封装，用于取得窗口弱引用与运行期状态；
+    /// 形参 `context`：应用运行期上下文；
+    /// 形参 `preferences`：启动时读取的主题偏好。
+    pub fn new(
+        ui: &AppWindowUi,
+        context: Arc<AppContext>,
+        preferences: ThemePreferences,
+    ) -> Rc<Self> {
         Rc::new(Self {
             context,
             window: ui.window().as_weak(),
+            app_state: ui.shared_state(),
+            // 登录前没有会话，先以权限最低的角色占位。
+            shell: RefCell::new(ShellState::for_role(Role::Operator)),
+            nav_expanded: RefCell::new(Vec::new()),
+            preferences: RefCell::new(preferences),
             trial_mode: Cell::new(false),
             mouse_events: RefCell::new(Vec::new()),
         })
     }
 
-    /// 绑定全部启动页面的界面回调。
+    /// 绑定全部启动页面与主界面壳的界面回调。
     pub fn wire(self: &Rc<Self>) {
         license::bind(self);
         db_setup::bind(self);
         login::bind(self);
         developer::bind(self);
+        shell::bind(self);
     }
 
     /// 执行启动判定并切换到目标页面。
@@ -108,19 +129,19 @@ impl StartupController {
         context::ensure_services(&self.context)?;
         self.context.license.sync_first_install_to_db();
         self.context.license.record_boot_time();
+        // 服务就绪后把持久化的关闭行为读入内存。
+        self.app_state.refresh_close_action();
         Ok(())
     }
 
-    /// 登录成功后写入会话并进入主界面占位页。
+    /// 登录成功后写入会话、构建主界面会话状态并进入主界面壳。
     ///
     /// 形参 `user`：已通过认证的用户。
-    pub fn login_succeeded(&self, user: User) {
+    pub fn login_succeeded(self: &Rc<Self>, user: User) {
         if let Ok(mut session) = self.context.session.write() {
-            *session = Some(Session { user });
+            *session = Some(Session { user: user.clone() });
         }
-        if let Some(window) = self.window.upgrade() {
-            window.set_page(PAGE_PLACEHOLDER);
-        }
+        shell::enter(self, &user);
     }
 
     /// 显示启动错误页；该页属于启动期页面，关闭窗口直接退出。

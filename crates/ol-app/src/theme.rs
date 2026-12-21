@@ -1,12 +1,16 @@
-//! UI 主题令牌与缩放计算。
+//! UI 主题令牌、缩放计算与偏好持久化。
 //!
-//! 本模块把浅色/深色配色、强调色与界面缩放折算为统一的令牌集合，供后续任务注入
-//! Slint 的 `Theme` 全局；当前先以单元测试固化令牌结构、缩放档位与配色契约。
-//! 主程序尚未引用这些接口，因此这里暂时放宽未使用告警，接入后立即移除。
+//! 本模块把浅色/深色配色、强调色与界面缩放折算为统一的令牌集合，并负责把令牌
+//! 注入 Slint 的 `Theme` 全局；主题弹窗修改后的偏好写入 `data/preferences.json`，
+//! 启动时读取并在窗口创建后立即应用，避免首帧闪烁。
 
-#![allow(dead_code)]
+use std::fs;
+use std::path::Path;
 
-use slint::Color;
+use serde_json::Value;
+use slint::{Color, ComponentHandle};
+
+use crate::app::{AppWindow, Theme};
 
 /// 颜色类型别名：统一使用 Slint 的 RGBA 表示，可直接注入 Slint 全局属性。
 pub type Rgba = Color;
@@ -33,6 +37,143 @@ pub enum AccentColor {
     Orange,
     /// 红色。
     Red,
+}
+
+impl AccentColor {
+    /// 返回持久化到 `preferences.json` 的小写键名。
+    pub fn as_key(self) -> &'static str {
+        match self {
+            AccentColor::Blue => "blue",
+            AccentColor::Purple => "purple",
+            AccentColor::Green => "green",
+            AccentColor::Orange => "orange",
+            AccentColor::Red => "red",
+        }
+    }
+
+    /// 解析持久化键名；非法值返回 `None`。
+    ///
+    /// 形参 `key`：`preferences.json` 中的强调色文本。
+    pub fn parse(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "blue" => Some(AccentColor::Blue),
+            "purple" => Some(AccentColor::Purple),
+            "green" => Some(AccentColor::Green),
+            "orange" => Some(AccentColor::Orange),
+            "red" => Some(AccentColor::Red),
+            _ => None,
+        }
+    }
+
+    /// 返回 Slint 主题弹窗中使用的色块下标。
+    pub fn index(self) -> i32 {
+        match self {
+            AccentColor::Blue => 0,
+            AccentColor::Purple => 1,
+            AccentColor::Green => 2,
+            AccentColor::Orange => 3,
+            AccentColor::Red => 4,
+        }
+    }
+
+    /// 按色块下标还原强调色；越界返回 `None`。
+    ///
+    /// 形参 `index`：主题弹窗传入的色块下标。
+    pub fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(AccentColor::Blue),
+            1 => Some(AccentColor::Purple),
+            2 => Some(AccentColor::Green),
+            3 => Some(AccentColor::Orange),
+            4 => Some(AccentColor::Red),
+            _ => None,
+        }
+    }
+}
+
+/// 界面主题偏好，持久化到 `data/preferences.json`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreferences {
+    /// 是否使用深色主题。
+    pub dark: bool,
+    /// 强调色。
+    pub accent: AccentColor,
+    /// UI 缩放百分比；P0 固定 100，字段先持久化以便后续接入缩放弹窗。
+    pub scale: u32,
+}
+
+impl Default for ThemePreferences {
+    fn default() -> Self {
+        Self {
+            dark: false,
+            accent: AccentColor::Blue,
+            scale: 100,
+        }
+    }
+}
+
+/// 偏好文件名（位于应用数据目录下）。
+const PREFERENCES_FILE: &str = "preferences.json";
+
+/// 读取主题偏好；文件缺失、JSON 非法或字段类型不符时按字段回退默认值。
+///
+/// 形参 `data_dir`：应用数据目录。
+pub fn load_preferences(data_dir: &Path) -> ThemePreferences {
+    let Ok(text) = fs::read_to_string(data_dir.join(PREFERENCES_FILE)) else {
+        return ThemePreferences::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return ThemePreferences::default();
+    };
+    ThemePreferences {
+        dark: value.get("dark").and_then(Value::as_bool).unwrap_or(false),
+        accent: value
+            .get("accent")
+            .and_then(Value::as_str)
+            .and_then(AccentColor::parse)
+            .unwrap_or(AccentColor::Blue),
+        scale: value
+            .get("scale")
+            .and_then(Value::as_u64)
+            .and_then(|scale| u32::try_from(scale).ok())
+            .unwrap_or(100),
+    }
+}
+
+/// 保存主题偏好到 `data/preferences.json`。
+///
+/// 形参 `data_dir`：应用数据目录；
+/// 形参 `preferences`：待保存的主题偏好。
+pub fn save_preferences(data_dir: &Path, preferences: &ThemePreferences) -> std::io::Result<()> {
+    fs::create_dir_all(data_dir)?;
+    let value = serde_json::json!({
+        "dark": preferences.dark,
+        "accent": preferences.accent.as_key(),
+        "scale": preferences.scale,
+    });
+    let text = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
+    fs::write(data_dir.join(PREFERENCES_FILE), text)
+}
+
+/// 把主题偏好折算为令牌并注入 Slint 的 `Theme` 全局。
+///
+/// 形参 `window`：主窗口组件实例；
+/// 形参 `preferences`：待应用的主题偏好。
+pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
+    let tokens = compute_theme(preferences.dark, preferences.accent, preferences.scale);
+    let theme = window.global::<Theme>();
+    theme.set_bg(tokens.bg);
+    theme.set_surface(tokens.surface);
+    theme.set_border(tokens.border);
+    theme.set_text(tokens.text);
+    theme.set_muted(tokens.muted);
+    theme.set_primary(tokens.primary);
+    theme.set_primary_hover(tokens.primary_hover);
+    theme.set_danger(tokens.danger);
+    theme.set_success(tokens.success);
+    theme.set_warning(tokens.warning);
+    theme.set_radius_md(tokens.radius_md);
+    theme.set_font_size_md(tokens.font_size_md);
 }
 
 /// 主题令牌集合：颜色、圆角与基础字号。
@@ -181,7 +322,25 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
 
 #[cfg(test)]
 mod tests {
-    use super::{AccentColor, compute_theme, scale_metric};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{
+        AccentColor, ThemePreferences, compute_theme, load_preferences, save_preferences,
+        scale_metric,
+    };
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录。
+    fn temp_dir() -> PathBuf {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-app-theme-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn should_clamp_scale_to_supported_steps() {
@@ -221,5 +380,33 @@ mod tests {
             compute_theme(true, AccentColor::Blue, 100).bg,
             compute_theme(false, AccentColor::Blue, 100).bg
         );
+    }
+
+    #[test]
+    fn should_roundtrip_preferences() {
+        let dir = temp_dir();
+        // 缺失文件使用默认偏好。
+        assert_eq!(load_preferences(&dir), ThemePreferences::default());
+
+        let preferences = ThemePreferences {
+            dark: true,
+            accent: AccentColor::Purple,
+            scale: 100,
+        };
+        save_preferences(&dir, &preferences).unwrap();
+        assert_eq!(load_preferences(&dir), preferences);
+
+        // 非法字段按字段回退默认值，不影响其余字段。
+        fs::write(
+            dir.join("preferences.json"),
+            r#"{"dark":true,"accent":"unknown","scale":"big"}"#,
+        )
+        .unwrap();
+        let tolerant = load_preferences(&dir);
+        assert!(tolerant.dark);
+        assert_eq!(tolerant.accent, AccentColor::Blue);
+        assert_eq!(tolerant.scale, 100);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

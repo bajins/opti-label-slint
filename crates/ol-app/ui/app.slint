@@ -2,11 +2,14 @@
 // 页面编号 0 为加载页，后续启动流与主界面页面在此基础上叠加。
 
 import { Theme } from "theme.slint";
+export { Theme }
 import { LoadingPage } from "pages/loading.slint";
 import { LicensePage } from "pages/license.slint";
 import { DbSetupPage } from "pages/db_setup.slint";
 import { LoginPage } from "pages/login.slint";
 import { DeveloperPage } from "pages/developer.slint";
+import { Shell, SearchResult } from "pages/shell.slint";
+import { NavRow } from "layout/sidebar.slint";
 import { TitleBar } from "widgets/title_bar.slint";
 import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
@@ -277,6 +280,28 @@ export component AppWindow inherits Window {
     in-out property <string> developer-file-password;
     in-out property <string> developer-db-path;
 
+    // 主界面壳状态：登录成功后由 Rust 填充，登录页不读取。
+    in-out property <int> shell-current-page: -1;
+    in property <string> shell-page-title;
+    in property <[NavRow]> shell-nav-rows;
+    in property <[SearchResult]> shell-search-results;
+    in property <string> shell-app-name;
+    in property <string> shell-version;
+    in property <string> shell-homepage;
+    in property <bool> shell-admin: false;
+    in property <string> shell-username;
+    in property <string> shell-role;
+    in property <string> shell-created-at;
+    in property <string> shell-updated-at;
+    in property <string> shell-login-time;
+    in property <string> shell-countdown-text;
+    in property <bool> shell-countdown-visible: false;
+    in property <int> shell-countdown-level: 0;
+    in property <string> shell-log-path;
+    in property <string> shell-api-status: "未启动";
+    in property <bool> shell-theme-dark: false;
+    in property <int> shell-theme-accent: 0;
+
     // 置顶按钮点击。
     callback toggled-pin();
     // 最小化按钮点击。
@@ -318,6 +343,25 @@ export component AppWindow inherits Window {
     // 从开发者验证页返回登录页。
     callback back-to-login();
 
+    // 主界面导航：选择页面。
+    callback shell-nav-select(int);
+    // 主界面导航：折叠/展开分组。
+    callback shell-toggle-group(int);
+    // 主界面：退出登录。
+    callback shell-logout();
+    // 主界面：搜索关键字变化。
+    callback shell-search-query-changed(string);
+    // 主界面：应用主题（深色, 强调色下标）。
+    callback shell-theme-apply(bool, int);
+    // 主界面：打开应用主页。
+    callback shell-homepage-open();
+    // 主界面：倒计时每秒刷新。
+    callback shell-countdown-tick();
+    // 主界面：授权到期兜底检查。
+    callback shell-expiry-check();
+    // 主界面：当前页面截图另存。
+    callback shell-screenshot();
+
     title: "图码通";
     background: Theme.bg;
     no-frame: true;
@@ -328,7 +372,8 @@ export component AppWindow inherits Window {
     min-height: 680px;
 
     VerticalLayout {
-        TitleBar {
+        // 主界面使用自带 HeaderBar，启动期页面继续使用标题栏。
+        if page != 10 : TitleBar {
             title: "图码通";
             pinned: root.pinned;
             maximized: root.maximized;
@@ -491,16 +536,75 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 主界面占位页：登录成功后进入，后续任务替换为主壳。
-            if page == 10 : Rectangle {
-                background: Theme.bg;
+            // 主界面壳：登录成功后进入，顶栏 + 侧栏 + 内容占位。
+            if page == 10 : Shell {
+                width: parent.width;
+                height: parent.height;
 
-                Text {
-                    text: "页面施工中";
-                    color: Theme.muted;
-                    font-size: 20px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                app-name: root.shell-app-name;
+                version: root.shell-version;
+                homepage: root.shell-homepage;
+                admin: root.shell-admin;
+                username: root.shell-username;
+                role: root.shell-role;
+                created-at: root.shell-created-at;
+                updated-at: root.shell-updated-at;
+                login-time: root.shell-login-time;
+                nav-rows: root.shell-nav-rows;
+                current-page: root.shell-current-page;
+                page-title: root.shell-page-title;
+                countdown-text: root.shell-countdown-text;
+                countdown-visible: root.shell-countdown-visible;
+                countdown-level: root.shell-countdown-level;
+                pinned: root.pinned;
+                maximized: root.maximized;
+                log-path: root.shell-log-path;
+                api-status: root.shell-api-status;
+                search-results: root.shell-search-results;
+                pref-dark: root.shell-theme-dark;
+                pref-accent: root.shell-theme-accent;
+
+                nav-select(page) => {
+                    root.shell-nav-select(page);
+                }
+                toggle-group(index) => {
+                    root.shell-toggle-group(index);
+                }
+                logout => {
+                    root.shell-logout();
+                }
+                search-query-changed(text) => {
+                    root.shell-search-query-changed(text);
+                }
+                theme-apply(dark, accent) => {
+                    root.shell-theme-apply(dark, accent);
+                }
+                homepage-open => {
+                    root.shell-homepage-open();
+                }
+                countdown-tick => {
+                    root.shell-countdown-tick();
+                }
+                expiry-check => {
+                    root.shell-expiry-check();
+                }
+                screenshot => {
+                    root.shell-screenshot();
+                }
+                toggled-pin => {
+                    root.toggled-pin();
+                }
+                minimize => {
+                    root.minimize();
+                }
+                maximize => {
+                    root.maximize();
+                }
+                close => {
+                    root.close();
+                }
+                drag => {
+                    root.drag();
                 }
             }
 

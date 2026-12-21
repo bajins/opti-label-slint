@@ -4,7 +4,7 @@
 import { Theme } from "../theme.slint";
 
 // 标题栏右侧的图标按钮：46×38，悬停有背景反馈，关闭按钮悬停转为危险色。
-component TitleBarButton inherits Rectangle {
+export component TitleBarButton inherits Rectangle {
     // 无障碍名称，例如「最小化」。
     in property <string> label;
     // 按钮图形字符。

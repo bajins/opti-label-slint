@@ -1,0 +1,924 @@
+// 主界面壳：顶栏 + 侧边导航 + 内容占位区，并承载搜索、主题、诊断三个弹窗。
+// 快捷方式：/ 搜索、Ctrl+T 主题、Ctrl+W 截图、F11 全屏、Esc 退出全屏。
+// 弹窗与快捷键都位于同一个 FocusScope 内，对话框关闭后把焦点归还给快捷层。
+
+import { Theme } from "../theme.slint";
+import { HeaderBar } from "../layout/header_bar.slint";
+import { Sidebar, NavRow } from "../layout/sidebar.slint";
+import { Input } from "../widgets/input.slint";
+import { Button } from "../widgets/button.slint";
+
+// 搜索结果行：父分组标题、页面标题与页面编号。
+export struct SearchResult {
+    // 父分组标题。
+    group: string,
+    // 页面标题。
+    title: string,
+    // 页面编号。
+    page: int,
+}
+
+// 搜索弹窗（600×600）：输入即过滤，点击结果或「打开」跳转；Esc/遮罩关闭。
+component SearchDialog inherits Rectangle {
+    // 过滤后的结果。
+    in property <[SearchResult]> results;
+    // 当前高亮结果下标。
+    in-out property <int> selected: 0;
+    // 搜索关键字。
+    in-out property <string> query;
+    // 关键字变化。
+    callback query-changed(string);
+    // 打开指定页面。
+    callback open-page(int);
+    // 关闭弹窗。
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // 点击遮罩关闭（SearchDialog 允许遮罩关闭）。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.close();
+        }
+    }
+
+    // 打开当前高亮结果；结果为空时无动作。
+    function open-selected() {
+        if (root.results.length > 0) {
+            root.open-page(root.results[Math.min(root.selected, root.results.length - 1)].page);
+        }
+    }
+
+    // 结果变化时把高亮复位到首条。
+    changed results => {
+        root.selected = 0;
+    }
+
+    // 输入变化时通知外部重新过滤。
+    changed query => {
+        root.query-changed(root.query);
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.open-selected();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 600px;
+            height: 600px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            // 吞掉卡片内点击，避免穿透到遮罩关闭弹窗。
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    Text {
+                        text: "搜索菜单";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "关闭";
+                        variant: 4;
+                        small: true;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+
+                search-input := Input {
+                    text <=> root.query;
+                    placeholder: "输入页面名称";
+                    label: "搜索页面";
+                    accepted => {
+                        root.open-selected();
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    interactive: true;
+                    content-width: 568px;
+                    content-height: results-list.preferred-height;
+
+                    results-list := VerticalLayout {
+                        width: 568px;
+                        spacing: 2px;
+
+                        for result[i] in root.results : Rectangle {
+                            height: 34px;
+                            border-radius: Theme.radius-md;
+                            background: i == root.selected ? Theme.primary.with-alpha(0.12) : (result-touch.has-hover ? Theme.surface : transparent);
+
+                            accessible-role: button;
+                            accessible-label: result.group + " " + result.title;
+                            accessible-action-default => {
+                                root.open-page(result.page);
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: result.group + " ›";
+                                    color: Theme.muted;
+                                    font-size: Theme.font-size-md;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+
+                                Text {
+                                    text: result.title;
+                                    color: i == root.selected ? Theme.primary : Theme.text;
+                                    font-size: Theme.font-size-md;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: none;
+                                }
+                            }
+
+                            result-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.open-page(result.page);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.results.length == 0 : Text {
+                    text: "未找到匹配页面";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-md;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Button {
+                        text: "打开";
+                        enabled: root.results.length > 0;
+                        clicked => {
+                            root.open-selected();
+                        }
+                    }
+
+                    cancel-button := Button {
+                        text: "取消";
+                        variant: 2;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        search-input.take-focus();
+    }
+}
+
+// 主题选项卡片：浅色/深色二选一。
+component ThemeOption inherits Rectangle {
+    // 选项标题。
+    in property <string> title;
+    // 是否选中。
+    in property <bool> active: false;
+    // 点击选择。
+    callback clicked();
+
+    height: 56px;
+    border-radius: Theme.radius-md;
+    background: root.active ? Theme.primary.with-alpha(0.12) : Theme.surface;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.primary : Theme.border;
+
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-checked: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Text {
+        text: root.title;
+        color: root.active ? Theme.primary : Theme.text;
+        font-size: Theme.font-size-md;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 强调色色块。
+component AccentSwatch inherits Rectangle {
+    // 色块颜色。
+    in property <color> swatch;
+    // 是否选中。
+    in property <bool> active: false;
+    // 点击选择。
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.swatch;
+    border-width: root.active ? 3px : 1px;
+    border-color: root.active ? Theme.text : Theme.border;
+
+    accessible-role: radio-button;
+    accessible-label: "强调色";
+    accessible-checked: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 主题弹窗：浅色/深色 + 强调色，点击「应用」由 Rust 持久化并注入主题令牌。
+component ThemeDialog inherits Rectangle {
+    // 草稿：是否深色。
+    in-out property <bool> dark: false;
+    // 草稿：强调色下标（0 蓝、1 紫、2 绿、3 橙、4 红）。
+    in-out property <int> accent: 0;
+    // 应用选择。
+    callback apply(bool, int);
+    // 关闭弹窗。
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // 点击遮罩关闭（ThemeDialog 允许遮罩关闭）。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.close();
+        }
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px;
+            height: theme-layout.preferred-height + 40px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            theme-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 12px;
+
+                Text {
+                    text: "主题";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: "外观";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    ThemeOption {
+                        title: "浅色";
+                        active: !root.dark;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.dark = false;
+                        }
+                    }
+
+                    ThemeOption {
+                        title: "深色";
+                        active: root.dark;
+                        horizontal-stretch: 1;
+                        clicked => {
+                            root.dark = true;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "强调色";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    AccentSwatch {
+                        swatch: #0969da;
+                        active: root.accent == 0;
+                        clicked => {
+                            root.accent = 0;
+                        }
+                    }
+                    AccentSwatch {
+                        swatch: #8250df;
+                        active: root.accent == 1;
+                        clicked => {
+                            root.accent = 1;
+                        }
+                    }
+                    AccentSwatch {
+                        swatch: #1a7f37;
+                        active: root.accent == 2;
+                        clicked => {
+                            root.accent = 2;
+                        }
+                    }
+                    AccentSwatch {
+                        swatch: #bc4c00;
+                        active: root.accent == 3;
+                        clicked => {
+                            root.accent = 3;
+                        }
+                    }
+                    AccentSwatch {
+                        swatch: #cf222e;
+                        active: root.accent == 4;
+                        clicked => {
+                            root.accent = 4;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Button {
+                        text: "取消";
+                        variant: 2;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+
+                    Button {
+                        text: "应用";
+                        clicked => {
+                            root.apply(root.dark, root.accent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 诊断信息行：左侧标签、右侧取值。
+component InfoRow inherits HorizontalLayout {
+    // 标签文本。
+    in property <string> label;
+    // 取值文本。
+    in property <string> value;
+
+    height: 28px;
+    spacing: 8px;
+
+    Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        width: 80px;
+    }
+
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+// 诊断弹窗：展示日志目录、版本与 API 状态（P0 为「未启动」）。
+component DiagnosticsDialog inherits Rectangle {
+    // 日志目录。
+    in property <string> log-path;
+    // 应用版本。
+    in property <string> version;
+    // API 状态。
+    in property <string> api-status: "未启动";
+    // 关闭弹窗。
+    callback close();
+
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.close();
+        }
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            height: diagnostics-layout.preferred-height + 40px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            diagnostics-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 8px;
+
+                Text {
+                    text: "诊断信息";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+
+                InfoRow {
+                    label: "日志目录";
+                    value: root.log-path;
+                }
+
+                InfoRow {
+                    label: "版本";
+                    value: root.version;
+                }
+
+                InfoRow {
+                    label: "API 状态";
+                    value: root.api-status;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    Button {
+                        text: "关闭";
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Shell inherits Rectangle {
+    // 应用名称。
+    in property <string> app-name;
+    // 应用版本。
+    in property <string> version;
+    // 应用主页。
+    in property <string> homepage;
+    // 是否管理员（诊断入口可见性）。
+    in property <bool> admin: false;
+    // 登录用户名。
+    in property <string> username;
+    // 角色文本。
+    in property <string> role;
+    // 创建时间。
+    in property <string> created-at;
+    // 修改时间。
+    in property <string> updated-at;
+    // 登录时间。
+    in property <string> login-time;
+    // 导航行模型。
+    in property <[NavRow]> nav-rows;
+    // 当前页面编号。
+    in property <int> current-page: -1;
+    // 当前页面标题。
+    in property <string> page-title;
+    // 倒计时文本。
+    in property <string> countdown-text;
+    // 倒计时是否显示。
+    in property <bool> countdown-visible: false;
+    // 倒计时级别：0 无、1 预警、2 危险。
+    in property <int> countdown-level: 0;
+    // 窗口是否置顶。
+    in property <bool> pinned: false;
+    // 窗口是否最大化。
+    in property <bool> maximized: false;
+    // 日志目录（诊断弹窗）。
+    in property <string> log-path;
+    // API 状态（诊断弹窗）。
+    in property <string> api-status: "未启动";
+    // 搜索结果。
+    in property <[SearchResult]> search-results;
+    // 当前生效的主题偏好（用于打开弹窗时回填草稿）。
+    in property <bool> pref-dark: false;
+    // 当前生效的强调色下标。
+    in property <int> pref-accent: 0;
+
+    // 选择页面。
+    callback nav-select(int);
+    // 折叠/展开分组。
+    callback toggle-group(int);
+    // 退出登录。
+    callback logout();
+    // 搜索关键字变化。
+    callback search-query-changed(string);
+    // 应用主题（深色, 强调色下标）。
+    callback theme-apply(bool, int);
+    // 打开应用主页。
+    callback homepage-open();
+    // 倒计时每秒刷新。
+    callback countdown-tick();
+    // 30 秒到期兜底检查。
+    callback expiry-check();
+    // 当前页面截图另存。
+    callback screenshot();
+    // 切换置顶。
+    callback toggled-pin();
+    // 最小化。
+    callback minimize();
+    // 最大化/还原。
+    callback maximize();
+    // 关闭。
+    callback close();
+    // 拖动窗口。
+    callback drag();
+
+    // 是否全屏（隐藏 HeaderBar）。
+    in-out property <bool> fullscreen: false;
+    // 搜索弹窗是否可见。
+    in-out property <bool> search-visible: false;
+    // 搜索关键字。
+    in-out property <string> search-query: "";
+    // 主题弹窗是否可见。
+    in-out property <bool> theme-visible: false;
+    // 主题草稿：深色。
+    in-out property <bool> theme-dark: false;
+    // 主题草稿：强调色下标。
+    in-out property <int> theme-accent: 0;
+    // 诊断弹窗是否可见。
+    in-out property <bool> diagnostics-visible: false;
+    // 用户信息弹层是否可见。
+    in-out property <bool> user-popover-visible: false;
+
+    // 打开搜索弹窗并清空关键字（重新列出全部页面）。
+    function open-search() {
+        root.search-query = "";
+        root.search-query-changed("");
+        root.user-popover-visible = false;
+        root.search-visible = true;
+    }
+
+    // 打开主题弹窗，用当前生效偏好回填草稿。
+    function open-theme() {
+        root.theme-dark = root.pref-dark;
+        root.theme-accent = root.pref-accent;
+        root.user-popover-visible = false;
+        root.theme-visible = true;
+    }
+
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+
+    // 倒计时标签每秒刷新；Shell 仅登录期间存在，登出即停止。
+    Timer {
+        interval: 1s;
+        running: true;
+        triggered => {
+            root.countdown-tick();
+        }
+    }
+
+    // 到期兜底：30 秒检查一次，避免倒计时标签异常时漏掉到期。
+    Timer {
+        interval: 30s;
+        running: true;
+        triggered => {
+            root.expiry-check();
+        }
+    }
+
+    shortcut-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            // 弹窗打开时全局快捷键让位给弹窗。
+            if (!root.search-visible && !root.theme-visible && !root.diagnostics-visible) {
+                if (event.text == "/") {
+                    root.open-search();
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == "t") {
+                    root.open-theme();
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == "w") {
+                    root.screenshot();
+                    return accept;
+                }
+            }
+            if (event.text == Key.F11) {
+                root.fullscreen = !root.fullscreen;
+                return accept;
+            }
+            if (root.fullscreen && event.text == Key.Escape) {
+                root.fullscreen = false;
+                return accept;
+            }
+            return reject;
+        }
+
+        // 内容区：全屏时顶栏让出 40px。
+        content := Rectangle {
+            y: root.fullscreen ? 0px : 40px;
+            width: 100%;
+            height: root.fullscreen ? root.height : root.height - 40px;
+            background: Theme.bg;
+
+            HorizontalLayout {
+                Sidebar {
+                    app-name: root.app-name;
+                    version: root.version;
+                    homepage: root.homepage;
+                    admin: root.admin;
+                    nav-rows: root.nav-rows;
+                    current-page: root.current-page;
+
+                    theme-clicked => {
+                        root.open-theme();
+                    }
+                    diagnostics-clicked => {
+                        root.user-popover-visible = false;
+                        root.diagnostics-visible = true;
+                    }
+                    search-clicked => {
+                        root.open-search();
+                    }
+                    page-selected(page) => {
+                        root.user-popover-visible = false;
+                        root.nav-select(page);
+                    }
+                    toggle-group(index) => {
+                        root.toggle-group(index);
+                    }
+                    homepage-clicked => {
+                        root.homepage-open();
+                    }
+                }
+
+                // 内容占位区：P0 阶段所有业务页统一显示「页面施工中」。
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 100%;
+                    background: Theme.bg;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+
+                        Text {
+                            text: root.page-title;
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "页面施工中";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-md;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 用户弹层打开时的点击空白关闭层：位于内容之上、顶栏之下。
+        if root.user-popover-visible : TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                root.user-popover-visible = false;
+            }
+        }
+
+        // 顶栏最后声明，保证用户弹层绘制在内容之上。
+        if !root.fullscreen : HeaderBar {
+            y: 0px;
+            width: 100%;
+            height: 40px;
+
+            app-name: root.app-name;
+            username: root.username;
+            role: root.role;
+            created-at: root.created-at;
+            updated-at: root.updated-at;
+            login-time: root.login-time;
+            countdown-text: root.countdown-text;
+            countdown-visible: root.countdown-visible;
+            countdown-level: root.countdown-level;
+            pinned: root.pinned;
+            maximized: root.maximized;
+            user-popover-visible <=> root.user-popover-visible;
+
+            logout => {
+                root.logout();
+            }
+            toggled-pin => {
+                root.toggled-pin();
+            }
+            minimize => {
+                root.minimize();
+            }
+            maximize => {
+                root.maximize();
+            }
+            close => {
+                root.close();
+            }
+            drag => {
+                root.drag();
+            }
+        }
+
+        // 搜索弹窗。
+        if root.search-visible : SearchDialog {
+            results: root.search-results;
+            query <=> root.search-query;
+
+            query-changed(text) => {
+                root.search-query-changed(text);
+            }
+            open-page(page) => {
+                root.search-visible = false;
+                root.search-query = "";
+                root.nav-select(page);
+            }
+            close => {
+                root.search-visible = false;
+            }
+        }
+
+        // 主题弹窗。
+        if root.theme-visible : ThemeDialog {
+            dark <=> root.theme-dark;
+            accent <=> root.theme-accent;
+
+            apply(dark, accent) => {
+                root.theme-visible = false;
+                root.theme-apply(dark, accent);
+            }
+            close => {
+                root.theme-visible = false;
+            }
+        }
+
+        // 诊断弹窗。
+        if root.diagnostics-visible : DiagnosticsDialog {
+            log-path: root.log-path;
+            version: root.version;
+            api-status: root.api-status;
+
+            close => {
+                root.diagnostics-visible = false;
+            }
+        }
+    }
+
+    // 弹窗关闭后把焦点归还给快捷层，保证 / 与 Ctrl+ 快捷键持续可用。
+    changed search-visible => {
+        if (!root.search-visible) {
+            shortcut-scope.focus();
+        }
+    }
+    changed theme-visible => {
+        if (!root.theme-visible) {
+            shortcut-scope.focus();
+        }
+    }
+    changed diagnostics-visible => {
+        if (!root.diagnostics-visible) {
+            shortcut-scope.focus();
+        }
+    }
+    changed user-popover-visible => {
+        if (!root.user-popover-visible) {
+            shortcut-scope.focus();
+        }
+    }
+
+    init => {
+        shortcut-scope.focus();
+    }
+}

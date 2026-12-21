@@ -1,0 +1,295 @@
+// 主界面侧边栏（270px）：品牌区、主题/诊断入口、搜索按钮、可折叠导航树与版本页脚。
+// 导航树由扁平行模型驱动：分组行与页面行共用 NavRow，展开状态由 Rust 侧重建模型维护。
+
+import { Theme } from "../theme.slint";
+
+// 导航树扁平行：分组行只负责折叠，页面行携带页面编号。
+export struct NavRow {
+    // 是否为分组标题行。
+    group: bool,
+    // 行标题。
+    title: string,
+    // 页面编号；分组行为 -1。
+    page: int,
+    // 所属分组序号，用于折叠切换。
+    group-index: int,
+    // 分组行是否展开；页面行固定为 false。
+    expanded: bool,
+}
+
+// 侧边栏通用入口按钮：整行悬停反馈。
+component SidebarButton inherits Rectangle {
+    // 按钮文本。
+    in property <string> text;
+    // 点击回调。
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-md;
+    background: touch.has-hover ? Theme.bg : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 导航树单行：分组行显示展开箭头，页面行缩进显示，选中行使用主色高亮。
+component NavRowItem inherits Rectangle {
+    // 行数据。
+    in property <NavRow> data;
+    // 是否为当前页面。
+    in property <bool> selected: false;
+    // 行被点击。
+    callback activated();
+
+    height: 32px;
+    border-radius: Theme.radius-md;
+    background: root.selected ? Theme.primary.with-alpha(0.14) : (touch.has-hover ? Theme.bg : transparent);
+
+    accessible-role: button;
+    accessible-label: root.data.title;
+    accessible-action-default => {
+        root.activated();
+    }
+
+    HorizontalLayout {
+        padding-left: root.data.group ? 4px : 24px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        if root.data.group : Text {
+            text: root.data.expanded ? "-" : "+";
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.data.title;
+            color: root.selected ? Theme.primary : Theme.text;
+            font-size: Theme.font-size-md;
+            font-weight: root.data.group ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.activated();
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    // 应用名称（来自配置）。
+    in property <string> app-name;
+    // 应用版本（来自配置）。
+    in property <string> version;
+    // 应用主页；为空时页脚点击无动作。
+    in property <string> homepage;
+    // 是否管理员：诊断入口仅管理员可见。
+    in property <bool> admin: false;
+    // 扁平导航行模型。
+    in property <[NavRow]> nav-rows;
+    // 当前页面编号；-1 表示未选择。
+    in property <int> current-page: -1;
+
+    // 打开主题弹窗。
+    callback theme-clicked();
+    // 打开诊断弹窗（仅管理员）。
+    callback diagnostics-clicked();
+    // 打开搜索弹窗。
+    callback search-clicked();
+    // 选择页面。
+    callback page-selected(int);
+    // 折叠/展开分组。
+    callback toggle-group(int);
+    // 打开应用主页。
+    callback homepage-clicked();
+
+    width: 270px;
+    height: 100%;
+    background: Theme.surface;
+
+    // 右侧 1px 分割线。
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // 品牌区：32px Logo + 应用名。
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: Theme.primary;
+
+                Text {
+                    text: "图";
+                    color: #ffffff;
+                    font-size: 18px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+
+            Text {
+                text: root.app-name;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+
+        SidebarButton {
+            text: "主题";
+            clicked => {
+                root.theme-clicked();
+            }
+        }
+
+        // 诊断入口仅管理员可见。
+        if root.admin : SidebarButton {
+            text: "诊断";
+            clicked => {
+                root.diagnostics-clicked();
+            }
+        }
+
+        // 搜索入口：标题与快捷键提示分两行。
+        Rectangle {
+            height: 44px;
+            border-radius: Theme.radius-md;
+            background: search-touch.has-hover ? Theme.bg : transparent;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            accessible-role: button;
+            accessible-label: "搜索菜单";
+            accessible-action-default => {
+                root.search-clicked();
+            }
+
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 0px;
+
+                Text {
+                    text: "搜索菜单";
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: "按 / 进入弹窗";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+
+            search-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.search-clicked();
+                }
+            }
+        }
+
+        // 导航树：内容高度取布局首选高度，超出时滚动。
+        Flickable {
+            vertical-stretch: 1;
+            interactive: true;
+            content-width: 246px;
+            content-height: nav-list.preferred-height;
+
+            nav-list := VerticalLayout {
+                width: 246px;
+                spacing: 2px;
+
+                for row in root.nav-rows : NavRowItem {
+                    data: row;
+                    selected: !row.group && row.page == root.current-page;
+                    activated => {
+                        if row.group {
+                            root.toggle-group(row.group-index);
+                        } else {
+                            root.page-selected(row.page);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 页脚版本：点击打开应用主页（为空时无动作）。
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-md;
+            background: version-touch.has-hover ? Theme.bg : transparent;
+
+            accessible-role: button;
+            accessible-label: "应用版本 v" + root.version;
+
+            Text {
+                text: "v" + root.version;
+                color: version-touch.has-hover ? Theme.primary : Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            version-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.homepage != "" {
+                        root.homepage-clicked();
+                    }
+                }
+            }
+        }
+    }
+}

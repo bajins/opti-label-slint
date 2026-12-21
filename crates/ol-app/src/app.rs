@@ -1,9 +1,9 @@
 //! 主窗口的 Rust 侧封装：创建 Slint 组件、安装原生窗口行为并驱动关闭流程。
 //!
-//! 关闭行为在 P0 阶段只保存在内存中；接入系统配置服务后，在关闭行为弹窗的选择回调里
-//! 把已选行为持久化即可，关闭判定本身无需修改。
+//! 关闭行为优先使用内存中的当前值；服务就绪后从系统配置读取已持久化值并回填，
+//! 用户在关闭行为弹窗中的选择会写回系统配置，服务不可用时仅保留在内存中。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::process;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use ol_core::model::CloseAction;
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Weak};
 
 use crate::close_handler::{CloseDecision, CloseInput, decide_close};
+use crate::context::SystemConfigCell;
 use crate::native_window;
 
 slint::include_modules!();
@@ -39,13 +40,54 @@ const NATIVE_MAX_ATTEMPTS: u32 = 40;
 
 /// 主窗口运行期状态，由界面回调与关闭流程共享。
 #[derive(Default)]
-struct AppState {
-    /// 已生效的关闭行为；P0 阶段仅保存在内存中。
+pub(crate) struct AppState {
+    /// 已生效的关闭行为；`None` 表示尚未配置（首次关闭需询问）。
     close_action: Cell<Option<CloseAction>>,
+    /// 系统配置服务单元格；服务就绪后可读出持久化关闭行为并写回用户选择。
+    system_config: RefCell<Option<SystemConfigCell>>,
     /// 窗口是否已置顶。
     pinned: Cell<bool>,
     /// 原生窗口句柄；窗口创建前为 `None`。
     hwnd: Cell<Option<isize>>,
+}
+
+impl AppState {
+    /// 绑定系统配置服务单元格，并尝试立即读入已持久化的关闭行为。
+    ///
+    /// 形参 `cell`：与 [`crate::context::AppContext::system_config`] 共享的单元格。
+    pub(crate) fn attach_system_config(&self, cell: SystemConfigCell) {
+        if let Some(service) = cell.get()
+            && let Some(action) = service.get_close_action()
+        {
+            self.close_action.set(Some(action));
+        }
+        *self.system_config.borrow_mut() = Some(cell);
+    }
+
+    /// 服务就绪后把持久化的关闭行为读入内存；读取失败时保留当前值。
+    pub(crate) fn refresh_close_action(&self) {
+        let cell = self.system_config.borrow();
+        let Some(service) = cell.as_ref().and_then(|cell| cell.get()) else {
+            return;
+        };
+        if let Some(action) = service.get_close_action() {
+            self.close_action.set(Some(action));
+        }
+    }
+
+    /// 记录用户选择的关闭行为并尽力持久化；服务未就绪时仅保留在内存中。
+    ///
+    /// 形参 `action`：用户选择的关闭行为。
+    fn persist_close_action(&self, action: CloseAction) {
+        self.close_action.set(Some(action));
+        let cell = self.system_config.borrow();
+        let Some(service) = cell.as_ref().and_then(|cell| cell.get()) else {
+            return;
+        };
+        if let Err(error) = service.set_close_action(action) {
+            eprintln!("保存关闭行为失败：{error}");
+        }
+    }
 }
 
 /// 应用主窗口句柄，持有 Slint 生成的强引用组件实例与运行期状态。
@@ -75,6 +117,18 @@ impl AppWindowUi {
     /// 返回内部 Slint 组件句柄，供属性设置与弱引用创建使用。
     pub fn window(&self) -> &AppWindow {
         &self.window
+    }
+
+    /// 返回运行期状态共享句柄，供主界面控制器在服务就绪后刷新关闭行为。
+    pub(crate) fn shared_state(&self) -> Rc<AppState> {
+        Rc::clone(&self.state)
+    }
+
+    /// 绑定系统配置服务单元格；服务尚未就绪时先挂接，就绪后由控制器再次刷新。
+    ///
+    /// 形参 `cell`：与 [`crate::context::AppContext::system_config`] 共享的单元格。
+    pub fn attach_system_config(&self, cell: SystemConfigCell) {
+        self.state.attach_system_config(cell);
     }
 
     /// 绑定标题栏、窗口控制与关闭弹窗的全部界面回调。
@@ -144,8 +198,8 @@ impl AppWindowUi {
             let state = Rc::clone(&self.state);
             self.window.on_close_choose_exit(move || {
                 if let Some(window) = weak.upgrade() {
-                    // 关闭行为只写入内存；接入系统配置服务后在此持久化。
-                    state.close_action.set(Some(CloseAction::Exit));
+                    // 选择后记录并持久化关闭行为，再进入退出确认。
+                    state.persist_close_action(CloseAction::Exit);
                     window.set_close_action_dialog_visible(false);
                     window.set_confirm_exit_visible(true);
                 }
@@ -287,6 +341,8 @@ fn toggle_pinned(window: &AppWindow, state: &AppState) {
 /// 返回给 Slint 的关闭应答：需要保留窗口时返回 `KeepWindowShown`，
 /// 隐藏到托盘时返回 `HideWindow` 交由 Slint 完成隐藏。
 fn request_close(window: &AppWindow, state: &AppState) -> CloseRequestResponse {
+    // 服务就绪前进入的主界面也能在首次关闭时读取持久化配置。
+    state.refresh_close_action();
     // 启动期页面（含启动错误页）关闭即退出；主界面占位页起走统一的关闭行为流程。
     let input = if is_startup_page(window.get_page()) {
         CloseInput::StartupPage
@@ -335,8 +391,8 @@ fn apply_close_decision(window: &AppWindow, decision: CloseDecision) -> CloseReq
 /// - `window`：主窗口组件实例；
 /// - `state`：运行期状态，记录用户选择的关闭行为。
 fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
-    // 关闭行为只写入内存；接入系统配置服务后在此持久化。
-    state.close_action.set(Some(CloseAction::HideToTray));
+    // 记录并持久化关闭行为，然后立即隐藏窗口。
+    state.persist_close_action(CloseAction::HideToTray);
     window.set_close_action_dialog_visible(false);
     if let Err(error) = window.hide() {
         eprintln!("隐藏到托盘失败，转为退出确认：{error}");

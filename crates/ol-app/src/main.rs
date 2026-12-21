@@ -4,9 +4,12 @@
 mod app;
 mod close_handler;
 mod context;
+mod countdown;
 mod native_window;
+mod nav;
 mod pages;
 mod session;
+mod shell;
 mod startup;
 mod theme;
 mod tray;
@@ -14,6 +17,7 @@ mod tray;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ol_core::config::load_config;
@@ -55,8 +59,11 @@ fn run() -> Result<(), slint::PlatformError> {
     let cli_port = parse_server_port_arg(std::env::args().skip(1));
     let env_port = std::env::var("OPTILABEL_SERVER_PORT").ok();
     let config = load_config(&data_dir, cli_port, env_port.as_deref());
+    let preferences = theme::load_preferences(&data_dir);
 
     let ui = AppWindowUi::new()?;
+    // 主题偏好在首帧前应用，避免启动期闪烁。
+    theme::apply_preferences(ui.window(), &preferences);
     ui.window().set_page(PAGE_LOADING);
     ui.bind_callbacks();
     ui.install_close_handler();
@@ -80,7 +87,9 @@ fn run() -> Result<(), slint::PlatformError> {
     // 指纹只采集一次，供授权校验与许可证激活页复用。
     let fingerprint = collect_hardware_fingerprint();
     let context = build_context(config, data_dir, fingerprint);
-    let controller = StartupController::new(&ui, context);
+    // 系统配置服务稍后才就绪，这里先挂接单元格，服务就绪时由控制器刷新关闭行为。
+    ui.attach_system_config(Arc::clone(&context.system_config));
+    let controller = StartupController::new(&ui, context, preferences);
     controller.wire();
 
     ui.show()?;
