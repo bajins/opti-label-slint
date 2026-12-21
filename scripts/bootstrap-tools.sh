@@ -5,8 +5,8 @@
 # - 只写入 %TEMP%/optilabel-tools，绝不修改系统 PATH 或写入其他目录。
 # - 已存在目标可执行文件时跳过下载，脚本可重复执行（幂等）。
 # - 优先使用 unzip；若本机未安装（如 Git Bash 默认环境），回退到 PowerShell Expand-Archive。
-# - 下载或解压失败时清理暂存目录并退出，避免留下半成品。
-# - 仅准备目录并打印 PATH/PERL 用法；下载发生在构建冒烟阶段。
+# - 缺少工具时立即下载；Strawberry Perl 的下载/解压失败会清理其暂存目录，cmake/nasm 保持原有行为（重跑会先清空并重建暂存目录）。
+# - 仅准备目录并打印 PATH/PERL 用法，不修改系统 PATH。
 set -euo pipefail
 
 CMAKE_VERSION="3.31.6"

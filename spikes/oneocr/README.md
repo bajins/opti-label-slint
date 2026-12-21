@@ -5,7 +5,7 @@
 ## Vendor 位置与来源
 
 - 位置：`vendor/oneocr-rs`（相对仓库根目录）。
-- 来源：`https://github.com/wangfu91/oneocr-rs`，`main` 分支快照，上游提交 `d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3`，crate 版本 `0.3.2`，MIT 许可。
+- 来源：`https://github.com/wangfu91/oneocr-rs`，默认分支 `master` 的快照，以上游提交 `d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3` 为锚点（master HEAD），crate 版本 `0.3.2`，MIT 许可。
 - 获取方式（实测成功，2026-12-21）：
 
   ```bash
@@ -16,10 +16,10 @@
   若 `git clone` 不可用，可回退为：
 
   ```bash
-  curl -fL -o oneocr-rs.zip https://codeload.github.com/wangfu91/oneocr-rs/zip/refs/heads/main
+  curl -fL -o oneocr-rs.zip https://codeload.github.com/wangfu91/oneocr-rs/zip/refs/heads/master
   ```
 
-  解压后把 `oneocr-rs-main/` 内容放入 `vendor/oneocr-rs`，同样删除 `.git`/`target`。
+  解压后把 `oneocr-rs-master/` 内容放入 `vendor/oneocr-rs`，同样删除 `.git`/`target`。若需精确复现，可改用该提交的归档 URL（`https://codeload.github.com/wangfu91/oneocr-rs/zip/d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3`）。
 - `vendor/oneocr-rs` 作为普通源码目录纳入版本控制，不是 git submodule；`/vendor/oneocr-rs/target` 已被根 `.gitignore` 忽略。
 
 ## 运行前提（来自上游 README）
@@ -45,8 +45,8 @@
    - 现状：`OcrOptions::default()` 为 100，合法范围 0–1000；`new_with_options` 会写入 `OcrProcessOptionsSetMaxRecognitionLineCount`。
    - 需求：P2 构造 `OcrOptions { max_recognition_line_count: 1000, ..Default::default() }`，或在引擎创建后调用 `set_max_recognition_line_count(1000)`。
 4. **SNIPPINGTOOL / PHOTOS 双变体共存**
-   - 现状：固定按裸名加载 `oneocr.dll`，同名 DLL 在同一进程只能有一份，两个变体无法直接并存。
-   - 需求：为每个变体使用独立 DLL 路径/文件名（复制后按完整路径加载，Windows 加载器按完整路径区分模块），每个变体各自持有模型、初始化选项与 pipeline；变体选择由 P2 的 OCR 策略层决定。
+   - 现状：`src/ffi.rs` 以裸 DLL 名 `link!("oneocr.dll" "system")` 导入，加载器按搜索顺序解析到单一模块，无法按变体选择不同目录下的同名 DLL。
+   - 需求：为每个变体复制 DLL，并通过 `LoadLibraryExW` 以完整路径加载——Windows 加载器按完整路径区分模块，不同路径的同名 DLL 可以共存；每个变体各自持有模型、初始化选项与 pipeline，变体选择由 P2 的 OCR 策略层决定。
 5. **错误与释放**
    - `OcrEngine` 的 `Drop` 已释放 pipeline/init/process 选项；补丁后若改为自持 DLL 模块句柄，需在最后一个引擎销毁后再 `FreeLibrary`，避免卸载仍被 pipeline 使用的模块。
 

@@ -2,6 +2,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/ol-app", "crates/ol-core", "crates/ol-license-issuer"]
+# vendor 源码保持上游原样，不作为主工作区成员；排除后可在其目录内独立执行 cargo 命令。
+exclude = ["vendor/oneocr-rs"]
 
 [workspace.package]
 version = "1.0.0"

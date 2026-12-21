@@ -49,7 +49,7 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
   Unable to find libclang: "couldn't find any valid shared libraries matching: ['clang.dll', 'libclang.dll'], set the `LIBCLANG_PATH` environment variable to a path where one of these files can be found (invalid: [])"
   ```
 
-- MNN prebuilt：自动从 `https://github.com/zibo-chen/MNN-Prebuilds/releases/download/dev/mnn-dev-windows-x86_64.zip` 下载；压缩包约 12 MB，解压后约 114 MB，缓存于 `spikes/ocr-rs-smoke/target/debug/build/ocr-rs/<hash>/out/prebuilt/mnn-dev-windows-x86_64`。默认 prebuilt 模式**不需要 cmake**，C++ wrapper 由 `cc` 调用 MSVC `cl.exe` 编译；`build-mnn-from-source` 特性才使用 cmake。上游把 `dev` 标签写死在 `build.rs`，不适合直接作为可复现构建依据。
+- MNN prebuilt：自动从 `https://github.com/zibo-chen/MNN-Prebuilds/releases/download/dev/mnn-dev-windows-x86_64.zip` 下载；压缩包约 12 MB，解压后约 114 MB。缓存优先级：先查 crate 源目录下的 `3rd_party/prebuilt/mnn-dev-windows-x86_64`（需含 `lib/` 与 `include/`，**首选的离线/vendored 路径**，上游不会自动创建），再查 `target/debug/build/ocr-rs/<hash>/out/prebuilt/mnn-dev-windows-x86_64`（按构建哈希隔离，仅复用同一构建目录）。默认 prebuilt 模式**不需要 cmake**，C++ wrapper 由 `cc` 调用 MSVC `cl.exe` 编译；`build-mnn-from-source` 特性才使用 cmake。上游把 `dev` 标签写死在 `build.rs`，不适合直接作为可复现构建依据。
 - libclang：本机系统级未安装。bindgen 被上游 `build.rs` 无条件调用，`mnn-dynamic` 特性**不能避开** libclang（它只改变 MNN 链接方式，且还需 `MNN_LIB_DIR`）。
 - 备选方案：
   1. 便携 LLVM 解压到 `%TEMP%/optilabel-tools/llvm`，设置 `LIBCLANG_PATH=%TEMP%/optilabel-tools/llvm/bin`（bindgen 错误信息明确指向该变量，**预期可修复**，无需系统级安装）；
@@ -70,14 +70,16 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 
 - 依赖：`windows = "0.62"`、`webview2-com = "0.39"`、`tray-icon = "0.28"`、`muda = "0.22"`、`rfd = "0.18"`。
 - `cargo check` 通过（约 11 秒）；解析版本：windows 0.62.2、webview2-com 0.39.1、webview2-com-sys 0.39.1、tray-icon 0.28.0、muda 0.22.3、rfd 0.18.0。
-- `cargo tree -d`：**无 windows / webview2-com 多版本冲突**；唯一重复项是 proc-macro 生态的 `syn v2.0.119` 与 `syn v3.0.10`（分别来自 webview2-com-macros 与 thiserror-impl），各自编译、无 ABI 冲突。
-- 备注：主应用已编译同一组合，本 spike 验证隔离工程下同样成立。
+- `cargo tree -d --target all`（跨全部目标平台解析）：共 5 组重复——`libloading 0.8.9/0.9.1`、`miniz_oxide 0.8.9/0.9.1`、`syn 2.0.119/3.0.10`、`windows-link 0.2.1/0.101.0`、`windows-sys 0.61.2/0.101.0`。这些重复只在跨全部目标解析时出现：`libloading` 与 `miniz_oxide` 的两个版本均来自非 Windows 平台依赖（rfd/tray-icon 的 Wayland/GTK 链路），Windows 下不编译；`windows-link`/`windows-sys` 在 Windows 下分别只用 0.2.1/0.61.2，另一版本（0.101.0）仅由非 Windows 依赖引入。`syn` 两组来自 proc-macro 生态（webview2-com-macros 与 thiserror-impl），各自编译、无 ABI 冲突。
+- 默认 `cargo tree -d`（仅当前 Windows 目标）只显示 `syn` 两组，因为其余重复项在 Windows 目标下不可达；这不改变 PASS 结论。
+- `windows`、`webview2-com`、`windows-core` 在 Cargo.lock 中各只有 1 个版本（windows 0.62.2、webview2-com 0.39.1），**无多版本冲突**。
+- 备注：主应用并未依赖 `webview2-com`；本 spike 是 `windows 0.62` + `webview2-com 0.39` 组合的唯一验证。
 
 ### 3.4 oneocr vendor
 
 > 状态：**PASS（vendor 完成）**；源码位于 `vendor/oneocr-rs`，说明见 `spikes/oneocr/README.md`。
 
-- 来源与方式：`git clone --depth 1 https://github.com/wangfu91/oneocr-rs vendor/oneocr-rs` 实测成功；上游 `main` 提交 `d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3`，crate 版本 0.3.2，MIT。已删除 `.git` 与 `target/`，作为普通源码纳入版本控制（非 submodule）。
+- 来源与方式：`git clone --depth 1 https://github.com/wangfu91/oneocr-rs vendor/oneocr-rs` 实测成功；上游默认分支为 `master`，以提交 `d1b3579efbf22f4c2f10f9a94f22487bd9e7d2f3`（master HEAD）为锚点，crate 版本 0.3.2，MIT。已删除 `.git` 与 `target/`，作为普通源码纳入版本控制（非 submodule）。
 - 需补丁点（P2 实施）：
   - `OcrEngine::new` 接受 dll / onemodel 绝对路径（或按变体目录）：现状 `src/ffi.rs` 以 `link!("oneocr.dll" "system")` 导入，`src/ocr_engine.rs` 的 `get_model_path()` 固定取 `current_exe().parent()/oneocr.onemodel`；需改为动态加载或按变体改名 DLL。
   - `ImageInput` 支持 RGBA 输入：`ImageInput::Buffer(ImageBuffer<Rgba<u8>, Vec<u8>>)` 已具备，剪贴板 BGRA 数据需在调用前转换。
@@ -108,7 +110,7 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 ## 5. 备选方案汇总
 
 - ocr-rs 缺 libclang：便携 LLVM（`LIBCLANG_PATH`，首选）；vendor `build.rs` 跳过 bindgen 并提交生成绑定。`mnn-dynamic` 不能替代 libclang。
-- ocr-rs MNN prebuilt 使用上游 `dev` 标签且位于 `OUT_DIR`：如需可复现/离线构建，应在 P2 固定 MNN 压缩包版本并缓存或 patch 下载逻辑。
+- ocr-rs MNN prebuilt 使用上游 `dev` 标签：如需可复现/离线构建，优先预置 crate 源目录的 `3rd_party/prebuilt/mnn-dev-windows-x86_64`（含 `lib/`、`include/`），其次复用 `OUT_DIR/prebuilt`；长期方案是在 P2 固定压缩包版本或 patch 下载逻辑。
 - SQLCipher vendored OpenSSL 构建失败：应用层加密 + 普通 SQLite（需重新评审；不使用 libsql，其 encryption 非 SQLCipher 兼容）。
 - PDF 渲染：pdfium 动态库放在 `data/pdfium/` 或程序目录；若不便分发，可评估纯 Rust PDF 渲染（功能受限，需另行评审）。
 - OneOCR 上游 API 不足：workspace vendor patched oneocr-rs；若仍不满足，自写 FFI 封装（按完整路径加载 DLL，避免同名 DLL 冲突）。
