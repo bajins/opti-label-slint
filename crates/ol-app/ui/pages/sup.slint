@@ -1,27 +1,244 @@
-// 供应商管理页占位组件：显示页面标题与施工提示，后续任务替换为真实页面。
+// 供应商管理页：工具栏（新增/导入/模板/删除 + 关键字查询）+ 分页表格。
+// 页面列表、分页与表单状态由 Rust 视图模型驱动：SupPageState 承载表格数据与操作回调，
+// SupFormState 承载供应商表单弹窗的草稿、模式与错误列表，由 SupFormDialog 渲染。
 
 import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Input } from "../widgets/input.slint";
+import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+
+// 供应商分页表格全局状态：与 Rust PagedTableState 一一对应。
+export global SupPageState {
+    // 列定义（含四列审计列，不含表格内置勾选列）。
+    in-out property <[TableColumn]> columns;
+    // 当前页行模型。
+    in-out property <[TableRow]> rows;
+    // 满足条件的总记录数。
+    in-out property <int> total-elements: 0;
+    // 当前页索引（0 起始）。
+    in-out property <int> page-index: 0;
+    // 每页条数。
+    in-out property <int> page-size: 20;
+    // 总页数（至少 1）。
+    in-out property <int> total-pages: 1;
+    // 底栏左侧选中文案。
+    in-out property <string> selection-text: "未选中";
+    // 表头三态：0 未选、1 部分选中、2 全选。
+    in-out property <int> select-all-state: 0;
+    // 当前排序键；空串表示默认排序。
+    in-out property <string> sort-key;
+    // 当前是否升序。
+    in-out property <bool> sort-asc: true;
+    // 是否正在加载。
+    in-out property <bool> loading: false;
+    // 关键字输入内容。
+    in-out property <string> keyword;
+    // 删除按钮是否可用（存在勾选行时可用）。
+    in-out property <bool> can-delete: false;
+
+    // 工具栏：新增。
+    callback add-clicked();
+    // 工具栏：导入。
+    callback import-clicked();
+    // 工具栏：下载模板。
+    callback template-clicked();
+    // 工具栏：批量删除。
+    callback delete-clicked();
+    // 查询（按钮或关键字回车）：携带当前关键字。
+    callback query-clicked(string);
+    // 关键字输入变化。
+    callback keyword-changed(string);
+    // 勾选/取消勾选指定行。
+    callback select-row(int);
+    // 切换当前页全选。
+    callback select-all();
+    // 点击列头切换排序。
+    callback sort-requested(string);
+    // 翻页请求（0 起始）。
+    callback page-requested(int);
+    // 每页条数变化。
+    callback page-size-changed(int);
+    // 页码输入跳转（1 起始原始文本）。
+    callback jump-requested(string);
+    // 双击行查看。
+    callback row-view(int);
+    // 右键菜单编辑。
+    callback row-edit(int);
+    // 右键菜单复制。
+    callback row-copy(int);
+}
+
+// 供应商表单弹窗全局状态：由 Rust 填充并响应输入回调。
+export global SupFormState {
+    // 弹窗是否可见。
+    in-out property <bool> visible: false;
+    // 表单模式：0 新增、1 编辑、2 复制、3 查看。
+    in-out property <int> mode: 0;
+    // 弹窗标题。
+    in-out property <string> title;
+    // 编码输入。
+    in-out property <string> code;
+    // 名称输入。
+    in-out property <string> name;
+    // 备注输入。
+    in-out property <string> remark;
+    // 启用状态。
+    in-out property <bool> enabled: true;
+    // 是否处于查看模式。
+    in-out property <bool> view-mode: false;
+    // 查看模式是否允许切换到编辑。
+    in-out property <bool> edit-allowed: true;
+    // 校验错误列表（逐条展示）。
+    in-out property <[string]> errors;
+    // 审计信息：创建人。
+    in-out property <string> audit-created-by;
+    // 审计信息：创建时间。
+    in-out property <string> audit-created-at;
+    // 审计信息：更新人。
+    in-out property <string> audit-updated-by;
+    // 审计信息：更新时间。
+    in-out property <string> audit-updated-at;
+
+    // 确认提交。
+    callback confirm();
+    // 取消或关闭查看。
+    callback cancel();
+    // 查看态请求进入编辑。
+    callback edit-requested();
+    // 编码输入变化。
+    callback code-changed(string);
+    // 名称输入变化。
+    callback name-changed(string);
+    // 备注输入变化。
+    callback remark-changed(string);
+    // 启用状态变化。
+    callback enabled-changed(bool);
+}
 
 export component SupPage inherits Rectangle {
+    width: 100%;
+    height: 100%;
     background: Theme.bg;
 
     VerticalLayout {
-        alignment: center;
+        padding: 12px;
         spacing: 8px;
 
-        Text {
-            text: "供应商管理";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 600;
-            horizontal-alignment: center;
+        // 顶部工具栏：左侧操作按钮，右侧关键字搜索区。
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            Button {
+                text: "新增";
+                small: true;
+                clicked => {
+                    SupPageState.add-clicked();
+                }
+            }
+
+            Button {
+                text: "导入";
+                small: true;
+                clicked => {
+                    SupPageState.import-clicked();
+                }
+            }
+
+            Button {
+                text: "模板";
+                small: true;
+                variant: 2;
+                clicked => {
+                    SupPageState.template-clicked();
+                }
+            }
+
+            Button {
+                text: "删除";
+                small: true;
+                variant: 3;
+                enabled: SupPageState.can-delete;
+                clicked => {
+                    SupPageState.delete-clicked();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Input {
+                width: 220px;
+                height: 28px;
+                text <=> SupPageState.keyword;
+                placeholder: "编码/名称";
+                label: "关键字";
+                edited(text) => {
+                    SupPageState.keyword-changed(text);
+                }
+                accepted => {
+                    SupPageState.query-clicked(SupPageState.keyword);
+                }
+            }
+
+            Button {
+                text: "查询";
+                small: true;
+                variant: 2;
+                clicked => {
+                    SupPageState.query-clicked(SupPageState.keyword);
+                }
+            }
         }
 
-        Text {
-            text: "页面施工中";
-            color: Theme.muted;
-            font-size: Theme.font-size-md;
-            horizontal-alignment: center;
+        // 分页表格：固定行高、服务端分页、双击查看、右键编辑/复制。
+        PaginatedTableView {
+            vertical-stretch: 1;
+            columns: SupPageState.columns;
+            rows: SupPageState.rows;
+            total-elements: SupPageState.total-elements;
+            page-index: SupPageState.page-index;
+            page-size: SupPageState.page-size;
+            total-pages: SupPageState.total-pages;
+            selection-text: SupPageState.selection-text;
+            select-all-state: SupPageState.select-all-state;
+            sort-key: SupPageState.sort-key;
+            sort-asc: SupPageState.sort-asc;
+            loading: SupPageState.loading;
+            allow-edit: true;
+            allow-copy: true;
+            edit-label: "编辑";
+            copy-label: "复制";
+
+            select-row(id) => {
+                SupPageState.select-row(id);
+            }
+            select-all => {
+                SupPageState.select-all();
+            }
+            sort-requested(key) => {
+                SupPageState.sort-requested(key);
+            }
+            page-requested(page) => {
+                SupPageState.page-requested(page);
+            }
+            page-size-changed(size) => {
+                SupPageState.page-size-changed(size);
+            }
+            jump-requested(text) => {
+                SupPageState.jump-requested(text);
+            }
+            row-view(id) => {
+                SupPageState.row-view(id);
+            }
+            row-edit(id) => {
+                SupPageState.row-edit(id);
+            }
+            row-copy(id) => {
+                SupPageState.row-copy(id);
+            }
         }
     }
 }

@@ -10,6 +10,7 @@ import { Button } from "../widgets/button.slint";
 import { DialogHost, DialogState } from "../widgets/dialog_host.slint";
 import { ToastHost } from "../widgets/toast_host.slint";
 import { MessageDialog } from "../dialogs/message_dialog.slint";
+import { SupFormDialog } from "../dialogs/sup_form_dialog.slint";
 import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
@@ -1005,6 +1006,9 @@ export component Shell inherits Rectangle {
 
             // kind == 1 通用消息弹窗。
             if DialogState.kind == 1 : MessageDialog {
+            }
+            // kind == 2 供应商表单弹窗。
+            if DialogState.kind == 2 : SupFormDialog {
             }
             // kind == 8 图片预览弹窗。
             if DialogState.kind == 8 : ImagePreviewDialog {

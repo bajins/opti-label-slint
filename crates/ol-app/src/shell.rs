@@ -27,7 +27,7 @@ use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSp
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
-use crate::pages::{StartupController, factory, license, login};
+use crate::pages::{StartupController, factory, license, login, sup};
 use crate::session::Session;
 use crate::table;
 use crate::theme::{self, AccentColor};
@@ -105,7 +105,6 @@ pub fn with_page<T: PageController + 'static, R>(
 /// 形参 `f`：拿到具体页面控制器引用后执行的闭包。
 ///
 /// 当前页缺失、未缓存或类型不匹配时返回 `None`。
-#[allow(dead_code)] // 由任务 13–20 的页面 bind 回调统一使用，接入完成后移除本临时 allow。
 pub fn with_current_page<T: PageController + 'static, R>(
     controller: &StartupController,
     f: impl FnOnce(&T) -> R,
@@ -301,18 +300,16 @@ fn hover_pause_toast(controller: &StartupController, id: i32, hovered: bool) {
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn bind_pages(controller: &Rc<StartupController>) {
-    // 任务 13–20 逐页在此注册：`sup::bind(controller)`、`sup_mtrl::bind(controller)` 等。
-    let _ = controller;
+    sup::bind(controller);
 }
 
 /// 重置全部业务页面的 Slint 全局状态，避免重新登录时短暂显示旧会话数据。
 ///
 /// 形参 `window`：主窗口组件实例。
 ///
-/// 本任务尚无页面全局状态；任务 13–20 新增页面全局后在此追加逐页复位逻辑，
-/// 使列表、详情、编辑草稿、表单、错误、loading、选中与弹窗 flag 回到默认值。
+/// 逐页复位列表、详情、编辑草稿、表单、错误、loading、选中与弹窗 flag 到默认值。
 pub fn reset_page_globals(window: &AppWindow) {
-    let _ = window;
+    sup::reset_page_globals(window);
 }
 
 /// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。
@@ -464,7 +461,6 @@ pub fn reset_dialogs(controller: &StartupController) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `spec`：消息弹窗规格；
 /// 形参 `on_confirm`：确认后执行的回调；弹窗先关闭再调用，取消或关闭弹窗时丢弃。
-#[allow(dead_code)] // 由任务 13–20 的业务弹窗调用，接入完成后移除本临时 allow。
 pub fn open_message(
     controller: &Rc<StartupController>,
     spec: MessageSpec,
