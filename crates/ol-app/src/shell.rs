@@ -523,6 +523,9 @@ mod tests {
             login_time: Some("2026-12-21 10:00:00".to_owned()),
             created_at: "2026-12-20 10:00:00".to_owned(),
             updated_at: "2026-12-21 10:00:00".to_owned(),
+            remark: None,
+            created_by: "system".to_owned(),
+            updated_by: "system".to_owned(),
         }
     }
 

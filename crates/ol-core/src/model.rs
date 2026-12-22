@@ -1,6 +1,38 @@
-//! 领域模型：用户角色、窗口关闭行为与用户实体。
+//! 领域模型：用户角色、窗口关闭行为、可空文本归一、OCR 引擎与模型档位枚举、
+//! 用户实体、打印模板选项以及配置域实体（经 [`label`] 导出）。
 
 use std::fmt;
+
+use crate::javacompat::str::java_trim;
+
+pub mod label;
+pub use label::*;
+
+/// 未登录或系统内部写入审计列时使用的操作人标识。
+pub const SYSTEM_ACTOR: &str = "system";
+
+/// 可空文本归一：仅零长度空串转为 `None`，其余内容原样保留（不 trim）。
+///
+/// 形参 `value`：待归一的文本。
+pub fn normalize_empty_text(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// 可空备注归一：按 Java `String.trim` 语义去除首尾控制/空格后，零长度转为 `None`。
+///
+/// 形参 `value`：待归一的文本。
+pub fn normalize_trimmed_text(value: &str) -> Option<String> {
+    let trimmed = java_trim(value);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
 
 /// 用户角色，存储值使用枚举名称 `ADMIN`/`OPERATOR`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +97,142 @@ pub fn close_action_from_key(s: Option<&str>) -> Option<CloseAction> {
     }
 }
 
+/// OCR 识别引擎类型；存储值为枚举名称 `RUSTPADDLEOCR`/`ONEOCR`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OcrEngineType {
+    /// rust-paddle-ocr 引擎，支持 V6 系列模型档位。
+    RustPaddleOcr,
+    /// Windows 11 内置 OCR 引擎（默认）。
+    #[default]
+    OneOcr,
+}
+
+impl OcrEngineType {
+    /// 所有引擎类型，按声明顺序排列。
+    pub const ALL: [Self; 2] = [Self::RustPaddleOcr, Self::OneOcr];
+
+    /// 返回存储用的枚举名称。
+    pub fn as_key(&self) -> &'static str {
+        match self {
+            Self::RustPaddleOcr => "RUSTPADDLEOCR",
+            Self::OneOcr => "ONEOCR",
+        }
+    }
+
+    /// 容错解析引擎类型：去空白并转 ASCII 大写后匹配，空或非法值回退默认 `OneOcr`。
+    ///
+    /// 形参 `key`：配置中的引擎存储值，可为 `None`。
+    pub fn from_key(key: Option<&str>) -> Self {
+        match key
+            .map(|value| java_trim(value).to_ascii_uppercase())
+            .as_deref()
+        {
+            Some("RUSTPADDLEOCR") => Self::RustPaddleOcr,
+            Some("ONEOCR") => Self::OneOcr,
+            _ => Self::OneOcr,
+        }
+    }
+
+    /// 返回界面展示名称。
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::RustPaddleOcr => "PaddleOCR",
+            Self::OneOcr => "OneOCR",
+        }
+    }
+
+    /// 返回当前引擎支持的模型档位集合。
+    pub fn supported_tiers(&self) -> &'static [ModelTier] {
+        match self {
+            Self::RustPaddleOcr => &[ModelTier::V6Tiny, ModelTier::V6Small, ModelTier::V6Medium],
+            Self::OneOcr => &[ModelTier::SnippingTool, ModelTier::Photos],
+        }
+    }
+
+    /// 返回当前引擎的默认模型档位。
+    pub fn default_tier(&self) -> ModelTier {
+        match self {
+            Self::RustPaddleOcr => ModelTier::V6Small,
+            Self::OneOcr => ModelTier::SnippingTool,
+        }
+    }
+}
+
+/// OCR 模型档位（PaddleOCR 模型级别或 OneOCR 组件来源）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelTier {
+    /// 轻量 V6 档位。
+    V6Tiny,
+    /// 平衡 V6 档位（默认）。
+    #[default]
+    V6Small,
+    /// 精准 V6 档位。
+    V6Medium,
+    /// Windows 11 截图工具组件来源。
+    SnippingTool,
+    /// Windows 11 照片应用组件来源。
+    Photos,
+}
+
+impl ModelTier {
+    /// 所有档位，按声明顺序排列。
+    pub const ALL: [Self; 5] = [
+        Self::V6Tiny,
+        Self::V6Small,
+        Self::V6Medium,
+        Self::SnippingTool,
+        Self::Photos,
+    ];
+
+    /// 返回存储用的枚举名称（非显示名）。
+    pub fn as_key(&self) -> &'static str {
+        match self {
+            Self::V6Tiny => "V6_TINY",
+            Self::V6Small => "V6_SMALL",
+            Self::V6Medium => "V6_MEDIUM",
+            Self::SnippingTool => "SNIPPINGTOOL",
+            Self::Photos => "PHOTOS",
+        }
+    }
+
+    /// 容错解析档位：去空白并转 ASCII 大写后匹配，空或非法值回退默认 `V6Small`。
+    ///
+    /// 形参 `key`：配置中的档位存储值，可为 `None`。
+    pub fn from_key(key: Option<&str>) -> Self {
+        match key
+            .map(|value| java_trim(value).to_ascii_uppercase())
+            .as_deref()
+        {
+            Some("V6_TINY") => Self::V6Tiny,
+            Some("V6_SMALL") => Self::V6Small,
+            Some("V6_MEDIUM") => Self::V6Medium,
+            Some("SNIPPINGTOOL") => Self::SnippingTool,
+            Some("PHOTOS") => Self::Photos,
+            _ => Self::V6Small,
+        }
+    }
+
+    /// 返回界面展示名称。
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::V6Tiny => "V6_TINY（轻量）",
+            Self::V6Small => "V6_SMALL（平衡）",
+            Self::V6Medium => "V6_MEDIUM（精准）",
+            Self::SnippingTool => "SnippingTool",
+            Self::Photos => "Photos",
+        }
+    }
+
+    /// 返回 OneOCR 原生文件目录名；仅 OneOCR 专属档位有目录名。
+    pub fn oneocr_dir_name(&self) -> Option<&'static str> {
+        match self {
+            Self::SnippingTool => Some("SnippingTool"),
+            Self::Photos => Some("Photos"),
+            _ => None,
+        }
+    }
+}
+
 /// 用户实体，字段取自 `users` 表（审计时间列用于界面展示）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct User {
@@ -84,6 +252,12 @@ pub struct User {
     pub created_at: String,
     /// 更新时间（审计列）。
     pub updated_at: String,
+    /// 备注。
+    pub remark: Option<String>,
+    /// 创建人（审计列）。
+    pub created_by: String,
+    /// 更新人（审计列）。
+    pub updated_by: String,
 }
 
 /// 手写调试输出：密码哈希属于敏感凭据，固定以 `<redacted>` 代替。
@@ -102,13 +276,28 @@ impl fmt::Debug for User {
             .field("login_time", &self.login_time)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("remark", &self.remark)
+            .field("created_by", &self.created_by)
+            .field("updated_by", &self.updated_by)
             .finish()
     }
 }
 
+/// 打印模板下拉选项：仅含主键与名称。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrinterTplOption {
+    /// 打印模板主键。
+    pub id: i64,
+    /// 打印模板名称。
+    pub name: String,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CloseAction, Role, User, close_action_from_key};
+    use super::{
+        CloseAction, ModelTier, OcrEngineType, Role, SYSTEM_ACTOR, User, close_action_from_key,
+        normalize_empty_text, normalize_trimmed_text,
+    };
 
     #[test]
     fn should_parse_role_and_render_storage_names() {
@@ -147,7 +336,10 @@ mod tests {
             role: Role::Admin,
             enabled: true,
             login_time: None,
+            remark: Some("备注".to_owned()),
+            created_by: "system".to_owned(),
             created_at: "2026-12-20 10:00:00".to_owned(),
+            updated_by: "admin".to_owned(),
             updated_at: "2026-12-21 10:00:00".to_owned(),
         };
 
@@ -158,5 +350,94 @@ mod tests {
         // 其余字段保持正常输出，便于诊断。
         assert!(debug.contains("admin"));
         assert!(debug.contains("Admin"));
+        assert!(debug.contains("备注"));
+        assert!(debug.contains("system"));
+        assert!(debug.contains("created_by"));
+        assert!(debug.contains("updated_by"));
+    }
+
+    #[test]
+    fn should_normalize_empty_and_trimmed_text() {
+        assert_eq!(SYSTEM_ACTOR, "system");
+        assert_eq!(normalize_empty_text(""), None);
+        assert_eq!(normalize_empty_text(" "), Some(" ".to_owned()));
+        assert_eq!(normalize_trimmed_text("  "), None);
+        assert_eq!(normalize_trimmed_text(" a "), Some("a".to_owned()));
+        // 全角空格不属于 Java trim 的去除范围，应原样保留。
+        assert_eq!(
+            normalize_trimmed_text("\u{3000}"),
+            Some("\u{3000}".to_owned())
+        );
+    }
+
+    #[test]
+    fn should_parse_ocr_engine_and_model_tier_keys_with_defaults() {
+        assert_eq!(OcrEngineType::from_key(None), OcrEngineType::OneOcr);
+        assert_eq!(OcrEngineType::from_key(Some("")), OcrEngineType::OneOcr);
+        assert_eq!(OcrEngineType::from_key(Some("bad")), OcrEngineType::OneOcr);
+        assert_eq!(
+            OcrEngineType::from_key(Some("oneocr")),
+            OcrEngineType::OneOcr
+        );
+        assert_eq!(
+            OcrEngineType::from_key(Some(" rustpaddleocr ")),
+            OcrEngineType::RustPaddleOcr
+        );
+        assert_eq!(OcrEngineType::default(), OcrEngineType::OneOcr);
+        assert_eq!(OcrEngineType::ALL.len(), 2);
+        for engine in OcrEngineType::ALL {
+            assert_eq!(OcrEngineType::from_key(Some(engine.as_key())), engine);
+        }
+        assert_eq!(OcrEngineType::RustPaddleOcr.as_key(), "RUSTPADDLEOCR");
+        assert_eq!(OcrEngineType::OneOcr.as_key(), "ONEOCR");
+        assert_eq!(OcrEngineType::RustPaddleOcr.display_name(), "PaddleOCR");
+        assert_eq!(OcrEngineType::OneOcr.display_name(), "OneOCR");
+        assert_eq!(
+            OcrEngineType::OneOcr.supported_tiers(),
+            [ModelTier::SnippingTool, ModelTier::Photos]
+        );
+        assert_eq!(
+            OcrEngineType::RustPaddleOcr.supported_tiers(),
+            [ModelTier::V6Tiny, ModelTier::V6Small, ModelTier::V6Medium]
+        );
+        assert_eq!(
+            OcrEngineType::RustPaddleOcr.default_tier(),
+            ModelTier::V6Small
+        );
+        assert_eq!(
+            OcrEngineType::OneOcr.default_tier(),
+            ModelTier::SnippingTool
+        );
+
+        assert_eq!(ModelTier::from_key(None), ModelTier::V6Small);
+        assert_eq!(ModelTier::from_key(Some("")), ModelTier::V6Small);
+        assert_eq!(ModelTier::from_key(Some("bad")), ModelTier::V6Small);
+        assert_eq!(ModelTier::from_key(Some(" v6_small ")), ModelTier::V6Small);
+        assert_eq!(ModelTier::from_key(Some("v6_tiny")), ModelTier::V6Tiny);
+        assert_eq!(ModelTier::default(), ModelTier::V6Small);
+        let keys = ["V6_TINY", "V6_SMALL", "V6_MEDIUM", "SNIPPINGTOOL", "PHOTOS"];
+        assert_eq!(ModelTier::ALL.len(), 5);
+        for (tier, key) in ModelTier::ALL.into_iter().zip(keys) {
+            assert_eq!(tier.as_key(), key);
+            assert_eq!(ModelTier::from_key(Some(key)), tier);
+        }
+        let names = [
+            "V6_TINY（轻量）",
+            "V6_SMALL（平衡）",
+            "V6_MEDIUM（精准）",
+            "SnippingTool",
+            "Photos",
+        ];
+        for (tier, name) in ModelTier::ALL.into_iter().zip(names) {
+            assert_eq!(tier.display_name(), name);
+        }
+        assert_eq!(
+            ModelTier::SnippingTool.oneocr_dir_name(),
+            Some("SnippingTool")
+        );
+        assert_eq!(ModelTier::Photos.oneocr_dir_name(), Some("Photos"));
+        assert_eq!(ModelTier::V6Tiny.oneocr_dir_name(), None);
+        assert_eq!(ModelTier::V6Small.oneocr_dir_name(), None);
+        assert_eq!(ModelTier::V6Medium.oneocr_dir_name(), None);
     }
 }

@@ -7,6 +7,11 @@
 
 mod migrations;
 
+pub mod repo_ocr_label_field;
+pub mod repo_ocr_label_sup;
+pub mod repo_ocr_label_sup_mtrl;
+pub mod repo_ocr_label_tpl;
+pub mod repo_printer_tpl;
 pub mod repo_system_config;
 pub mod repo_users;
 
@@ -20,6 +25,7 @@ use rusqlite::{Connection, ErrorCode};
 use thiserror::Error;
 
 use crate::error::{AppError, BusinessCode};
+use crate::paging::SortSpec;
 
 pub use migrations::run_migrations;
 
@@ -189,6 +195,41 @@ pub(crate) fn now_timestamp() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// 生成白名单排序子句：排序键非法或缺失时回退默认 `updated_at DESC`，
+/// 并追加主键降序以稳定同值次序。
+///
+/// 形参 `sort`：调用方请求的排序规则，可为 `None`；
+/// 形参 `whitelist`：允许的 `(排序键, 列表达式)` 列表；
+/// 形参 `default_column`：默认排序列表达式；
+/// 形参 `id_column`：主键列表达式，用于追加稳定次序。
+pub(crate) fn order_by_clause(
+    sort: Option<&SortSpec>,
+    whitelist: &[(&str, &str)],
+    default_column: &str,
+    id_column: &str,
+) -> String {
+    let resolved = sort.and_then(|spec| {
+        whitelist
+            .iter()
+            .find(|(key, _)| *key == spec.key.as_str())
+            .map(|(_, column)| (*column, spec.ascending))
+    });
+    match resolved {
+        Some((column, ascending)) => format!(
+            "{column} {}, {id_column} DESC",
+            if ascending { "ASC" } else { "DESC" }
+        ),
+        None => format!("{default_column} DESC, {id_column} DESC"),
+    }
+}
+
+/// 生成 `IN` 子句的匿名占位符列表（如 `?, ?, ?`）。
+///
+/// 形参 `count`：占位符数量；调用方需保证非空场景下才调用。
+pub(crate) fn in_placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
 /// 在直连上启用 WAL 日志模式；WAL 会持久化到数据库文件，后续连接无需重复设置。
 ///
 /// 形参 `db_path`：数据库文件路径；
@@ -234,6 +275,52 @@ pub(crate) fn classify_sqlite(error: rusqlite::Error) -> DbError {
             | ErrorCode::DiskFull,
         ) => DbError::Io(error.to_string()),
         _ => DbError::Sqlite(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! 仓储测试共享的临时 SQLCipher 数据库夹具。
+
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rusqlite::Connection;
+
+    use super::{CONNECTION_PRAGMAS, apply_key, run_migrations};
+
+    /// 测试临时目录的进程内自增序号。
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录并返回已迁移的直连。
+    ///
+    /// 目录名包含进程号与自增序号，保证并行测试之间互不干扰；
+    /// 返回的临时目录路径供 [`cleanup`] 清理。
+    pub(crate) fn setup_connection() -> (PathBuf, Connection) {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-core-repo-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("repo.db");
+        let mut conn = Connection::open(&path).unwrap();
+        apply_key(&conn, "repo-key").unwrap();
+        conn.execute_batch(CONNECTION_PRAGMAS).unwrap();
+        run_migrations(&mut conn).unwrap();
+        (dir, conn)
+    }
+
+    /// 删除测试临时目录；Windows 上文件句柄可能延迟释放，因此短间隔重试。
+    ///
+    /// 形参 `dir`：待删除的临时目录。
+    pub(crate) fn cleanup(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
