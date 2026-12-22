@@ -1,19 +1,22 @@
-//! 标签模板管理页：列表与详情状态机（VIEW/ADD/COPY/EDIT）、参考图与纯逻辑。
+//! 标签模板管理页：列表与详情状态机（VIEW/ADD/COPY/EDIT）、参考图、子表与纯逻辑。
 //!
 //! 核心逻辑：纯函数负责工具栏可用态、模式切换与深拷贝、基本字段校验、确认弹窗规格、
 //! 从图生成入口边界、二维码净化策略解析、可空文本归一、审计占位、参考图来源判定与
-//! 待选/清除置脏；[`DetailDraft`] 作为详情表单草稿与界面输入一一对应，保存前转换为
-//! 待持久化模板实体。列表查询、按主键回查、模板图落盘、保存、重载与删除均经后台任务
-//! 执行，所有异步结果使用进程级递增令牌校验，避免旧结果误投递到新会话或新页面实例。
+//! 待选/清除置脏、规则查看与关联供应商表单标题/候选/校验/内存增删改；[`DetailDraft`]
+//! 作为详情表单草稿与界面输入一一对应，保存前转换为待持久化模板实体。
+//! 列表查询、按主键回查、模板图落盘、保存、重载与删除均经后台任务执行，所有异步结果
+//! 使用进程级递增令牌校验，避免旧结果误投递到新会话或新页面实例。
 //!
 //! 交互约定：详情页内嵌于 [`LabelTplPage`]，通过 `list-visible`/`detail-visible` 切换；
 //! VIEW 只读且可直接进入新增/复制/编辑，非 VIEW 的返回/新增/复制需经离开确认，放弃
 //! 需经放弃确认；参考图选择仅暂存 `pending_image`，保存时先落盘再保存模板；模板保存
 //! 后总是把净化策略固化为显式布尔覆盖。字段回调先与草稿比较，仅在值变化时置脏，
-//! 预填期间不会误置脏。
+//! 预填期间不会误置脏。规则子表双击打开纯查看弹窗；关联供应商子表支持勾选取消关联
+//! （经确认后仅改内存并置脏）与双击查看/编辑，候选供应商池在弹窗打开时异步加载。
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -22,19 +25,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ol_core::error::AppError;
 use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_core::model::{
-    OcrLabelTpl, OcrLabelTplListItem, OcrLabelTplRule, OcrLabelTplSup, SYSTEM_ACTOR,
+    OcrLabelSup, OcrLabelTpl, OcrLabelTplListItem, OcrLabelTplRule, OcrLabelTplSup, SYSTEM_ACTOR,
     normalize_empty_text, normalize_trimmed_text,
 };
 use ol_core::paging::PageResult;
+use ol_core::service::ocr_label_sup::OcrLabelSupService;
 use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
-use crate::app::{AppWindow, LabelTplPageState, TableCell, TableColumn, TableRow};
+use crate::app::{
+    AppWindow, ComboItem as SlintComboItem, LabelTplPageState, TableCell, TableColumn, TableRow,
+    TplRuleViewState, TplSupRelState,
+};
+use crate::combo::{ComboItem, filter_combo_items, sup_combo_item, sup_display};
 use crate::dialog::{DialogLayer, MessageSpec};
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
-use crate::shell::{open_image_preview, open_message, open_rulegen_placeholder, with_cached_page};
+use crate::shell::{
+    close_top_dialog, open_image_preview, open_layer, open_message, open_rulegen_placeholder,
+    with_cached_page,
+};
 use crate::slint_ids::{from_slint_id, to_slint_id};
 use crate::table::{CellAlign, CellKind, PagedTableState, SelectionState, format_enabled};
 use crate::toast::ToastKind;
@@ -65,6 +76,8 @@ const LIST_IMAGE_COLUMN: usize = 2;
 const RULE_EMPTY_TEXT: &str = "暂无规则，选择图片后点击「从图生成」一键配置";
 /// 关联供应商子表空态文案。
 const SUP_EMPTY_TEXT: &str = "未关联供应商，点击「关联」添加";
+/// 关联供应商弹窗宽度。
+const SUP_REL_DIALOG_WIDTH: i32 = 600;
 /// 参考图选择对话框过滤扩展名。
 const IMAGE_FILTER_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
 
@@ -335,6 +348,215 @@ pub fn rulegen_action(has_image: bool, _mode: DetailMode) -> RuleGenAction {
         RuleGenAction::OpenPlaceholder
     } else {
         RuleGenAction::WarnNoImage
+    }
+}
+
+/// 关联供应商弹窗模式：纯查看、编辑已有关系与新增关联三态互斥。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupRelDialogMode {
+    /// 主表 VIEW 态双击已有关系：纯只读，不允许切换编辑。
+    ViewOnly,
+    /// 非 VIEW 态双击已有关系：直接编辑，供应商下拉只读预选。
+    Edit,
+    /// 点击「关联」新增：供应商可选，其余字段可编辑。
+    New,
+}
+
+/// 关联供应商弹窗表单状态快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupRelDialogState {
+    /// 弹窗标题。
+    pub title: &'static str,
+    /// 弹窗模式。
+    pub mode: SupRelDialogMode,
+    /// 查看态是否允许切换到编辑。
+    pub edit_allowed: bool,
+    /// 供应商下拉是否可选。
+    pub supplier_selectable: bool,
+}
+
+/// 规则查看弹窗标题。
+pub fn rule_view_dialog_title() -> &'static str {
+    "查看规则"
+}
+
+/// 按主表模式与是否新增计算关联供应商弹窗标题。
+///
+/// 形参 `mode`：主表详情模式；
+/// 形参 `is_new`：是否新增关联。
+///
+/// 主表查看态恒为「查看关联」；否则新增为「关联供应商」，编辑已有关系为「编辑关联」。
+pub fn sup_link_dialog_title(mode: DetailMode, is_new: bool) -> &'static str {
+    if mode == DetailMode::View {
+        "查看关联"
+    } else if is_new {
+        "关联供应商"
+    } else {
+        "编辑关联"
+    }
+}
+
+/// 计算关联供应商弹窗的候选供应商池。
+///
+/// 形参 `all`：全部供应商；
+/// 形参 `linked`：当前模板已关联记录；
+/// 形参 `editing_sup_id`：正在编辑的关联自身供应商主键，从排除集合移除。
+///
+/// 仅保留启用且未被当前模板关联的供应商；编辑已有关系时把自身从排除集合移除，
+/// 使已选供应商仍可出现在候选中；保持 `all` 的原有顺序。
+pub fn sup_link_candidates(
+    all: &[OcrLabelSup],
+    linked: &[OcrLabelTplSup],
+    editing_sup_id: Option<i64>,
+) -> Vec<OcrLabelSup> {
+    let mut excluded: HashSet<i64> = linked.iter().map(|link| link.sup_id).collect();
+    if let Some(id) = editing_sup_id {
+        excluded.remove(&id);
+    }
+    all.iter()
+        .filter(|sup| sup.enabled && !excluded.contains(&sup.id))
+        .cloned()
+        .collect()
+}
+
+/// 校验关联供应商弹窗表单。
+///
+/// 形参 `is_new`：是否新增关联；
+/// 形参 `selected`：当前选中的供应商；
+/// 形参 `editor_text`：供应商编辑器文本（新增时需与选中项展示文案一致）；
+/// 形参 `priority_text`：优先级原始文本。
+///
+/// 新增时选中为空或编辑器文本与 `sup_display(selected)` 不一致报「请从下拉选择供应商」；
+/// 优先级非空白时按 Java trim 语义解析 32 位整数，失败报「优先级必须为整数」；
+/// 编辑已有关系不校验供应商选择（下拉只读预选）。
+pub fn sup_rel_validate(
+    is_new: bool,
+    selected: Option<&OcrLabelSup>,
+    editor_text: &str,
+    priority_text: &str,
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if is_new && !selected.is_some_and(|sup| sup_display(sup) == editor_text) {
+        errors.push("请从下拉选择供应商".to_owned());
+    }
+    if !java_is_blank(priority_text) && java_trim(priority_text).parse::<i32>().is_err() {
+        errors.push("优先级必须为整数".to_owned());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// 取消关联确认弹窗规格。
+///
+/// 形参 `count`：待解除关联的供应商数量。
+///
+/// 普通确认弹窗，标题「取消关联确认」，正文插值数量，按钮「确认」「取消」。
+pub fn sup_unlink_confirm(count: usize) -> MessageSpec {
+    MessageSpec::confirm(
+        "取消关联确认",
+        format!("确认解除选中的 {count} 个供应商的关联?保存后才会持久化。"),
+    )
+}
+
+/// 在内存工作模板中新增或替换一条关联供应商记录。
+///
+/// 形参 `working`：内存工作模板；
+/// 形参 `editing_index`：编辑目标下标；新增为 `None`；
+/// 形参 `sup`：关联供应商实体；
+/// 形参 `identifier`：标识字段原始输入；
+/// 形参 `feature_rule`：特征规则原始输入；
+/// 形参 `priority`：解析后的优先级。
+///
+/// 新增追加记录（保留当前模板主键作为 `template_id`）；编辑替换指定下标记录并保留其
+/// 主键、模板引用、备注与审计列。`identifier`/`feature_rule` 经 `normalize_empty_text`
+/// 归一（空串转 `None`，非空不 trim）；越界编辑下标不产生修改。
+pub fn apply_sup_rel(
+    working: &mut OcrLabelTpl,
+    editing_index: Option<usize>,
+    sup: OcrLabelSup,
+    identifier: String,
+    feature_rule: String,
+    priority: Option<i32>,
+) {
+    let identifier = normalize_empty_text(&identifier);
+    let feature_rule = normalize_empty_text(&feature_rule);
+    match editing_index {
+        Some(index) => {
+            if let Some(existing) = working.sups.get_mut(index) {
+                existing.sup_id = sup.id;
+                existing.priority = priority;
+                existing.identifier = identifier;
+                existing.feature_rule = feature_rule;
+                existing.sup = Some(sup);
+            }
+        }
+        None => {
+            working.sups.push(OcrLabelTplSup {
+                id: 0,
+                template_id: working.id,
+                sup_id: sup.id,
+                priority,
+                identifier,
+                feature_rule,
+                sup: Some(sup),
+                remark: None,
+                created_by: String::new(),
+                created_at: String::new(),
+                updated_by: String::new(),
+                updated_at: String::new(),
+            });
+        }
+    }
+}
+
+/// 按选中索引批量移除内存工作模板中的关联记录。
+///
+/// 形参 `working`：内存工作模板；
+/// 形参 `selected_indices`：待移除记录的行下标集合。
+///
+/// 按行下标（兼容未持久化主键为 0 的记录）保留未选中记录；重复或越界下标忽略。
+pub fn remove_linked_sups(working: &mut OcrLabelTpl, selected_indices: &[usize]) {
+    let selected: HashSet<usize> = selected_indices.iter().copied().collect();
+    let mut index = 0usize;
+    working.sups.retain(|_| {
+        let keep = !selected.contains(&index);
+        index += 1;
+        keep
+    });
+}
+
+/// 按主表模式与关联记录计算关联供应商弹窗表单状态。
+///
+/// 形参 `mode`：主表详情模式；
+/// 形参 `rel`：双击的关联记录；新增弹窗为 `None`。
+///
+/// 主表 VIEW 态恒为纯查看（`edit_allowed=false`、供应商只读）；非 VIEW 双击已有关系
+/// 直接进入编辑（供应商只读禁用、其余字段可编辑）；新增时供应商可选。
+pub fn sup_rel_form_state(mode: DetailMode, rel: Option<&OcrLabelTplSup>) -> SupRelDialogState {
+    if mode == DetailMode::View {
+        return SupRelDialogState {
+            title: sup_link_dialog_title(mode, rel.is_none()),
+            mode: SupRelDialogMode::ViewOnly,
+            edit_allowed: false,
+            supplier_selectable: false,
+        };
+    }
+    match rel {
+        Some(_) => SupRelDialogState {
+            title: sup_link_dialog_title(mode, false),
+            mode: SupRelDialogMode::Edit,
+            edit_allowed: true,
+            supplier_selectable: false,
+        },
+        None => SupRelDialogState {
+            title: sup_link_dialog_title(mode, true),
+            mode: SupRelDialogMode::New,
+            edit_allowed: true,
+            supplier_selectable: true,
+        },
     }
 }
 
@@ -803,7 +1025,7 @@ fn rule_rows(rules: &[OcrLabelTplRule]) -> Vec<TableRow> {
         .collect()
 }
 
-/// 构建关联供应商子表列定义：编码、名称、标识字段、特征规则、优先级、备注与审计。
+/// 构建关联供应商子表列定义：勾选、编码、名称、标识字段、特征规则、优先级、备注与审计。
 fn sup_columns() -> Vec<TableColumn> {
     let column = |title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
         key: "".into(),
@@ -814,6 +1036,7 @@ fn sup_columns() -> Vec<TableColumn> {
         sortable: false,
     };
     vec![
+        column("勾选", 2, CellAlign::Center, CellKind::Text),
         column("编码", 3, CellAlign::Left, CellKind::Text),
         column("名称", 5, CellAlign::Left, CellKind::Text),
         column("标识字段", 4, CellAlign::Left, CellKind::Text),
@@ -827,10 +1050,11 @@ fn sup_columns() -> Vec<TableColumn> {
     ]
 }
 
-/// 把关联供应商集合转换为子表行模型（行编号取下标，兼容未持久化关联主键为 0）。
+/// 把关联供应商集合与勾选下标转换为子表行模型（行编号取下标，兼容未持久化关联主键为 0）。
 ///
-/// 形参 `sups`：模板-供应商关联集合。
-fn sup_rows(sups: &[OcrLabelTplSup]) -> Vec<TableRow> {
+/// 形参 `sups`：模板-供应商关联集合；
+/// 形参 `selected_indices`：已勾选行的下标集合。
+fn sup_rows(sups: &[OcrLabelTplSup], selected_indices: &BTreeSet<usize>) -> Vec<TableRow> {
     sups.iter()
         .enumerate()
         .map(|(index, link)| {
@@ -843,6 +1067,8 @@ fn sup_rows(sups: &[OcrLabelTplSup]) -> Vec<TableRow> {
                 None => table_cell(String::new(), CellKind::Text),
             };
             let cells = vec![
+                // 勾选列由子表组件按行 selected 渲染为复选框，单元格文本保留占位对齐。
+                table_cell(String::new(), CellKind::Text),
                 table_cell(code, CellKind::Text),
                 table_cell(name, CellKind::Text),
                 table_cell(link.identifier.clone().unwrap_or_default(), CellKind::Text),
@@ -859,7 +1085,7 @@ fn sup_rows(sups: &[OcrLabelTplSup]) -> Vec<TableRow> {
             ];
             TableRow {
                 id: to_slint_id(i64::try_from(index).unwrap_or(i64::MAX)),
-                selected: false,
+                selected: selected_indices.contains(&index),
                 cells: ModelRc::new(VecModel::from(cells)),
             }
         })
@@ -876,10 +1102,32 @@ struct DetailSession {
     source: Option<OcrLabelTpl>,
     /// 详情表单草稿，与界面输入同步。
     draft: DetailDraft,
+    /// 关联供应商子表已勾选行下标集合（按行下标标识，兼容未持久化行）。
+    selected_sups: BTreeSet<usize>,
     /// 是否有保存任务在途。
     saving: bool,
     /// 是否有详情删除任务在途。
     deleting: bool,
+}
+
+/// 关联供应商弹窗会话：模式、目标记录位置与候选供应商池。
+struct SupRelSession {
+    /// 会话令牌：用于丢弃关闭或重开后迟到的供应商候选结果。
+    token: u64,
+    /// 表单状态快照（标题、模式、可编辑性与供应商可选性）。
+    form: SupRelDialogState,
+    /// 是否新增关联。
+    is_new: bool,
+    /// 编辑或查看的关联记录下标；新增为 `None`。
+    editing_index: Option<usize>,
+    /// 正在编辑的关联自身供应商主键，用于候选池保留自身；新增为 `None`。
+    editing_sup_id: Option<i64>,
+    /// 当前选中的供应商：新增时由下拉选中回填，编辑/查看时为只读预选。
+    selected_sup: Option<OcrLabelSup>,
+    /// 全部候选供应商（启用且未关联，编辑时保留自身）。
+    candidates: Vec<OcrLabelSup>,
+    /// 当前写入下拉的过滤结果，供选中下标回查供应商。
+    visible_items: Vec<ComboItem>,
 }
 
 /// 保存任务结果：成功重载、模板图落盘失败或保存失败（携带已落盘的新图路径）。
@@ -913,6 +1161,8 @@ pub struct LabelTplPage {
     items: RefCell<Vec<OcrLabelTplListItem>>,
     /// 当前详情会话；显示列表时为 `None`。
     detail: RefCell<Option<DetailSession>>,
+    /// 当前关联供应商弹窗会话；未打开时为 `None`。
+    sup_session: RefCell<Option<SupRelSession>>,
     /// 是否已在本次页面实例内触发过首次加载。
     loaded: Cell<bool>,
     /// 列表查询请求令牌，用于丢弃乱序或跨实例的旧结果。
@@ -1015,6 +1265,7 @@ impl LabelTplPage {
     /// 形参 `controller`：启动流控制器。
     fn show_list(&self, controller: &Rc<StartupController>) {
         *self.detail.borrow_mut() = None;
+        *self.sup_session.borrow_mut() = None;
         if let Some(window) = controller.window.upgrade() {
             let global = window.global::<LabelTplPageState>();
             global.set_list_visible(true);
@@ -1033,6 +1284,8 @@ impl LabelTplPage {
             global.set_rulegen_enabled(false);
             global.set_rule_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
             global.set_sup_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+            global.set_sup_link_enabled(false);
+            global.set_sup_unlink_enabled(false);
             global.set_tab_index(0);
         }
         self.reload(controller);
@@ -1059,9 +1312,11 @@ impl LabelTplPage {
             mode,
             source,
             draft,
+            selected_sups: BTreeSet::new(),
             saving: false,
             deleting: false,
         });
+        *self.sup_session.borrow_mut() = None;
         window.global::<LabelTplPageState>().set_tab_index(0);
         render_detail(controller, self, &window);
     }
@@ -1101,6 +1356,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
         table: RefCell::new(PagedTableState::new()),
         items: RefCell::new(Vec::new()),
         detail: RefCell::new(None),
+        sup_session: RefCell::new(None),
         loaded: Cell::new(false),
         load_token: Cell::new(0),
         row_action_pending: Cell::new(false),
@@ -1171,6 +1427,7 @@ fn view_session_after_save(reloaded: OcrLabelTpl, system_sanitize: bool) -> Deta
         mode: DetailMode::View,
         source: Some(reloaded),
         draft,
+        selected_sups: BTreeSet::new(),
         saving: false,
         deleting: false,
     }
@@ -1185,6 +1442,21 @@ fn tpl_service(controller: &Rc<StartupController>) -> Option<Arc<OcrLabelTplServ
         .config_services
         .get()
         .map(|services| Arc::clone(&services.tpl));
+    if service.is_none() {
+        controller.toast(ToastKind::Error, "配置服务尚未就绪");
+    }
+    service
+}
+
+/// 取得供应商服务；配置服务尚未就绪时提示错误通知并返回 `None`。
+///
+/// 形参 `controller`：启动流控制器。
+fn sup_service(controller: &Rc<StartupController>) -> Option<Arc<OcrLabelSupService>> {
+    let service = controller
+        .context
+        .config_services
+        .get()
+        .map(|services| Arc::clone(&services.sup));
     if service.is_none() {
         controller.toast(ToastKind::Error, "配置服务尚未就绪");
     }
@@ -1569,9 +1841,11 @@ fn apply_detail_mode(
             mode,
             source,
             draft,
+            selected_sups: BTreeSet::new(),
             saving: false,
             deleting: false,
         });
+        *page.sup_session.borrow_mut() = None;
         render_detail(controller, page, &window);
     });
 }
@@ -1882,6 +2156,8 @@ fn detail_save(controller: &Rc<StartupController>) {
             global.set_back_enabled(false);
             global.set_rulegen_enabled(false);
             global.set_image_clear_enabled(false);
+            global.set_sup_link_enabled(false);
+            global.set_sup_unlink_enabled(false);
         }
         prepared
     })
@@ -2267,6 +2543,88 @@ fn render_image(controller: &Rc<StartupController>, window: &AppWindow, draft: &
     }
 }
 
+/// 把下拉选项列表转换为 Slint 模型。
+///
+/// 形参 `items`：下拉选项列表。
+fn combo_items_model(items: Vec<ComboItem>) -> ModelRc<SlintComboItem> {
+    ModelRc::new(VecModel::from(
+        items
+            .into_iter()
+            .map(|item| SlintComboItem {
+                value: item.value.into(),
+                label: item.label.into(),
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// 构造空的下拉选项模型。
+fn empty_combo_items() -> ModelRc<SlintComboItem> {
+    ModelRc::new(VecModel::from(Vec::<SlintComboItem>::new()))
+}
+
+/// 把候选供应商池转换为下拉选项（值为编码、标签为 `名称 (编码)`）。
+///
+/// 形参 `candidates`：候选供应商列表。
+fn sup_combo_items(candidates: &[OcrLabelSup]) -> Vec<ComboItem> {
+    candidates.iter().map(sup_combo_item).collect()
+}
+
+/// 按搜索关键字过滤供应商下拉选项，返回保序的匹配子集。
+///
+/// 形参 `items`：全部候选下拉项；
+/// 形参 `query`：搜索关键字；为空时返回全部。
+fn filter_sup_combo_items(items: &[ComboItem], query: &str) -> Vec<ComboItem> {
+    filter_combo_items(items, query)
+        .into_iter()
+        .filter_map(|index| items.get(index).cloned())
+        .collect()
+}
+
+/// 取得关联记录的供应商实体；关联查询未填充时以主键构造空壳实体兜底。
+///
+/// 形参 `rel`：模板-供应商关联记录。
+fn relation_sup(rel: &OcrLabelTplSup) -> OcrLabelSup {
+    rel.sup.clone().unwrap_or_else(|| OcrLabelSup {
+        id: rel.sup_id,
+        code: String::new(),
+        name: String::new(),
+        enabled: true,
+        remark: None,
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+    })
+}
+
+/// 以详情草稿子表构造最小内存工作模板，供关联增删纯函数复用。
+///
+/// 形参 `draft`：详情草稿（提供模板主键与关联集合）。
+fn working_template_for_sups(draft: &DetailDraft) -> OcrLabelTpl {
+    let mut working = default_template();
+    working.id = draft.id;
+    working.sups.clone_from(&draft.sups);
+    working
+}
+
+/// 把详情会话的关联供应商子表行、按钮可用态与脏标记同步到 `LabelTplPageState`。
+///
+/// 形参 `window`：主窗口实例；
+/// 形参 `session`：当前详情会话。
+fn sync_sup_table_global(window: &AppWindow, session: &DetailSession) {
+    let global = window.global::<LabelTplPageState>();
+    let view_mode = session.mode == DetailMode::View;
+    let busy = session.saving;
+    global.set_sup_rows(ModelRc::new(VecModel::from(sup_rows(
+        &session.draft.sups,
+        &session.selected_sups,
+    ))));
+    global.set_sup_link_enabled(!view_mode && !busy);
+    global.set_sup_unlink_enabled(!view_mode && !busy && !session.selected_sups.is_empty());
+    global.set_dirty(session.draft.dirty);
+}
+
 /// 把详情会话的字段、审计、工具栏、子表行与参考图状态渲染到 `LabelTplPageState`。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -2306,8 +2664,8 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(&draft.rules))));
     global.set_rule_empty_text(RULE_EMPTY_TEXT.into());
     global.set_sup_columns(ModelRc::new(VecModel::from(sup_columns())));
-    global.set_sup_rows(ModelRc::new(VecModel::from(sup_rows(&draft.sups))));
     global.set_sup_empty_text(SUP_EMPTY_TEXT.into());
+    sync_sup_table_global(window, session);
 
     render_image(controller, window, draft);
 
@@ -2331,6 +2689,500 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
                 .as_deref()
                 .is_some_and(|path| !java_is_blank(path)));
     global.set_image_clear_enabled(can_clear);
+}
+
+/// 规则子表双击行：把规则快照写入 `TplRuleViewState` 并打开纯查看弹窗。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号（规则下标）。
+///
+/// 弹窗已打开或下标无效时忽略；`None` 表达式与备注按空串展示。
+fn rule_row_activated(controller: &Rc<StartupController>, row_id: i32) {
+    let Some(index) = usize::try_from(row_id).ok() else {
+        return;
+    };
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let rule = with_tpl_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        detail.as_ref()?.draft.rules.get(index).cloned()
+    })
+    .flatten();
+    let Some(rule) = rule else {
+        return;
+    };
+    if controller
+        .dialogs
+        .borrow()
+        .stack
+        .contains(DialogLayer::TplRuleView)
+    {
+        return;
+    }
+    let global = window.global::<TplRuleViewState>();
+    global.set_visible(true);
+    global.set_title(rule_view_dialog_title().into());
+    global.set_target_field(rule.target_field.into());
+    global.set_ocr_expression(rule.ocr_expression.unwrap_or_default().into());
+    global.set_escape_expression(rule.escape_expression.unwrap_or_default().into());
+    global.set_qrcode_expression(rule.qrcode_expression.unwrap_or_default().into());
+    global.set_enabled(rule.enabled);
+    global.set_remark(rule.remark.unwrap_or_default().into());
+    global.set_audit_created_by(rule.created_by.into());
+    global.set_audit_created_at(rule.created_at.into());
+    global.set_audit_updated_by(rule.updated_by.into());
+    global.set_audit_updated_at(rule.updated_at.into());
+    open_layer(controller, DialogLayer::TplRuleView);
+}
+
+/// 关闭规则查看弹窗：隐藏全局状态并弹出顶层弹窗。
+///
+/// 形参 `controller`：启动流控制器。
+fn rule_view_close(controller: &Rc<StartupController>) {
+    if let Some(window) = controller.window.upgrade() {
+        window.global::<TplRuleViewState>().set_visible(false);
+    }
+    close_top_dialog(controller);
+}
+
+/// 打开关联供应商弹窗：`target` 为空表示新增，否则查看/编辑指定关联记录。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `target`：双击的关联记录下标；新增为 `None`。
+///
+/// 立即写入弹窗全局并压入弹窗栈，同时在后台调用 `find_enabled` 加载候选供应商池；
+/// 结果经会话令牌校验后回填下拉选项，避免关闭/重开后旧结果误投递。
+fn open_sup_rel_dialog(controller: &Rc<StartupController>, target: Option<usize>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let Some(service) = sup_service(controller) else {
+        return;
+    };
+    let opened = with_tpl_page(controller, |page: &LabelTplPage| {
+        if page.sup_session.borrow().is_some()
+            || controller
+                .dialogs
+                .borrow()
+                .stack
+                .contains(DialogLayer::TplSupRel)
+        {
+            return None;
+        }
+        let (form, rel) = {
+            let detail = page.detail.borrow();
+            let session = detail.as_ref()?;
+            if session.saving {
+                return None;
+            }
+            match target {
+                None => {
+                    if session.mode == DetailMode::View {
+                        return None;
+                    }
+                    (sup_rel_form_state(session.mode, None), None)
+                }
+                Some(index) => {
+                    let rel = session.draft.sups.get(index)?.clone();
+                    let form = sup_rel_form_state(session.mode, Some(&rel));
+                    (form, Some(rel))
+                }
+            }
+        };
+        let current_sup = rel.as_ref().map(relation_sup);
+        let editing_sup_id = current_sup.as_ref().map(|sup| sup.id);
+        let token = next_request_token();
+        let global = window.global::<TplSupRelState>();
+        global.set_visible(true);
+        global.set_title(form.title.into());
+        global.set_width(SUP_REL_DIALOG_WIDTH);
+        global.set_view_mode(form.mode == SupRelDialogMode::ViewOnly);
+        global.set_edit_allowed(form.edit_allowed);
+        global.set_supplier_selectable(form.supplier_selectable);
+        global.set_sup_items(empty_combo_items());
+        global.set_sup_editor_text(
+            current_sup
+                .as_ref()
+                .map(sup_display)
+                .unwrap_or_default()
+                .into(),
+        );
+        global.set_sup_selected_value(
+            current_sup
+                .as_ref()
+                .map(|sup| sup.code.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        let (identifier, feature_rule, priority) = match rel.as_ref() {
+            Some(rel) => (
+                rel.identifier.clone().unwrap_or_default(),
+                rel.feature_rule.clone().unwrap_or_default(),
+                rel.priority
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        global.set_identifier(identifier.into());
+        global.set_feature_rule(feature_rule.into());
+        global.set_priority(priority.into());
+        match rel.as_ref() {
+            Some(rel) => {
+                global.set_audit_created_by(rel.created_by.clone().into());
+                global.set_audit_created_at(rel.created_at.clone().into());
+                global.set_audit_updated_by(rel.updated_by.clone().into());
+                global.set_audit_updated_at(rel.updated_at.clone().into());
+            }
+            None => {
+                global.set_audit_created_by("".into());
+                global.set_audit_created_at("".into());
+                global.set_audit_updated_by("".into());
+                global.set_audit_updated_at("".into());
+            }
+        }
+        global.set_errors(empty_errors());
+        *page.sup_session.borrow_mut() = Some(SupRelSession {
+            token,
+            form,
+            is_new: rel.is_none(),
+            editing_index: target,
+            editing_sup_id,
+            selected_sup: current_sup,
+            candidates: Vec::new(),
+            visible_items: Vec::new(),
+        });
+        open_layer(controller, DialogLayer::TplSupRel);
+        Some(token)
+    })
+    .flatten();
+    if let Some(token) = opened {
+        controller.spawn_task(
+            move || service.find_enabled(),
+            move |controller, result| deliver_sup_candidates(controller, token, result),
+        );
+    }
+}
+
+/// 投递启用供应商查询结果：按令牌回填弹窗候选池。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：打开弹窗时的会话令牌；
+/// 形参 `result`：后台查询结果。
+///
+/// 候选池基于当前草稿关联集合与编辑目标重新计算，保证弹窗打开期间新增的关联不被重复
+/// 列出；弹窗已关闭或已重开时丢弃过期结果。
+fn deliver_sup_candidates(
+    controller: &Rc<StartupController>,
+    token: u64,
+    result: Result<Vec<OcrLabelSup>, AppError>,
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    match result {
+        Ok(all) => {
+            let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+                let items = {
+                    let mut sup_slot = page.sup_session.borrow_mut();
+                    let Some(session) = sup_slot.as_mut() else {
+                        return;
+                    };
+                    if session.token != token {
+                        return;
+                    }
+                    let detail = page.detail.borrow();
+                    let Some(detail_session) = detail.as_ref() else {
+                        return;
+                    };
+                    let candidates = sup_link_candidates(
+                        &all,
+                        &detail_session.draft.sups,
+                        session.editing_sup_id,
+                    );
+                    let items = sup_combo_items(&candidates);
+                    session.candidates = candidates;
+                    session.visible_items.clone_from(&items);
+                    items
+                };
+                window
+                    .global::<TplSupRelState>()
+                    .set_sup_items(combo_items_model(items));
+            });
+        }
+        Err(error) => {
+            let active = with_tpl_page(controller, |page: &LabelTplPage| {
+                page.sup_session
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|session| session.token == token)
+            });
+            if active == Some(true) {
+                controller.toast(ToastKind::Error, error.to_string());
+            }
+        }
+    }
+}
+
+/// 供应商搜索文本变化：按关键字过滤候选并刷新下拉，保留当前选中供应商以检测手改。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `query`：编辑器当前文本。
+fn sup_query_changed(controller: &Rc<StartupController>, query: &str) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let query = query.to_owned();
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
+        let items = {
+            let mut sup_slot = page.sup_session.borrow_mut();
+            let Some(session) = sup_slot.as_mut() else {
+                return;
+            };
+            let all = sup_combo_items(&session.candidates);
+            let filtered = filter_sup_combo_items(&all, &query);
+            session.visible_items.clone_from(&filtered);
+            filtered
+        };
+        let global = window.global::<TplSupRelState>();
+        global.set_sup_items(combo_items_model(items));
+        global.set_errors(empty_errors());
+    });
+}
+
+/// 选中供应商下拉候选项：按过滤列表下标回查供应商并回填编辑器展示文案。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `index`：界面回传的候选下标（对应当前过滤列表）。
+fn sup_selected(controller: &Rc<StartupController>, index: i32) {
+    let Ok(index) = usize::try_from(index) else {
+        return;
+    };
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
+        let update = {
+            let mut sup_slot = page.sup_session.borrow_mut();
+            let Some(session) = sup_slot.as_mut() else {
+                return;
+            };
+            let Some(item) = session.visible_items.get(index).cloned() else {
+                return;
+            };
+            let Some(sup) = session
+                .candidates
+                .iter()
+                .find(|sup| sup.code == item.value)
+                .cloned()
+            else {
+                return;
+            };
+            let all = sup_combo_items(&session.candidates);
+            session.visible_items.clone_from(&all);
+            session.selected_sup = Some(sup.clone());
+            (sup, all)
+        };
+        let (sup, all) = update;
+        let global = window.global::<TplSupRelState>();
+        global.set_sup_items(combo_items_model(all));
+        global.set_sup_editor_text(sup_display(&sup).into());
+        global.set_sup_selected_value(sup.code.into());
+        global.set_errors(empty_errors());
+    });
+}
+
+/// 确认关联供应商弹窗：读取表单、校验后写回草稿关联记录并置脏。
+///
+/// 形参 `controller`：启动流控制器。
+///
+/// 新增校验供应商展示文本与选中项一致；校验失败把错误写入弹窗全局并保持打开；
+/// 成功后新增追加或编辑替换内存记录，关闭弹窗并刷新子表，不落库直到模板保存。
+fn sup_rel_confirm(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let global = window.global::<TplSupRelState>();
+        let prepared = {
+            let sup_slot = page.sup_session.borrow();
+            let Some(session) = sup_slot.as_ref() else {
+                return;
+            };
+            if session.form.mode == SupRelDialogMode::ViewOnly {
+                return;
+            }
+            let editor_text = global.get_sup_editor_text().to_string();
+            let priority_text = global.get_priority().to_string();
+            if let Err(errors) = sup_rel_validate(
+                session.is_new,
+                session.selected_sup.as_ref(),
+                &editor_text,
+                &priority_text,
+            ) {
+                global.set_errors(errors_model(errors));
+                return;
+            }
+            let Some(sup) = session.selected_sup.clone() else {
+                return;
+            };
+            let identifier = global.get_identifier().to_string();
+            let feature_rule = global.get_feature_rule().to_string();
+            let priority = if java_is_blank(&priority_text) {
+                None
+            } else {
+                java_trim(&priority_text).parse::<i32>().ok()
+            };
+            (
+                session.editing_index,
+                sup,
+                identifier,
+                feature_rule,
+                priority,
+            )
+        };
+        let (editing_index, sup, identifier, feature_rule, priority) = prepared;
+        let changed = {
+            let mut detail = page.detail.borrow_mut();
+            let Some(session) = detail.as_mut() else {
+                return;
+            };
+            if session.mode == DetailMode::View || session.saving {
+                return;
+            }
+            if let Some(index) = editing_index
+                && index >= session.draft.sups.len()
+            {
+                return;
+            }
+            let mut working = working_template_for_sups(&session.draft);
+            apply_sup_rel(
+                &mut working,
+                editing_index,
+                sup,
+                identifier,
+                feature_rule,
+                priority,
+            );
+            session.draft.sups = working.sups;
+            session.draft.mark_dirty();
+            sync_sup_table_global(&window, session);
+            true
+        };
+        if changed {
+            *page.sup_session.borrow_mut() = None;
+            global.set_visible(false);
+            global.set_errors(empty_errors());
+            close_top_dialog(controller);
+        }
+    });
+}
+
+/// 取消/关闭关联供应商弹窗：清理会话、隐藏全局并弹出顶层弹窗。
+///
+/// 形参 `controller`：启动流控制器。
+fn sup_rel_cancel(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        *page.sup_session.borrow_mut() = None;
+    });
+    let global = window.global::<TplSupRelState>();
+    global.set_visible(false);
+    global.set_errors(empty_errors());
+    close_top_dialog(controller);
+}
+
+/// 点击关联供应商 Tab 的「关联」：打开新增关联弹窗（查看态禁用由界面保证）。
+///
+/// 形参 `controller`：启动流控制器。
+fn sup_link_clicked(controller: &Rc<StartupController>) {
+    open_sup_rel_dialog(controller, None);
+}
+
+/// 关联供应商子表双击行：按主表模式打开纯查看或编辑弹窗。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号（关联记录下标）。
+fn sup_row_activated(controller: &Rc<StartupController>, row_id: i32) {
+    let Some(index) = usize::try_from(row_id).ok() else {
+        return;
+    };
+    open_sup_rel_dialog(controller, Some(index));
+}
+
+/// 关联供应商子表勾选/取消勾选行：更新选中集合并刷新子表与按钮可用态。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号（关联记录下标）。
+fn sup_row_toggled(controller: &Rc<StartupController>, row_id: i32) {
+    let Some(index) = usize::try_from(row_id).ok() else {
+        return;
+    };
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let Some(session) = detail.as_mut() else {
+            return;
+        };
+        if session.saving || index >= session.draft.sups.len() {
+            return;
+        }
+        if !session.selected_sups.remove(&index) {
+            session.selected_sups.insert(index);
+        }
+        sync_sup_table_global(&window, session);
+    });
+}
+
+/// 点击「取消关联」：弹确认框，确认后按选中下标从内存移除关联并置脏。
+///
+/// 形参 `controller`：启动流控制器。
+///
+/// 仅非查看态且存在勾选行时生效；确认后清理选中集合并刷新子表，不落库直到模板保存。
+fn sup_unlink_clicked(controller: &Rc<StartupController>) {
+    let info = with_tpl_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode == DetailMode::View || session.saving || session.selected_sups.is_empty() {
+            return None;
+        }
+        let indices: Vec<usize> = session.selected_sups.iter().copied().collect();
+        Some((session.token, indices))
+    })
+    .flatten();
+    let Some((token, indices)) = info else {
+        return;
+    };
+    let count = indices.len();
+    open_message(
+        controller,
+        sup_unlink_confirm(count),
+        Some(Box::new(move |controller| {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
+                let mut detail = page.detail.borrow_mut();
+                let Some(session) = detail.as_mut() else {
+                    return;
+                };
+                if session.token != token || session.mode == DetailMode::View || session.saving {
+                    return;
+                }
+                let mut working = working_template_for_sups(&session.draft);
+                remove_linked_sups(&mut working, &indices);
+                session.draft.sups = working.sups;
+                session.draft.mark_dirty();
+                session.selected_sups.clear();
+                sync_sup_table_global(&window, session);
+            });
+        })),
+    );
 }
 
 /// 绑定标签模板页全部 Slint 全局回调。
@@ -2564,6 +3416,106 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         page.on_tpl_tab_changed(move |index| tab_changed(&controller, index));
     }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_rule_row_activated(move |row_id| rule_row_activated(&controller, row_id));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_row_activated(move |row_id| sup_row_activated(&controller, row_id));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_row_toggled(move |row_id| sup_row_toggled(&controller, row_id));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_link_clicked(move || sup_link_clicked(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_unlink_clicked(move || sup_unlink_clicked(&controller));
+    }
+
+    let rule_view_state = window.global::<TplRuleViewState>();
+    {
+        let controller = Rc::clone(controller);
+        rule_view_state.on_close(move || rule_view_close(&controller));
+    }
+
+    let sup_rel_state = window.global::<TplSupRelState>();
+    {
+        let controller = Rc::clone(controller);
+        sup_rel_state.on_confirm(move || sup_rel_confirm(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        sup_rel_state.on_cancel(move || sup_rel_cancel(&controller));
+    }
+
+    {
+        // 纯查看与编辑直开模式下不会出现查看→编辑切换，保留回调契约。
+        sup_rel_state.on_edit_requested(move || {});
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        sup_rel_state.on_sup_query_changed(move |query| sup_query_changed(&controller, &query));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        sup_rel_state.on_sup_selected(move |index| sup_selected(&controller, index));
+    }
+}
+
+/// 重置规则查看弹窗全局状态：隐藏并清空规则字段与审计列。
+///
+/// 形参 `window`：主窗口实例，用于访问 `TplRuleViewState` 全局。
+fn reset_rule_view_state(window: &AppWindow) {
+    let state = window.global::<TplRuleViewState>();
+    state.set_visible(false);
+    state.set_title(rule_view_dialog_title().into());
+    state.set_target_field("".into());
+    state.set_ocr_expression("".into());
+    state.set_escape_expression("".into());
+    state.set_qrcode_expression("".into());
+    state.set_enabled(true);
+    state.set_remark("".into());
+    state.set_audit_created_by("".into());
+    state.set_audit_created_at("".into());
+    state.set_audit_updated_by("".into());
+    state.set_audit_updated_at("".into());
+}
+
+/// 重置关联供应商弹窗全局状态：隐藏并清空表单、候选项、错误与审计列。
+///
+/// 形参 `window`：主窗口实例，用于访问 `TplSupRelState` 全局。
+fn reset_sup_rel_state(window: &AppWindow) {
+    let state = window.global::<TplSupRelState>();
+    state.set_visible(false);
+    state.set_title("".into());
+    state.set_width(SUP_REL_DIALOG_WIDTH);
+    state.set_view_mode(false);
+    state.set_edit_allowed(true);
+    state.set_supplier_selectable(false);
+    state.set_sup_items(empty_combo_items());
+    state.set_sup_editor_text("".into());
+    state.set_sup_selected_value("".into());
+    state.set_identifier("".into());
+    state.set_feature_rule("".into());
+    state.set_priority("".into());
+    state.set_audit_created_by("".into());
+    state.set_audit_created_at("".into());
+    state.set_audit_updated_by("".into());
+    state.set_audit_updated_at("".into());
+    state.set_errors(empty_errors());
 }
 
 /// 重置标签模板页全部 Slint 全局状态，供会话结束/切换时清理旧会话数据。
@@ -2627,6 +3579,10 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_sup_columns(ModelRc::new(VecModel::from(Vec::<TableColumn>::new())));
     page.set_sup_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
     page.set_sup_empty_text(SUP_EMPTY_TEXT.into());
+    page.set_sup_link_enabled(false);
+    page.set_sup_unlink_enabled(false);
+    reset_rule_view_state(window);
+    reset_sup_rel_state(window);
 }
 
 #[cfg(test)]
@@ -2641,14 +3597,17 @@ mod tests {
 
     use super::{
         DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_DIALOG_TITLE,
-        RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, TPL_DELETED_TOAST,
-        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
+        RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, SupRelDialogMode,
+        TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
         TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
-        apply_mode, clear_image, complete_row_action, detail_delete_confirm, has_image,
-        image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
-        missing_image_warning, revert_confirm, rulegen_action, select_image, toolbar_state,
-        validate_basic, view_session_after_save,
+        apply_mode, apply_sup_rel, clear_image, complete_row_action, detail_delete_confirm,
+        has_image, image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
+        missing_image_warning, remove_linked_sups, revert_confirm, rule_view_dialog_title,
+        rulegen_action, select_image, sup_link_candidates, sup_link_dialog_title,
+        sup_rel_form_state, sup_rel_validate, sup_unlink_confirm, toolbar_state, validate_basic,
+        view_session_after_save,
     };
+    use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
     use crate::nav::PageId;
     use crate::table::PagedTableState;
@@ -2662,6 +3621,7 @@ mod tests {
             table: RefCell::new(PagedTableState::new()),
             items: RefCell::new(Vec::new()),
             detail: RefCell::new(None),
+            sup_session: RefCell::new(None),
             loaded: Cell::new(false),
             load_token: Cell::new(0),
             row_action_pending: Cell::new(false),
@@ -2744,6 +3704,39 @@ mod tests {
                 updated_by: "alice".to_owned(),
                 updated_at: "2026-01-01 00:00:00".to_owned(),
             }],
+        }
+    }
+
+    /// 构造指定启用态的供应商实体。
+    fn sample_sup(id: i64, code: &str, name: &str, enabled: bool) -> OcrLabelSup {
+        OcrLabelSup {
+            id,
+            code: code.to_owned(),
+            name: name.to_owned(),
+            enabled,
+            remark: None,
+            created_by: "sys".to_owned(),
+            created_at: "2026-01-01 00:00:00".to_owned(),
+            updated_by: "sys".to_owned(),
+            updated_at: "2026-01-01 00:00:00".to_owned(),
+        }
+    }
+
+    /// 构造只含主键与供应商引用的最小关联记录。
+    fn sample_link(id: i64, sup_id: i64) -> OcrLabelTplSup {
+        OcrLabelTplSup {
+            id,
+            template_id: 9,
+            sup_id,
+            priority: None,
+            identifier: None,
+            feature_rule: None,
+            sup: None,
+            remark: None,
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
         }
     }
 
@@ -3280,5 +4273,215 @@ mod tests {
             session.draft.image_path.as_deref(),
             Some("C:/stored/new.png")
         );
+    }
+
+    #[test]
+    fn should_filter_sup_link_candidates() {
+        let all = vec![
+            sample_sup(1, "S-1", "供应商一", true),
+            sample_sup(2, "S-2", "供应商二", true),
+            sample_sup(3, "S-3", "供应商三", false),
+            sample_sup(4, "S-4", "供应商四", true),
+        ];
+        let linked = vec![sample_link(1, 2), sample_link(2, 3)];
+        let ids = |items: Vec<OcrLabelSup>| items.into_iter().map(|sup| sup.id).collect::<Vec<_>>();
+
+        // 仅启用且未关联；禁用供应商即使未关联也排除。
+        assert_eq!(ids(sup_link_candidates(&all, &linked, None)), vec![1, 4]);
+        // 编辑自身时从排除集合移除，保留当前关联的供应商。
+        assert_eq!(
+            ids(sup_link_candidates(&all, &linked, Some(2))),
+            vec![1, 2, 4]
+        );
+        // 编辑目标是禁用供应商时仍按启用条件排除。
+        assert_eq!(ids(sup_link_candidates(&all, &linked, Some(3))), vec![1, 4]);
+        // 没有已关联记录时返回全部启用供应商并保持原顺序。
+        assert_eq!(ids(sup_link_candidates(&all, &[], None)), vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn should_validate_sup_relation_form_with_display_text() {
+        let sup = sample_sup(7, "SUP-1", "示例供应商", true);
+        let display = sup_display(&sup);
+        assert_eq!(display, "示例供应商 (SUP-1)");
+
+        // 新增未选或编辑器文本不是「名称 (编码)」均报供应商未选。
+        assert_eq!(
+            sup_rel_validate(true, None, "", ""),
+            Err(vec!["请从下拉选择供应商".to_owned()])
+        );
+        assert_eq!(sup_rel_validate(true, Some(&sup), &display, ""), Ok(()));
+        assert_eq!(
+            sup_rel_validate(true, Some(&sup), "示例供应商 (错)", ""),
+            Err(vec!["请从下拉选择供应商".to_owned()])
+        );
+        assert_eq!(
+            sup_rel_validate(true, Some(&sup), "SUP-1", ""),
+            Err(vec!["请从下拉选择供应商".to_owned()])
+        );
+
+        // 优先级非空白必须为整数，空白合法。
+        assert_eq!(
+            sup_rel_validate(true, Some(&sup), &display, "abc"),
+            Err(vec!["优先级必须为整数".to_owned()])
+        );
+        assert_eq!(
+            sup_rel_validate(true, None, "", "abc"),
+            Err(vec![
+                "请从下拉选择供应商".to_owned(),
+                "优先级必须为整数".to_owned(),
+            ])
+        );
+        for blank in ["", " ", "\t\u{3000}"] {
+            assert_eq!(sup_rel_validate(true, Some(&sup), &display, blank), Ok(()));
+        }
+        assert_eq!(sup_rel_validate(true, Some(&sup), &display, " 5 "), Ok(()));
+        assert_eq!(sup_rel_validate(true, Some(&sup), &display, "-2"), Ok(()));
+
+        // 编辑已有关系时不校验供应商选择，优先级仍校验。
+        assert_eq!(sup_rel_validate(false, None, "任意文本", ""), Ok(()));
+        assert_eq!(
+            sup_rel_validate(false, None, "", "1.5"),
+            Err(vec!["优先级必须为整数".to_owned()])
+        );
+    }
+
+    #[test]
+    fn should_build_sup_rel_titles_modes_and_unlink_confirm() {
+        assert_eq!(rule_view_dialog_title(), "查看规则");
+        assert_eq!(sup_link_dialog_title(DetailMode::View, true), "查看关联");
+        assert_eq!(sup_link_dialog_title(DetailMode::View, false), "查看关联");
+        for mode in [DetailMode::Add, DetailMode::Copy, DetailMode::Edit] {
+            assert_eq!(sup_link_dialog_title(mode, true), "关联供应商");
+            assert_eq!(sup_link_dialog_title(mode, false), "编辑关联");
+
+            let edit = sup_rel_form_state(mode, Some(&sample_link(1, 5)));
+            assert_eq!(edit.title, "编辑关联");
+            assert_eq!(edit.mode, SupRelDialogMode::Edit);
+            assert!(edit.edit_allowed);
+            assert!(!edit.supplier_selectable);
+
+            let new = sup_rel_form_state(mode, None);
+            assert_eq!(new.title, "关联供应商");
+            assert_eq!(new.mode, SupRelDialogMode::New);
+            assert!(new.edit_allowed);
+            assert!(new.supplier_selectable);
+        }
+
+        let view = sup_rel_form_state(DetailMode::View, Some(&sample_link(1, 5)));
+        assert_eq!(view.title, "查看关联");
+        assert_eq!(view.mode, SupRelDialogMode::ViewOnly);
+        assert!(!view.edit_allowed);
+        assert!(!view.supplier_selectable);
+        let view_new = sup_rel_form_state(DetailMode::View, None);
+        assert_eq!(view_new.title, "查看关联");
+        assert_eq!(view_new.mode, SupRelDialogMode::ViewOnly);
+
+        let confirm = sup_unlink_confirm(3);
+        assert_eq!(confirm.variant, MessageVariant::Confirm);
+        assert_eq!(confirm.variant.index(), 2);
+        assert_eq!(confirm.title, "取消关联确认");
+        assert_eq!(
+            confirm.message,
+            "确认解除选中的 3 个供应商的关联?保存后才会持久化。"
+        );
+        assert_eq!(confirm.confirm_button_text(), "确认");
+        assert_eq!(confirm.cancel_button_text(), Some("取消"));
+        assert_eq!(confirm.banner_text(), None);
+        assert!(!confirm.is_danger());
+        assert_eq!(
+            sup_unlink_confirm(1).message,
+            "确认解除选中的 1 个供应商的关联?保存后才会持久化。"
+        );
+    }
+
+    #[test]
+    fn should_apply_and_remove_sup_relations_in_working_template() {
+        let mut working = sample_template();
+
+        // 新增关联追加到末尾，template_id 取当前模板主键，空串归一为 None。
+        apply_sup_rel(
+            &mut working,
+            None,
+            sample_sup(7, "SUP-2", "供应商二", true),
+            "ID-2".to_owned(),
+            String::new(),
+            Some(3),
+        );
+        assert_eq!(working.sups.len(), 2);
+        let appended = &working.sups[1];
+        assert_eq!(appended.id, 0);
+        assert_eq!(appended.template_id, 9);
+        assert_eq!(appended.sup_id, 7);
+        assert_eq!(appended.priority, Some(3));
+        assert_eq!(appended.identifier.as_deref(), Some("ID-2"));
+        assert_eq!(appended.feature_rule, None);
+        assert_eq!(
+            appended.sup.as_ref().map(|sup| sup.code.as_str()),
+            Some("SUP-2")
+        );
+        assert_eq!(appended.remark, None);
+
+        // 仅空格保留 Some(" ")，非空原样保留不 trim；空串归一 None。
+        apply_sup_rel(
+            &mut working,
+            None,
+            sample_sup(8, "SUP-3", "供应商三", true),
+            " ".to_owned(),
+            " ".to_owned(),
+            None,
+        );
+        assert_eq!(working.sups[2].identifier.as_deref(), Some(" "));
+        assert_eq!(working.sups[2].feature_rule.as_deref(), Some(" "));
+        apply_sup_rel(
+            &mut working,
+            None,
+            sample_sup(9, "SUP-4", "供应商四", true),
+            String::new(),
+            String::new(),
+            None,
+        );
+        assert_eq!(working.sups[3].identifier, None);
+        assert_eq!(working.sups[3].feature_rule, None);
+
+        // 编辑替换目标位置，保留位置、主键、模板引用、备注与审计列。
+        apply_sup_rel(
+            &mut working,
+            Some(0),
+            sample_sup(5, "SUP-1", "供应商一改", false),
+            "ID-9".to_owned(),
+            " ".to_owned(),
+            None,
+        );
+        assert_eq!(working.sups.len(), 4);
+        let edited = &working.sups[0];
+        assert_eq!(edited.id, 21);
+        assert_eq!(edited.template_id, 9);
+        assert_eq!(edited.sup_id, 5);
+        assert_eq!(edited.priority, None);
+        assert_eq!(edited.identifier.as_deref(), Some("ID-9"));
+        assert_eq!(edited.feature_rule.as_deref(), Some(" "));
+        assert_eq!(edited.remark.as_deref(), Some("关联备注"));
+        assert_eq!(edited.created_by, "alice");
+        assert!(edited.sup.as_ref().is_some_and(|sup| !sup.enabled));
+
+        // 替换中间位置不影响其它记录顺序。
+        apply_sup_rel(
+            &mut working,
+            Some(1),
+            sample_sup(7, "SUP-2", "供应商二", true),
+            String::new(),
+            "F2".to_owned(),
+            Some(1),
+        );
+        let order: Vec<i64> = working.sups.iter().map(|link| link.sup_id).collect();
+        assert_eq!(order, vec![5, 7, 8, 9]);
+        assert_eq!(working.sups[1].feature_rule.as_deref(), Some("F2"));
+        assert_eq!(working.sups[1].template_id, 9);
+
+        // 按索引批量移除（兼容重复与越界索引）。
+        remove_linked_sups(&mut working, &[0, 2, 2, 99]);
+        let remaining: Vec<i64> = working.sups.iter().map(|link| link.sup_id).collect();
+        assert_eq!(remaining, vec![7, 9]);
     }
 }

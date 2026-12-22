@@ -1,11 +1,217 @@
-// 标签模板关联供应商弹窗（Task 16 占位）：Task 17 替换为供应商关联表单（宽 600）。
-// 当前提供最小可关闭卡片，保证 DialogHost kind == 6 分支可编译渲染；关闭复用现有顶层关闭回调。
+// 标签模板关联供应商弹窗（宽 600）：新增「关联供应商」、编辑「编辑关联」、查看「查看关联」。
+// 供应商使用可搜索下拉（编辑器与下拉项均显示「名称 (编码)」：新增可选，编辑/查看只读禁用预选），
+// 标识字段/特征规则/优先级可编辑；查看态纯只读仅「关闭」并追加审计 4 行；编辑态按钮「确认」「取消」。
+// 单行输入 Enter 走框架默认动作，Tab/Shift+Tab 在表单控件与按钮间循环，初始焦点落在主按钮。
 
 import { Theme } from "../theme.slint";
-import { Button } from "../widgets/button.slint";
-import { DialogState } from "../widgets/dialog_host.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 关联供应商弹窗全局状态：由 Rust 写入标题、模式、供应商候选与表单值，Slint 渲染并转发交互。
+export global TplSupRelState {
+    // 弹窗是否可见。
+    in-out property <bool> visible: false;
+    // 弹窗标题（查看关联/关联供应商/编辑关联）。
+    in-out property <string> title;
+    // 弹窗宽度（固定 600）。
+    in-out property <int> width: 600;
+    // 是否处于查看模式（纯只读，显示「关闭」并展示审计行）。
+    in-out property <bool> view-mode: false;
+    // 查看模式是否允许切换到编辑（关联弹窗查看态恒为 false）。
+    in-out property <bool> edit-allowed: true;
+    // 供应商下拉是否可选（仅新增可选；编辑/查看只读禁用预选）。
+    in-out property <bool> supplier-selectable: false;
+    // 供应商候选下拉项（当前过滤结果，label 为「名称 (编码)」）。
+    in-out property <[ComboItem]> sup-items;
+    // 供应商编辑器文本。
+    in-out property <string> sup-editor-text;
+    // 当前选中的供应商编码。
+    in-out property <string> sup-selected-value;
+    // 标识字段输入。
+    in-out property <string> identifier;
+    // 特征规则输入。
+    in-out property <string> feature-rule;
+    // 优先级输入。
+    in-out property <string> priority;
+    // 审计：创建人。
+    in-out property <string> audit-created-by;
+    // 审计：创建时间。
+    in-out property <string> audit-created-at;
+    // 审计：更新人。
+    in-out property <string> audit-updated-by;
+    // 审计：更新时间。
+    in-out property <string> audit-updated-at;
+    // 校验错误列表（逐条展示）。
+    in-out property <[string]> errors;
+
+    // 确认提交。
+    callback confirm();
+    // 取消或关闭查看。
+    callback cancel();
+    // 查看态请求进入编辑（查看态恒不允许切换编辑，保留框架契约）。
+    callback edit-requested();
+    // 供应商搜索文本变化。
+    callback sup-query-changed(string);
+    // 选中供应商候选项（携带当前过滤列表下标）。
+    callback sup-selected(int);
+}
+
+// 帮助提示开关：问号圆钮，点击或 Enter/Space 切换帮助文本展开状态。
+component HelpToggle inherits Rectangle {
+    // 帮助区当前是否展开。
+    in property <bool> checked: false;
+    // 无障碍名称。
+    in property <string> label;
+    // 切换展开状态。
+    callback toggled();
+
+    // 把键盘焦点移动到帮助开关。
+    public function take-focus() {
+        scope.focus();
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? Theme.primary.with-alpha(0.12) : transparent;
+    border-width: 1px;
+    border-color: scope.has-focus || toggle-area.has-hover ? Theme.primary : Theme.border;
+
+    Text {
+        text: "?";
+        color: root.checked ? Theme.primary : Theme.muted;
+        font-size: Theme.font-size-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    toggle-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            scope.focus();
+            root.toggled();
+        }
+    }
+
+    scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
 
 export component TplSupRelDialog inherits Rectangle {
+    // 特征规则帮助文案（沿用源实现）。
+    property <string> help-feature-text: "正则表达式，在 OCR 全文上 find 命中即视为该供应商特征匹配，用于识别时排序。\n留空:不参与特征命中判定。\n示例:LOT[0-9]+ 或 ABC字样";
+    // 特征规则帮助区是否展开。
+    property <bool> show-feature-help: false;
+    // Tab 焦点循环当前下标。
+    property <int> focus-index: 0;
+
+    // 当前可聚焦控件数量：查看态跳过禁用的供应商下拉且仅主按钮；新增含可选供应商下拉。
+    function focus-count() -> int {
+        if (TplSupRelState.view-mode) {
+            return 5;
+        }
+        if (TplSupRelState.supplier-selectable) {
+            return 7;
+        }
+        return 6;
+    }
+
+    // 主操作按钮在焦点循环中的下标（查看态 4；编辑态 4；新增态 5）。
+    function primary-index() -> int {
+        return TplSupRelState.supplier-selectable ? 5 : 4;
+    }
+
+    // 把焦点移到焦点循环中的第 index 个控件。
+    function focus-item(index: int) {
+        if (TplSupRelState.supplier-selectable) {
+            if index == 0 {
+                sup-combo.take-focus();
+                return;
+            }
+            if index == 1 {
+                identifier-input.take-focus();
+                return;
+            }
+            if index == 2 {
+                feature-help.take-focus();
+                return;
+            }
+            if index == 3 {
+                feature-input.take-focus();
+                return;
+            }
+            if index == 4 {
+                priority-input.take-focus();
+                return;
+            }
+            if index == 5 {
+                frame.focus-item(0);
+                return;
+            }
+            if index == 6 {
+                frame.focus-item(1);
+                return;
+            }
+            return;
+        }
+        if index == 0 {
+            identifier-input.take-focus();
+            return;
+        }
+        if index == 1 {
+            feature-help.take-focus();
+            return;
+        }
+        if index == 2 {
+            feature-input.take-focus();
+            return;
+        }
+        if index == 3 {
+            priority-input.take-focus();
+            return;
+        }
+        if index == 4 {
+            frame.focus-item(0);
+            return;
+        }
+        if index == 5 && !TplSupRelState.view-mode {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // Tab 前进 / Shift+Tab 后退并首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        if backwards {
+            root.focus-index = Math.mod(root.focus-index + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(root.focus-index + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
     width: 100%;
     height: 100%;
     background: transparent;
@@ -14,71 +220,238 @@ export component TplSupRelDialog inherits Rectangle {
         width: 100%;
         height: 100%;
         accessible-role: region;
-        accessible-label: "关联供应商";
+        accessible-label: TplSupRelState.title;
 
+        // 捕获阶段拦截 Tab/Backtab，避免焦点逃出弹窗。
         capture-key-pressed(event) => {
             if event.text == Key.Tab || event.text == Key.Backtab {
-                close-button.take-focus();
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
                 return accept;
             }
             return reject;
         }
 
-        key-pressed(event) => {
-            if event.text == Key.Escape || event.text == Key.Return {
-                DialogState.rulegen-close();
-                return accept;
-            }
-            return reject;
-        }
-
-        card := Rectangle {
-            width: 480px;
-            height: body-layout.preferred-height + 40px;
+        frame := FormDialogFrame {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            background: Theme.bg;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            width: TplSupRelState.width * 1px;
+            title: TplSupRelState.title;
+            view-mode: TplSupRelState.view-mode;
+            edit-allowed: TplSupRelState.edit-allowed;
+            error-text: "";
 
-            body-layout := VerticalLayout {
-                x: 20px;
-                y: 20px;
-                width: parent.width - 40px;
-                height: parent.height - 40px;
-                spacing: 12px;
+            confirm => {
+                TplSupRelState.confirm();
+            }
+            cancel => {
+                TplSupRelState.cancel();
+            }
+            edit-requested => {
+                TplSupRelState.edit-requested();
+            }
 
-                Text {
-                    text: "关联供应商";
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
+            VerticalLayout {
+                spacing: 10px;
 
-                Text {
-                    text: "关联供应商配置将在后续版本提供";
-                    color: Theme.text;
-                    font-size: Theme.font-size-md;
-                    wrap: word-wrap;
-                }
+                VerticalLayout {
+                    spacing: 4px;
 
-                HorizontalLayout {
-                    alignment: end;
+                    Text {
+                        text: "供应商";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
 
-                    close-button := Button {
-                        text: "关闭";
-                        clicked => {
-                            DialogState.rulegen-close();
+                    sup-combo := SearchableComboBox {
+                        items: TplSupRelState.sup-items;
+                        text <=> TplSupRelState.sup-editor-text;
+                        placeholder: "输入名称或编码搜索";
+                        label: "供应商";
+                        enabled: TplSupRelState.supplier-selectable;
+                        editor-read-only: !TplSupRelState.supplier-selectable;
+                        query-changed(query) => {
+                            TplSupRelState.sup-query-changed(query);
+                        }
+                        selected(index) => {
+                            TplSupRelState.sup-selected(index);
                         }
                     }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "标识字段";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    identifier-input := Input {
+                        text <=> TplSupRelState.identifier;
+                        read-only: TplSupRelState.view-mode;
+                        placeholder: "OCR 全文包含该标识即命中，可空";
+                        label: "标识字段";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "特征规则";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            vertical-alignment: center;
+                        }
+
+                        feature-help := HelpToggle {
+                            label: "特征规则帮助";
+                            checked: root.show-feature-help;
+                            toggled => {
+                                root.show-feature-help = !root.show-feature-help;
+                            }
+                        }
+                    }
+
+                    if root.show-feature-help : Text {
+                        text: root.help-feature-text;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        wrap: word-wrap;
+                    }
+
+                    feature-input := TextArea {
+                        text <=> TplSupRelState.feature-rule;
+                        read-only: TplSupRelState.view-mode;
+                        rows: 2;
+                        placeholder: "正则，OCR 全文 find 命中即特征匹配，可空";
+                        label: "特征规则";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "优先级";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    priority-input := Input {
+                        text <=> TplSupRelState.priority;
+                        read-only: TplSupRelState.view-mode;
+                        placeholder: "数值越小越优先，可空";
+                        label: "优先级";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                // 查看态追加审计 4 行。
+                if TplSupRelState.view-mode : VerticalLayout {
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: TplSupRelState.audit-created-by;
+                            read-only: true;
+                            label: "创建人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: TplSupRelState.audit-created-at;
+                            read-only: true;
+                            label: "创建时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: TplSupRelState.audit-updated-by;
+                            read-only: true;
+                            label: "更新人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: TplSupRelState.audit-updated-at;
+                            read-only: true;
+                            label: "更新时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+                }
+
+                // 校验错误列表：逐条展示，随下一次提交或重新选择刷新。
+                for error in TplSupRelState.errors : Text {
+                    text: error;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
                 }
             }
         }
     }
 
+    // 初始焦点落在主操作按钮，并同步初始焦点循环下标。
     init => {
-        close-button.take-focus();
+        root.focus-index = root.primary-index();
+        frame.take-focus();
     }
 }

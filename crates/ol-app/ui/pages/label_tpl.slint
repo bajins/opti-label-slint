@@ -2,7 +2,7 @@
 // LabelTplPageState 承载列表分页、详情字段与只读态、工具栏可用态、参考图展示、页签、
 // 规则/关联供应商子表行模型与全部回调，由 Rust 视图模型驱动；本文件只负责渲染与转发。
 // 列表页：新增/删除 + 分页表格（参考图文件名链接可点击预览）。
-// 详情页：工具栏 + 基本信息卡 + 模板参考图卡 + TabPane（规则 / 关联供应商骨架）。
+// 详情页：工具栏 + 基本信息卡 + 模板参考图卡 + TabPane（规则只读查看 / 关联供应商维护）。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
@@ -123,6 +123,10 @@ export global LabelTplPageState {
     in-out property <[TableRow]> sup-rows;
     // 关联供应商子表空态文案。
     in-out property <string> sup-empty-text: "未关联供应商，点击「关联」添加";
+    // 关联按钮是否可用（非 VIEW 且非保存中）。
+    in-out property <bool> sup-link-enabled: false;
+    // 取消关联按钮是否可用（非 VIEW、非保存中且存在勾选行）。
+    in-out property <bool> sup-unlink-enabled: false;
 
     // 列表工具栏：新增。
     callback add-clicked();
@@ -185,6 +189,16 @@ export global LabelTplPageState {
     callback image-link-clicked();
     // 规则页签：从图生成。
     callback rulegen-clicked();
+    // 规则子表双击行查看。
+    callback rule-row-activated(int);
+    // 关联供应商子表双击行查看/编辑。
+    callback sup-row-activated(int);
+    // 关联供应商子表勾选/取消勾选指定行。
+    callback sup-row-toggled(int);
+    // 关联供应商页签：关联。
+    callback sup-link-clicked();
+    // 关联供应商页签：取消关联。
+    callback sup-unlink-clicked();
     // 详情页签切换。
     callback tpl-tab-changed(int);
 }
@@ -246,8 +260,8 @@ component ImagePathLink inherits Rectangle {
     }
 }
 
-// 子表骨架：只读多列表格（无勾选列、无分页、无排序），列与行模型由 Rust 驱动。
-// Task 17 将在此骨架上接入规则查看与关联供应商的勾选/双击交互。
+// 内存子表：只读多列表格（无分页、无排序），列与行模型由 Rust 驱动。
+// 支持双击行回调；checkbox-column >= 0 时该列渲染为行勾选框（行 selected 由 Rust 维护）。
 component SubTable inherits Rectangle {
     // 列定义。
     in property <[TableColumn]> columns;
@@ -255,8 +269,31 @@ component SubTable inherits Rectangle {
     in property <[TableRow]> rows;
     // 空态文案。
     in property <string> empty-text;
+    // 勾选列下标；-1 表示无勾选列。
+    in property <int> checkbox-column: -1;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
+
+    // 双击数据行（携带行 id）。
+    callback row-activated(int);
+    // 点击/键盘切换行勾选（携带行 id）。
+    callback row-toggled(int);
+
+    // 行无障碍名称：勾选表取名称与编码，其余表取首列文本。
+    function row-label(index: int) -> string {
+        if index >= 0 && index < root.rows.length {
+            if root.checkbox-column >= 0 {
+                if root.rows[index].cells.length > 2 {
+                    return root.rows[index].cells[2].text + " (" + root.rows[index].cells[1].text + ")";
+                }
+                return "第 " + (index + 1) + " 行";
+            }
+            if root.rows[index].cells.length > 0 {
+                return root.rows[index].cells[0].text;
+            }
+        }
+        return "第 " + (index + 1) + " 行";
+    }
 
     height: 280px;
     background: Theme.bg;
@@ -265,7 +302,7 @@ component SubTable inherits Rectangle {
     border-radius: Theme.radius-md;
     clip: true;
     accessible-role: table;
-    accessible-label: "子表";
+    accessible-label: root.checkbox-column >= 0 ? "关联供应商子表" : "规则子表";
 
     VerticalLayout {
         spacing: 0px;
@@ -282,10 +319,10 @@ component SubTable inherits Rectangle {
                 height: parent.height;
                 spacing: 0px;
 
-                for col in root.columns : Rectangle {
-                    min-width: col.min-width * 1px;
-                    preferred-width: col.min-width * 1px;
-                    horizontal-stretch: col.min-width;
+                for col[col-index] in root.columns : Rectangle {
+                    min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
+                    preferred-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
+                    horizontal-stretch: col-index == root.checkbox-column ? 0 : col.min-width;
                     clip: true;
 
                     EllipsisText {
@@ -309,7 +346,7 @@ component SubTable inherits Rectangle {
             }
         }
 
-        // 数据区：空态或只读数据行，垂直滚动。
+        // 数据区：空态或数据行，垂直滚动。
         sub-flick := Flickable {
             vertical-stretch: 1;
             interactive: true;
@@ -336,7 +373,16 @@ component SubTable inherits Rectangle {
 
                 for row[index] in root.rows : Rectangle {
                     height: 32px;
-                    background: Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg;
+                    background: row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
+                    accessible-role: list-item;
+                    accessible-label: root.row-label(index);
+
+                    // 行背景交互层：双击触发查看/编辑；位于内容下方不遮挡勾选框。
+                    row-touch := TouchArea {
+                        double-clicked => {
+                            root.row-activated(row.id);
+                        }
+                    }
 
                     HorizontalLayout {
                         x: 0;
@@ -346,21 +392,86 @@ component SubTable inherits Rectangle {
                         spacing: 0px;
 
                         for col[col-index] in root.columns : Rectangle {
-                            min-width: col.min-width * 1px;
-                            preferred-width: col.min-width * 1px;
-                            horizontal-stretch: col.min-width;
+                            min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
+                            preferred-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
+                            horizontal-stretch: col-index == root.checkbox-column ? 0 : col.min-width;
                             clip: true;
 
-                            property <TableCell> cell: col-index < row.cells.length ? row.cells[col-index] : root.empty-cell;
+                            if col-index == root.checkbox-column : Rectangle {
+                                accessible-role: checkbox;
+                                accessible-label: "选择第 " + (index + 1) + " 行";
+                                accessible-checked: row.selected;
+                                accessible-action-default => {
+                                    root.row-toggled(row.id);
+                                }
 
-                            EllipsisText {
-                                x: 8px;
-                                y: 0;
-                                width: parent.width - 16px;
-                                height: parent.height;
-                                text: cell.text;
-                                color: cell.kind == 1 ? (cell.text == "已启用" ? Theme.success : Theme.muted) : (cell.kind == 5 ? Theme.primary : Theme.text);
-                                align: cell.kind == 3 || cell.kind == 4 ? 1 : col.align;
+                                Rectangle {
+                                    x: (parent.width - 16px) / 2;
+                                    y: (parent.height - 16px) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: Theme.radius-md;
+                                    background: row.selected ? Theme.primary : Theme.bg;
+                                    border-width: row.selected ? 0px : 1px;
+                                    border-color: Theme.border;
+
+                                    if row.selected : Text {
+                                        text: "✓";
+                                        color: Theme.on-primary;
+                                        font-size: Theme.font-size-sm;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                }
+
+                                if row-check-scope.has-focus : Rectangle {
+                                    x: (parent.width - 22px) / 2;
+                                    y: (parent.height - 22px) / 2;
+                                    width: 22px;
+                                    height: 22px;
+                                    background: transparent;
+                                    border-width: 2px;
+                                    border-color: Theme.primary;
+                                    border-radius: Theme.radius-md;
+                                    accessible-role: none;
+                                }
+
+                                row-check-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        row-check-scope.focus();
+                                        root.row-toggled(row.id);
+                                    }
+                                }
+
+                                row-check-scope := FocusScope {
+                                    x: 0;
+                                    y: 0;
+                                    width: 0;
+                                    height: 0;
+                                    key-pressed(event) => {
+                                        if event.text == Key.Space || event.text == Key.Return {
+                                            root.row-toggled(row.id);
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                }
+                            }
+
+                            if col-index != root.checkbox-column : Rectangle {
+                                property <TableCell> cell: col-index < row.cells.length ? row.cells[col-index] : root.empty-cell;
+
+                                EllipsisText {
+                                    x: 8px;
+                                    y: 0;
+                                    width: parent.width - 16px;
+                                    height: parent.height;
+                                    text: cell.text;
+                                    color: cell.kind == 1 ? (cell.text == "已启用" ? Theme.success : Theme.muted) : (cell.kind == 5 ? Theme.primary : Theme.text);
+                                    align: cell.kind == 3 || cell.kind == 4 ? 1 : col.align;
+                                }
                             }
                         }
                     }
@@ -943,7 +1054,7 @@ export component LabelTplPage inherits Rectangle {
                     }
                 }
 
-                // 规则页签骨架：顶部「从图生成」+ 只读规则表。
+                // 规则页签：顶部「从图生成」+ 只读规则表（双击行查看规则详情）。
                 if LabelTplPageState.tab-index == 0 : VerticalLayout {
                     spacing: 8px;
 
@@ -965,10 +1076,13 @@ export component LabelTplPage inherits Rectangle {
                         columns: LabelTplPageState.rule-columns;
                         rows: LabelTplPageState.rule-rows;
                         empty-text: LabelTplPageState.rule-empty-text;
+                        row-activated(id) => {
+                            LabelTplPageState.rule-row-activated(id);
+                        }
                     }
                 }
 
-                // 关联供应商页签骨架：工具按钮占位（Task 17 接入）+ 只读关联表。
+                // 关联供应商页签：关联/取消关联 + 勾选/双击行关联表。
                 if LabelTplPageState.tab-index == 1 : VerticalLayout {
                     spacing: 8px;
 
@@ -978,14 +1092,20 @@ export component LabelTplPage inherits Rectangle {
                         Button {
                             text: "关联";
                             small: true;
-                            enabled: false;
+                            enabled: LabelTplPageState.sup-link-enabled;
+                            clicked => {
+                                LabelTplPageState.sup-link-clicked();
+                            }
                         }
 
                         Button {
                             text: "取消关联";
                             small: true;
                             variant: 3;
-                            enabled: false;
+                            enabled: LabelTplPageState.sup-unlink-enabled;
+                            clicked => {
+                                LabelTplPageState.sup-unlink-clicked();
+                            }
                         }
                     }
 
@@ -994,6 +1114,13 @@ export component LabelTplPage inherits Rectangle {
                         columns: LabelTplPageState.sup-columns;
                         rows: LabelTplPageState.sup-rows;
                         empty-text: LabelTplPageState.sup-empty-text;
+                        checkbox-column: 0;
+                        row-activated(id) => {
+                            LabelTplPageState.sup-row-activated(id);
+                        }
+                        row-toggled(id) => {
+                            LabelTplPageState.sup-row-toggled(id);
+                        }
                     }
                 }
             }
