@@ -27,7 +27,9 @@ use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSp
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
-use crate::pages::{StartupController, factory, field, label_tpl, license, login, sup, sup_mtrl};
+use crate::pages::{
+    StartupController, factory, field, label_tpl, license, login, sup, sup_mtrl, user,
+};
 use crate::session::Session;
 use crate::table;
 use crate::theme::{self, AccentColor};
@@ -330,6 +332,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
     sup::bind(controller);
     sup_mtrl::bind(controller);
     field::bind(controller);
+    user::bind(controller);
     label_tpl::bind(controller);
 }
 
@@ -342,6 +345,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     sup::reset_page_globals(window);
     sup_mtrl::reset_page_globals(window);
     field::reset_page_globals(window);
+    user::reset_page_globals(window);
     label_tpl::reset_page_globals(window);
 }
 
