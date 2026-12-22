@@ -59,11 +59,12 @@
 - 支持字母（大小写敏感）：
   - `y`（year-of-era，宽度 1/2/4：2 位按 2000–2099 窗口）、`u`（year）、`Y`（week-based-year，同 y 宽度语义）
   - `M`（month 1–12，宽度 1/2）、`d`（day-of-month）
-  - `H`（0–23）、`m`（0–59）、`s`（0–59）、`S`（fraction-of-second，宽度 1–9，按 fraction 解析）
+  - `H`（0–23）、`m`（0–59）、`s`（0–59）、`S`（fraction-of-second，宽度 1–9 即精确位数，宽度 ≥10 视为不支持）
   - `w`（week-of-week-based-year，**遵循源自定义周格式语义**：在 `buildWeekFormatter` 路径中 `yyyy/yy` 映射为 WEEK_BASED_YEAR，`ww/w` 映射为 ISO week，见 04 §6；通用路径下 java.time 中 `Y` 才是 week-based-year，`w` 是 week-of-week-based-year）
   - 字面量 `'...'`（`''` 表示单引号）；未加引号字母若不在支持集 → 解析失败（返回 None），与 java.time 抛 IllegalArgumentException → 落空一致。
 - 解析严格度对齐 `ResolverStyle.SMART`：日超出当月天数时钳制到当月最后一天（如 2024-02-30 → 2024-02-29）；月份/小时越界 → 失败。
-- 输出格式化：宽度补齐（2 位补零；`M/d/H` 不补零），fraction 按宽度截断/补齐。
+- `S` 宽度解析与格式化实测（JDK 25，`ofPattern` 默认 `ResolverStyle.SMART`）：解析时必须恰好消费模式宽度位数，不足（含小数点后 0 位）或超过均失败（文本解析严格度独立于 resolver style，STRICT/SMART/LENIENT 表现一致）；数值按宽度右补零为 9 位纳秒（`S` + `.5` → 500000000，`SSS` + `.123` → 123000000）。
+- 输出格式化：宽度补齐（2 位补零；`M/d/H` 不补零），fraction 按宽度截断/补齐（向下取整不四舍五入，尾零按宽度保留；纳秒 123456789 配 `SSS` → `123`，纳秒 0 配 `SSS` → `000`）。
 - 缓存：256 条，access 后 1h 过期。
 
 ### 3.2 语义函数（与 04 §6 一致）

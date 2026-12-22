@@ -524,11 +524,12 @@ fn parse_field(
             Some(pos)
         }
         FieldKind::Fraction => {
-            let (value, next) = parse_digits(chars, pos, 1, width)?;
-            let digits = next - pos;
+            // java.time 的 S 宽度即精确位数：文本解析严格度独立于 ResolverStyle，
+            // 必须恰好消费 width 位，不足或超过均解析失败；数值按宽度右补零换算为纳秒。
+            let (value, next) = parse_digits(chars, pos, width, width)?;
             let nanos = u32::try_from(value)
                 .ok()?
-                .checked_mul(10u32.pow(9 - digits as u32))?;
+                .checked_mul(10u32.pow(9 - width as u32))?;
             fields.nanos = Some(nanos);
             Some(next)
         }
@@ -774,7 +775,8 @@ fn format_field(field: &FieldToken, dt: NaiveDateTime) -> Option<String> {
             if !(1..=9).contains(&field.width) {
                 return None;
             }
-            // 取纳秒 9 位补齐字符串的前 width 位实现截断/补齐。
+            // java.time 按宽度向下取整截断（不四舍五入），不足宽度时补零；
+            // 取纳秒 9 位零填充字符串的前 width 位可同时满足截断与补齐。
             let full = format!("{:09}", dt.nanosecond());
             Some(full.chars().take(field.width).collect())
         }
@@ -1032,6 +1034,130 @@ mod tests {
         assert_eq!(
             format_dt(dt(2024, 3, 5, 0, 0, 0, 0), "yyMMdd"),
             Some("240305".to_string())
+        );
+    }
+
+    #[test]
+    fn should_format_fraction_with_exact_pattern_width() {
+        // 纳秒为 0 时按模式宽度补零（JDK 25 实测 S 宽度即输出位数）。
+        let zero = dt(2024, 1, 5, 8, 3, 4, 0);
+        assert_eq!(format_dt(zero, "S"), Some("0".to_string()));
+        assert_eq!(format_dt(zero, "SS"), Some("00".to_string()));
+        assert_eq!(format_dt(zero, "SSS"), Some("000".to_string()));
+        assert_eq!(format_dt(zero, "SSSSSSSSS"), Some("000000000".to_string()));
+        // 纳秒 123456789：按宽度截断（向下取整，不四舍五入）。
+        let full = dt(2024, 1, 5, 8, 3, 4, 123_456_789);
+        assert_eq!(format_dt(full, "S"), Some("1".to_string()));
+        assert_eq!(format_dt(full, "SS"), Some("12".to_string()));
+        assert_eq!(format_dt(full, "SSS"), Some("123".to_string()));
+        assert_eq!(format_dt(full, "SSSS"), Some("1234".to_string()));
+        assert_eq!(format_dt(full, "SSSSSS"), Some("123456".to_string()));
+        assert_eq!(format_dt(full, "SSSSSSSSS"), Some("123456789".to_string()));
+        // 尾零按宽度保留：纳秒 120000000 配 SSS 为 120、配 SSSS 为 1200。
+        let trailing = dt(2024, 1, 5, 8, 3, 4, 120_000_000);
+        assert_eq!(format_dt(trailing, "SSS"), Some("120".to_string()));
+        assert_eq!(format_dt(trailing, "SSSS"), Some("1200".to_string()));
+        assert_eq!(
+            format_dt(trailing, "SSSSSSSSS"),
+            Some("120000000".to_string())
+        );
+        assert_eq!(
+            format_dt(dt(2024, 1, 5, 8, 3, 4, 123_000_000), "SSSSSS"),
+            Some("123000".to_string())
+        );
+        // 宽度 10 超出 java.time 的 S 支持上限（1–9），视为不支持的模式。
+        assert_eq!(format_dt(full, "SSSSSSSSSS"), None);
+    }
+
+    #[test]
+    fn should_parse_fraction_with_exact_pattern_width() {
+        // S：恰好 1 位，按 1 位小数右补零到纳秒。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.S", "2024-01-05 08:03:04.5"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 500_000_000))
+        );
+        // 不足宽度（含小数点后 0 位）与超过宽度均拒绝。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.S", "2024-01-05 08:03:04."),
+            None
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.S", "2024-01-05 08:03:04.55"),
+            None
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.S", "2024-01-05 08:03:04"),
+            None
+        );
+        // SS：恰好 2 位。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SS", "2024-01-05 08:03:04.12"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 120_000_000))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SS", "2024-01-05 08:03:04.1"),
+            None
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SS", "2024-01-05 08:03:04.123"),
+            None
+        );
+        // SSS：恰好 3 位；前导零与全零都可解析。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.123"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 123_000_000))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.005"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 5_000_000))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.000"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 0))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.1"),
+            None
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.12"),
+            None
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSS", "2024-01-05 08:03:04.1234"),
+            None
+        );
+        // SSSSSS：恰好 6 位，按微秒精度右补零到纳秒。
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSSSSS", "2024-01-05 08:03:04.123456"),
+            Some(dt(2024, 1, 5, 8, 3, 4, 123_456_000))
+        );
+        assert_eq!(
+            parse_and_normalize("yyyy-MM-dd HH:mm:ss.SSSSSS", "2024-01-05 08:03:04.123"),
+            None
+        );
+        // SSSSSSSSS：恰好 9 位，完整纳秒；超过 9 位拒绝。
+        assert_eq!(
+            parse_and_normalize(
+                "yyyy-MM-dd HH:mm:ss.SSSSSSSSS",
+                "2024-01-05 08:03:04.123456789"
+            ),
+            Some(dt(2024, 1, 5, 8, 3, 4, 123_456_789))
+        );
+        assert_eq!(
+            parse_and_normalize(
+                "yyyy-MM-dd HH:mm:ss.SSSSSSSSS",
+                "2024-01-05 08:03:04.1234567891"
+            ),
+            None
+        );
+        // 宽度 10 超出支持范围，模式编译即失败。
+        assert_eq!(
+            parse_and_normalize(
+                "yyyy-MM-dd HH:mm:ss.SSSSSSSSSS",
+                "2024-01-05 08:03:04.1234567890"
+            ),
+            None
         );
     }
 
