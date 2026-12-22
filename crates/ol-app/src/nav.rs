@@ -88,6 +88,21 @@ impl PageId {
             PageId::SystemConfig => "系统配置",
         }
     }
+
+    /// 判断页面是否仅管理员可访问。
+    pub fn is_admin_only(self) -> bool {
+        matches!(self, Self::UserManage | Self::DatabaseQuery)
+    }
+}
+
+/// 判断指定角色能否访问目标页面。
+///
+/// 形参 `role`：当前登录角色；
+/// 形参 `page`：待访问的页面。
+///
+/// 管理员可访问全部页面，操作员只能访问非管理员专属页面。
+pub fn can_access(role: Role, page: PageId) -> bool {
+    role == Role::Admin || !page.is_admin_only()
 }
 
 /// 导航树中的一个页面节点。
@@ -97,8 +112,6 @@ pub struct NavItem {
     pub page: PageId,
     /// 页面标题。
     pub title: &'static str,
-    /// 是否仅管理员可见。
-    pub admin_only: bool,
 }
 
 /// 构建按角色过滤后的导航树。
@@ -112,17 +125,14 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
         NavItem {
             page: PageId::UserManage,
             title: "用户管理",
-            admin_only: true,
         },
         NavItem {
             page: PageId::DatabaseQuery,
             title: "数据库查询",
-            admin_only: true,
         },
         NavItem {
             page: PageId::SystemConfig,
             title: "系统配置",
-            admin_only: false,
         },
     ];
 
@@ -133,32 +143,26 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
                 NavItem {
                     page: PageId::OcrMatch,
                     title: "识别中心",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::OcrLabelTpl,
                     title: "标签模板",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::OcrLabelSup,
                     title: "供应商管理",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::OcrLabelSupMtrl,
                     title: "供应商物料",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::OcrLabelField,
                     title: "目标字段",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::OcrLog,
                     title: "识别日志",
-                    admin_only: false,
                 },
             ],
         ),
@@ -168,12 +172,10 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
                 NavItem {
                     page: PageId::PrinterTpl,
                     title: "打印模板",
-                    admin_only: false,
                 },
                 NavItem {
                     page: PageId::PrinterQuery,
                     title: "打印机查询",
-                    admin_only: false,
                 },
             ],
         ),
@@ -181,7 +183,7 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
             "系统管理",
             system_items
                 .into_iter()
-                .filter(|item| role == Role::Admin || !item.admin_only)
+                .filter(|item| can_access(role, item.page))
                 .collect(),
         ),
     ]
@@ -213,7 +215,7 @@ pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'sta
 mod tests {
     use ol_core::model::Role;
 
-    use super::{NavItem, PageId, nav_tree, search_items};
+    use super::{NavItem, PageId, can_access, nav_tree, search_items};
 
     /// 从导航树中取出指定分组。
     fn group<'a>(tree: &'a [(&'static str, Vec<NavItem>)], title: &str) -> &'a [NavItem] {
@@ -233,7 +235,7 @@ mod tests {
         assert_eq!(system.len(), 1);
         assert_eq!(system[0].page, PageId::SystemConfig);
         assert_eq!(system[0].title, "系统配置");
-        assert!(!system[0].admin_only);
+        assert!(!PageId::SystemConfig.is_admin_only());
         let operator_pages: Vec<_> = tree
             .iter()
             .flat_map(|(_, items)| items.iter().map(|item| item.page))
@@ -274,9 +276,9 @@ mod tests {
         assert_eq!(system[0].page, PageId::UserManage);
         assert_eq!(system[1].page, PageId::DatabaseQuery);
         assert_eq!(system[2].page, PageId::SystemConfig);
-        assert!(system[0].admin_only);
-        assert!(system[1].admin_only);
-        assert!(!system[2].admin_only);
+        assert!(PageId::UserManage.is_admin_only());
+        assert!(PageId::DatabaseQuery.is_admin_only());
+        assert!(!PageId::SystemConfig.is_admin_only());
     }
 
     #[test]
@@ -307,5 +309,45 @@ mod tests {
                 .iter()
                 .any(|(_, page, _)| *page == PageId::UserManage)
         );
+    }
+
+    #[test]
+    fn should_check_page_access_by_role() {
+        for page in PageId::ALL {
+            assert!(can_access(Role::Admin, page));
+        }
+        assert!(can_access(Role::Operator, PageId::OcrMatch));
+        assert!(can_access(Role::Operator, PageId::SystemConfig));
+        assert!(!can_access(Role::Operator, PageId::UserManage));
+        assert!(!can_access(Role::Operator, PageId::DatabaseQuery));
+
+        let admin_only: Vec<_> = PageId::ALL
+            .into_iter()
+            .filter(|page| page.is_admin_only())
+            .collect();
+        assert_eq!(admin_only, vec![PageId::UserManage, PageId::DatabaseQuery]);
+    }
+
+    #[test]
+    fn should_filter_navigation_and_search_by_same_access_rule() {
+        for role in [Role::Admin, Role::Operator] {
+            for (_, items) in nav_tree(role) {
+                assert!(items.iter().all(|item| can_access(role, item.page)));
+            }
+            assert!(
+                search_items(role, "")
+                    .iter()
+                    .all(|(_, page, _)| can_access(role, *page))
+            );
+        }
+
+        // 操作员不可见管理员专属页，但保留系统配置入口。
+        let operator_pages: Vec<_> = search_items(Role::Operator, "")
+            .into_iter()
+            .map(|(_, page, _)| page)
+            .collect();
+        assert!(!operator_pages.contains(&PageId::UserManage));
+        assert!(!operator_pages.contains(&PageId::DatabaseQuery));
+        assert!(operator_pages.contains(&PageId::SystemConfig));
     }
 }

@@ -1,5 +1,7 @@
 //! 领域模型：用户角色、窗口关闭行为与用户实体。
 
+use std::fmt;
+
 /// 用户角色，存储值使用枚举名称 `ADMIN`/`OPERATOR`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -64,7 +66,7 @@ pub fn close_action_from_key(s: Option<&str>) -> Option<CloseAction> {
 }
 
 /// 用户实体，字段取自 `users` 表（审计时间列用于界面展示）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct User {
     /// 自增主键。
     pub id: i64,
@@ -84,9 +86,29 @@ pub struct User {
     pub updated_at: String,
 }
 
+/// 手写调试输出：密码哈希属于敏感凭据，固定以 `<redacted>` 代替。
+impl fmt::Debug for User {
+    /// 格式化用户实体，其余字段保持常规调试输出。
+    ///
+    /// 形参 `self`：待格式化的用户实体；
+    /// 形参 `f`：调试格式化器。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("User")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("password_hash", &"<redacted>")
+            .field("role", &self.role)
+            .field("enabled", &self.enabled)
+            .field("login_time", &self.login_time)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CloseAction, Role, close_action_from_key};
+    use super::{CloseAction, Role, User, close_action_from_key};
 
     #[test]
     fn should_parse_role_and_render_storage_names() {
@@ -114,5 +136,27 @@ mod tests {
             close_action_from_key(Some(" Exit ")),
             Some(CloseAction::Exit)
         );
+    }
+
+    #[test]
+    fn should_redact_password_hash_in_user_debug_output() {
+        let user = User {
+            id: 7,
+            username: "admin".to_owned(),
+            password_hash: "$2b$12$super-secret-hash".to_owned(),
+            role: Role::Admin,
+            enabled: true,
+            login_time: None,
+            created_at: "2026-12-20 10:00:00".to_owned(),
+            updated_at: "2026-12-21 10:00:00".to_owned(),
+        };
+
+        let debug = format!("{user:?}");
+
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains("$2b$12$super-secret-hash"));
+        // 其余字段保持正常输出，便于诊断。
+        assert!(debug.contains("admin"));
+        assert!(debug.contains("Admin"));
     }
 }

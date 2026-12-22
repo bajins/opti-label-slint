@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use ol_core::model::CloseAction;
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Weak};
+use tracing::{error, warn};
 
 use crate::close_handler::{CloseDecision, CloseInput, decide_close, decide_close_with_tray};
 use crate::context::SystemConfigCell;
@@ -87,7 +88,7 @@ impl AppState {
             return;
         };
         if let Err(error) = service.set_close_action(action) {
-            eprintln!("保存关闭行为失败：{error}");
+            warn!("保存关闭行为失败：{error}");
         }
     }
 }
@@ -313,12 +314,12 @@ pub fn show_main_window(window: &AppWindow) {
     let api = window.window();
     api.set_minimized(false);
     if let Err(error) = window.show() {
-        eprintln!("显示主窗口失败：{error}");
+        error!("显示主窗口失败：{error}");
         return;
     }
     match native_window::window_hwnd(api) {
         Ok(hwnd) => native_window::focus_window(hwnd),
-        Err(error) => eprintln!("获取窗口句柄失败，无法聚焦主窗口：{error}"),
+        Err(error) => warn!("获取窗口句柄失败，无法聚焦主窗口：{error}"),
     }
 }
 
@@ -341,7 +342,7 @@ fn toggle_pinned(window: &AppWindow, state: &AppState) {
     if let Some(hwnd) = state.hwnd.get()
         && let Err(error) = native_window::set_always_on_top(hwnd, pinned)
     {
-        eprintln!("切换窗口置顶失败：{error}");
+        warn!("切换窗口置顶失败：{error}");
     }
 }
 
@@ -382,7 +383,7 @@ fn apply_close_decision(window: &AppWindow, decision: CloseDecision) -> CloseReq
         CloseDecision::HideToTray => match window.hide() {
             Ok(()) => CloseRequestResponse::HideWindow,
             Err(error) => {
-                eprintln!("隐藏到托盘失败，转为退出确认：{error}");
+                warn!("隐藏到托盘失败，转为退出确认：{error}");
                 apply_close_decision(window, decide_close(CloseInput::HideFailed, None))
             }
         },
@@ -419,7 +420,7 @@ fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
     // 记录并持久化关闭行为，然后立即隐藏窗口。
     state.persist_close_action(CloseAction::HideToTray);
     if let Err(error) = window.hide() {
-        eprintln!("隐藏到托盘失败，转为退出确认：{error}");
+        warn!("隐藏到托盘失败，转为退出确认：{error}");
         let fallback = decide_close(CloseInput::HideFailed, state.close_action.get());
         let _ = apply_close_decision(window, fallback);
     }
@@ -450,7 +451,7 @@ fn attempt_native_behaviors(
                 if state.pinned.get()
                     && let Err(error) = native_window::set_always_on_top(hwnd, true)
                 {
-                    eprintln!("恢复窗口置顶状态失败：{error}");
+                    warn!("恢复窗口置顶状态失败：{error}");
                 }
             }
         }
@@ -460,6 +461,6 @@ fn attempt_native_behaviors(
                 attempt_native_behaviors(weak, state, min_width, min_height, attempt + 1);
             });
         }
-        Err(error) => eprintln!("安装无边框窗口行为失败：{error}"),
+        Err(error) => error!("安装无边框窗口行为失败：{error}"),
     }
 }

@@ -14,6 +14,7 @@ use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{Role, User};
 use open::that as open_url;
 use slint::{ComponentHandle, ModelRc, VecModel};
+use tracing::{error, warn};
 
 use crate::app::{AppWindow, NavRow, PAGE_PLACEHOLDER, SearchResult, show_main_window};
 use crate::context::AppContext;
@@ -44,6 +45,33 @@ impl ShellState {
             current_page: None,
             cache: HashMap::new(),
         }
+    }
+
+    /// 校验权限后设置当前页面；越权页面不会写入状态。
+    ///
+    /// 形参 `page`：待设置的页面。
+    ///
+    /// 返回 `true` 表示页面已生效；`false` 表示角色无权访问且当前页面保持不变。
+    pub fn set_current_page(&mut self, page: PageId) -> bool {
+        if !nav::can_access(self.role, page) {
+            return false;
+        }
+        self.current_page = Some(page);
+        true
+    }
+
+    /// 记录一次页面切换：权限校验通过后更新当前页并写入页面缓存。
+    ///
+    /// 形参 `page`：待切换的页面。
+    ///
+    /// 返回 `true` 表示切换成功；`false` 表示越权被拒绝，状态保持不变。
+    pub fn select_page(&mut self, page: PageId) -> bool {
+        if !self.set_current_page(page) {
+            return false;
+        }
+        // P0 只记录访问过的页面；后续由各业务页把实例放入缓存。
+        self.cache.insert(page, ());
+        true
     }
 
     /// 清空当前页面与页面缓存；角色保留到下次登录重建。
@@ -149,7 +177,8 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     {
         let mut state = controller.shell.borrow_mut();
         *state = ShellState::for_role(user.role);
-        state.current_page = Some(PageId::OcrMatch);
+        // 默认页经同一权限入口设置，避免恢复路径留下越权页。
+        state.set_current_page(PageId::OcrMatch);
     }
     *controller.nav_expanded.borrow_mut() = vec![true; nav::nav_tree(user.role).len()];
 
@@ -231,9 +260,15 @@ fn select_page(controller: &Rc<StartupController>, page: i32) {
     };
     {
         let mut state = controller.shell.borrow_mut();
-        state.current_page = Some(page);
-        // P0 只记录访问过的页面；后续由各业务页把实例放入缓存。
-        state.cache.insert(page, ());
+        // 界面回调不可信：越权页面保持当前页与缓存不变，仅记录告警。
+        if !state.select_page(page) {
+            warn!(
+                "拒绝越权页面切换：角色 {} 无权访问「{}」",
+                state.role.as_str(),
+                page.title()
+            );
+            return;
+        }
     }
     window.set_shell_current_page(page.index());
     window.set_shell_page_title(page.title().into());
@@ -297,7 +332,7 @@ fn apply_theme(controller: &Rc<StartupController>, dark: bool, accent_index: i32
     window.set_shell_theme_dark(preferences.dark);
     window.set_shell_theme_accent(preferences.accent.index());
     if let Err(error) = theme::save_preferences(&controller.context.data_dir, &preferences) {
-        eprintln!("保存主题偏好失败：{error}");
+        warn!("保存主题偏好失败：{error}");
     }
 }
 
@@ -310,7 +345,7 @@ fn open_homepage(controller: &Rc<StartupController>) {
         return;
     }
     if let Err(error) = open_url(homepage) {
-        eprintln!("打开应用主页失败：{error}");
+        warn!("打开应用主页失败：{error}");
     }
 }
 
@@ -429,13 +464,13 @@ fn take_screenshot(controller: &Rc<StartupController>) {
     let buffer = match window.window().take_snapshot() {
         Ok(buffer) => buffer,
         Err(error) => {
-            eprintln!("截图失败：{error}");
+            error!("截图失败：{error}");
             return;
         }
     };
     let (width, height) = (buffer.width(), buffer.height());
     let Some(image) = RgbaImage::from_raw(width, height, buffer.as_bytes().to_vec()) else {
-        eprintln!("截图数据格式无效");
+        error!("截图数据格式无效");
         return;
     };
 
@@ -449,7 +484,7 @@ fn take_screenshot(controller: &Rc<StartupController>) {
         return;
     };
     if let Err(error) = image.save_with_format(&path, ImageFormat::Png) {
-        eprintln!("保存截图失败：{error}");
+        error!("保存截图失败：{error}");
     }
 }
 
@@ -506,5 +541,48 @@ mod tests {
         assert!(state.current_page.is_none());
         assert!(state.cache.is_empty());
         assert_eq!(state.role, Role::Operator);
+    }
+
+    #[test]
+    fn should_reject_admin_page_when_operator_selects() {
+        let mut state = ShellState::for_role(Role::Operator);
+        assert!(state.select_page(PageId::OcrMatch));
+
+        assert!(!state.select_page(PageId::UserManage));
+
+        assert_eq!(state.current_page, Some(PageId::OcrMatch));
+        assert!(!state.cache.contains_key(&PageId::UserManage));
+    }
+
+    #[test]
+    fn should_allow_admin_pages_when_admin_selects() {
+        let mut state = ShellState::for_role(Role::Admin);
+
+        assert!(state.select_page(PageId::UserManage));
+        assert!(state.select_page(PageId::DatabaseQuery));
+
+        assert_eq!(state.current_page, Some(PageId::DatabaseQuery));
+        assert!(state.cache.contains_key(&PageId::UserManage));
+        assert!(state.cache.contains_key(&PageId::DatabaseQuery));
+    }
+
+    #[test]
+    fn should_allow_operator_to_select_system_config() {
+        let mut state = ShellState::for_role(Role::Operator);
+
+        assert!(state.select_page(PageId::SystemConfig));
+
+        assert_eq!(state.current_page, Some(PageId::SystemConfig));
+    }
+
+    #[test]
+    fn should_not_leave_unauthorized_page_on_current_page_set() {
+        let mut state = ShellState::for_role(Role::Operator);
+        assert!(!state.set_current_page(PageId::DatabaseQuery));
+        assert!(state.current_page.is_none());
+
+        assert!(state.set_current_page(PageId::OcrMatch));
+        assert!(!state.set_current_page(PageId::UserManage));
+        assert_eq!(state.current_page, Some(PageId::OcrMatch));
     }
 }

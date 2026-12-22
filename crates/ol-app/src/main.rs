@@ -25,6 +25,7 @@ use ol_core::fingerprint::collect_hardware_fingerprint;
 use ol_core::logging::init_logging;
 use ol_core::single_instance::{InstanceError, try_acquire};
 use slint::ComponentHandle;
+use tracing::warn;
 
 use app::{AppWindowUi, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PAGE_LOADING, PAGE_STARTUP_ERROR};
 use context::build_context;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            // 最外层兜底：日志可能尚未初始化或初始化失败，标准错误是唯一可靠出口。
             eprintln!("启动失败：{error}");
             ExitCode::FAILURE
         }
@@ -53,6 +55,7 @@ fn run() -> Result<(), slint::PlatformError> {
     let data_dir = PathBuf::from(DATA_DIR);
     // 日志初始化失败不阻断启动：界面仍可运行，错误输出到标准错误流。
     if let Err(error) = init_logging(&PathBuf::from(LOG_DIR), false) {
+        // 日志初始化失败时订阅者未就绪，只能用标准错误报告原因。
         eprintln!("初始化日志失败：{error}");
     }
 
@@ -160,7 +163,7 @@ fn install_tray(ui: &AppWindowUi) -> Option<tray::Tray> {
                 app::show_main_window(&window);
             }
         }) {
-            eprintln!("恢复主窗口失败：{error}");
+            warn!("恢复主窗口失败：{error}");
         }
     };
     // 菜单「退出」按托盘退出语义直接结束进程，不经过关闭行为弹窗。
