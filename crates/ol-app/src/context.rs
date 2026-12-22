@@ -29,7 +29,6 @@ use crate::tasks::{SessionEpoch, TaskRunner};
 pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
 
 /// 配置域业务服务集合：与认证服务在同一次服务初始化中装配。
-#[allow(dead_code)] // 各服务字段由任务 13–20 的页面读取，接入完成后移除本临时 allow。
 pub struct ConfigServices {
     /// 标签模板服务。
     pub tpl: Arc<OcrLabelTplService>,
@@ -66,7 +65,6 @@ pub struct AppContext {
     /// 文件夹监控端口；P1 使用未接入占位实现。
     pub watch_port: Arc<dyn FolderWatchPort>,
     /// 打印机枚举端口；P1 使用空占位实现。
-    #[allow(dead_code)] // 由任务 20 的系统配置页读取，接入完成后移除本临时 allow。
     pub printer_lister: Arc<dyn PrinterLister>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,

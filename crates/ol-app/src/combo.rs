@@ -3,8 +3,6 @@
 //! 过滤与查找与界面无关，供可搜索下拉与供应商选择控件复用；匹配语义复用
 //! `javacompat` 中的忽略大小写包含判断。
 
-#![allow(dead_code)] // 生产路径由任务 13/14/17/19 接入，接入后必须移除本临时 allow。
-
 use ol_core::javacompat::str::contains_ignore_case;
 use ol_core::model::OcrLabelSup;
 

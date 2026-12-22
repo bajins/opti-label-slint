@@ -10,10 +10,6 @@ pub const MIN_ZOOM: f32 = 1.0;
 /// 最大缩放倍率。
 pub const MAX_ZOOM: f32 = 5.0;
 
-/// 滚轮缩放步进倍率（Slint 界面按相同步进发起请求，Rust 侧保留契约常量供校验）。
-#[allow(dead_code)]
-pub const ZOOM_STEP: f32 = 1.15;
-
 /// 计算 contain 适配的基础缩放：视口宽 85% / 高 78% 内完整显示，小图不放大（上限 1.0）。
 ///
 /// 形参 `view`：视口宽高（像素）；
@@ -118,7 +114,10 @@ impl PreviewState {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ZOOM, MIN_ZOOM, PreviewState, ZOOM_STEP, fit_scale};
+    use super::{MAX_ZOOM, MIN_ZOOM, PreviewState, fit_scale};
+
+    /// 滚轮缩放步进倍率，与 Slint `ImagePreviewDialog` 发起的倍率保持一致。
+    const ZOOM_STEP: f32 = 1.15;
 
     /// 测试用视口尺寸。
     const VIEW: (f32, f32) = (1000.0, 800.0);

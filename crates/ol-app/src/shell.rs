@@ -1175,7 +1175,7 @@ mod tests {
 
         reset_dialog_state(&mut dialogs, &mut preview);
 
-        assert!(dialogs.stack.is_empty());
+        assert!(dialogs.stack.top().is_none());
         assert!(dialogs.pending_confirm.is_none());
         assert!(!confirm_executed.get(), "挂起的确认回调应被丢弃而不是执行");
         assert_eq!(preview, PreviewState::new());

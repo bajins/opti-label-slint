@@ -15,25 +15,11 @@ import { NavRow } from "layout/sidebar.slint";
 import { TitleBar } from "widgets/title_bar.slint";
 import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
-import { Input } from "widgets/input.slint";
-import { CheckBox } from "widgets/checkbox.slint";
-import { TextArea } from "widgets/text_area.slint";
-import { ComboBox } from "widgets/combo_box.slint";
-import { SearchableComboBox } from "widgets/searchable_combo.slint";
-import { Tabs } from "widgets/tabs.slint";
-import { PopupMenu } from "widgets/context_menu.slint";
-import { ToastHost, ToastState } from "widgets/toast_host.slint";
+import { ToastState } from "widgets/toast_host.slint";
 export { ToastState }
-import { DialogHost, DialogState } from "widgets/dialog_host.slint";
+import { DialogState } from "widgets/dialog_host.slint";
 export { DialogState }
-import { MessageDialog } from "dialogs/message_dialog.slint";
-import { FormDialogFrame } from "dialogs/form_dialog_frame.slint";
-import { ImagePreviewDialog } from "dialogs/image_preview_dialog.slint";
-import { AboutDialog } from "dialogs/about_dialog.slint";
-import { RuleGenPlaceholderDialog } from "dialogs/rulegen_placeholder_dialog.slint";
-import { Splitter } from "widgets/splitter.slint";
-import { EllipsisText } from "widgets/ellipsis_text.slint";
-import { PaginatedTableView, TableColumn, TableCell, TableRow, TableMenuState } from "widgets/paginated_table.slint";
+import { TableColumn, TableCell, TableRow, TableMenuState } from "widgets/paginated_table.slint";
 export { TableColumn, TableCell, TableRow, TableMenuState }
 import { SupPageState, SupFormState } from "pages/sup.slint";
 export { SupPageState, SupFormState }
@@ -354,7 +340,7 @@ export component AppWindow inherits Window {
     // 最大化/还原按钮点击。
     callback maximize();
     // 关闭按钮点击。
-    callback close();
+    callback request-close();
     // 根轮询：回收后台任务结果并驱动通知过期，对所有页面持续生效。
     callback app-poll-tasks();
     // 标题栏拖动。
@@ -448,7 +434,7 @@ export component AppWindow inherits Window {
                 root.maximize();
             }
             close => {
-                root.close();
+                root.request-close();
             }
             drag => {
                 root.drag();
@@ -665,7 +651,7 @@ export component AppWindow inherits Window {
                     root.maximize();
                 }
                 close => {
-                    root.close();
+                    root.request-close();
                 }
                 drag => {
                     root.drag();
@@ -717,197 +703,6 @@ export component AppWindow inherits Window {
                     }
                     cancelled => {
                         root.confirm-exit-cancel();
-                    }
-                }
-            }
-        }
-    }
-
-    // 编译期探针：page 为 -1 时实例化基础控件与浮层组件，保证控件始终参与编译但永不显示。
-    if page == -1 : Rectangle {
-        property <MessageData> probe-message: {
-            variant: 0,
-            title: "",
-            message: "",
-            detail: "",
-            detail-visible: false,
-            detail-toggle-visible: false,
-            confirm-text: "",
-            cancel-text: "",
-            cancel-visible: false,
-            banner: "",
-            banner-visible: false,
-            danger: false,
-        };
-        property <AboutData> probe-about: {
-            app-name: "",
-            version: "",
-            os: "",
-            rust-version: "",
-            license-status: "",
-            expiry: "",
-            first-install: "",
-        };
-
-        Button {
-            text: "probe";
-        }
-        Input {
-            read-only: true;
-            edited(text) => {
-                debug(text);
-            }
-        }
-        CheckBox {
-            text: "probe";
-            toggled(checked) => {
-                debug(checked);
-            }
-        }
-        TextArea {
-            text: "probe";
-            placeholder: "probe";
-            label: "probe";
-            read-only: true;
-        }
-        ComboBox {
-            items: [{ value: "probe", label: "probe" }];
-            selected-index: 0;
-            placeholder: "probe";
-            label: "probe";
-            selected(index) => {
-                debug(index);
-            }
-        }
-        SearchableComboBox {
-            items: [{ value: "probe", label: "probe" }];
-            text: "probe";
-            placeholder: "probe";
-            label: "probe";
-            open: false;
-            editor-read-only: true;
-            query-changed(query) => {
-                debug(query);
-            }
-            selected(index) => {
-                debug(index);
-            }
-            open-changed(open) => {
-                debug(open);
-            }
-        }
-        Tabs {
-            tabs: ["probe"];
-            current: 0;
-            changed(index) => {
-                debug(index);
-            }
-        }
-        PopupMenu {
-            items: [{ label: "probe", enabled: true }];
-            x: 0px;
-            y: 0px;
-            selected: 0;
-            select(index) => {
-                debug(index);
-            }
-            close => {
-                debug("close");
-            }
-        }
-        ToastHost {
-        }
-        Splitter {
-            ratio: 0.3;
-            direction: 0;
-            ratio-changed(ratio) => {
-                debug(ratio);
-            }
-        }
-        EllipsisText {
-            text: "probe";
-            align: 0;
-        }
-        PaginatedTableView {
-            width: 640px;
-            height: 360px;
-            columns: [{ key: "probe", title: "probe", min-width: 80, align: 0, kind: 0, sortable: true }];
-            rows: [{ id: 1, selected: false, cells: [{ text: "probe", kind: 0 }] }];
-            total-elements: 0;
-            page-index: 0;
-            page-size: 20;
-            total-pages: 1;
-            selection-text: "未选中";
-            select-all-state: 0;
-            sort-key: "";
-            sort-asc: true;
-            loading: false;
-            empty-text: "暂无数据";
-            allow-edit: true;
-            allow-copy: true;
-            edit-label: "编辑";
-            copy-label: "复制";
-            row-height: 32px;
-            select-row(id) => {
-                debug(id);
-            }
-            select-all => {
-                debug("select-all");
-            }
-            sort-requested(key) => {
-                debug(key);
-            }
-            page-requested(page) => {
-                debug(page);
-            }
-            page-size-changed(size) => {
-                debug(size);
-            }
-            jump-requested(text) => {
-                debug(text);
-            }
-            row-view(id) => {
-                debug(id);
-            }
-            row-edit(id) => {
-                debug(id);
-            }
-            row-copy(id) => {
-                debug(id);
-            }
-            cell-link-clicked(row, column) => {
-                debug(row);
-                debug(column);
-            }
-        }
-        Card {
-        }
-        DialogHost {
-            MessageDialog {
-            }
-            ImagePreviewDialog {
-            }
-            AboutDialog {
-            }
-            RuleGenPlaceholderDialog {
-            }
-            frame := FormDialogFrame {
-                title: "probe";
-                error-text: "probe";
-                confirm => {
-                    debug("confirm");
-                }
-                cancel => {
-                    debug("cancel");
-                }
-                edit-requested => {
-                    debug("edit");
-                }
-                Input {
-                    text: "probe";
-                    read-only: true;
-                    accepted => {
-                        frame.default-action();
                     }
                 }
             }

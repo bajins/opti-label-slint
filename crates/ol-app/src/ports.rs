@@ -8,7 +8,6 @@ use std::path::Path;
 use ol_core::error::AppError;
 
 /// 文件夹监控端口：启动/停止对指定目录树的递归监控。
-#[allow(dead_code)] // 监控启停查询由任务 20 的系统配置页消费，接入完成后移除本临时 allow。
 pub trait FolderWatchPort: Send + Sync {
     /// 返回当前是否正在监控。
     fn is_watching(&self) -> bool;
@@ -43,7 +42,6 @@ impl FolderWatchPort for UnavailableFolderWatch {
 }
 
 /// 打印机枚举端口：列出系统可用打印机名称。
-#[allow(dead_code)] // 枚举列表由任务 20 的系统配置页消费，接入完成后移除本临时 allow。
 pub trait PrinterLister: Send + Sync {
     /// 返回系统可用打印机名称列表。
     fn list_printer_names(&self) -> Vec<String>;

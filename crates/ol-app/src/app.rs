@@ -189,7 +189,7 @@ impl AppWindowUi {
         {
             let weak = weak.clone();
             let state = Rc::clone(&self.state);
-            self.window.on_close(move || {
+            self.window.on_request_close(move || {
                 if let Some(window) = weak.upgrade() {
                     let _ = request_close(&window, &state);
                 }

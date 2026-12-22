@@ -21,7 +21,8 @@
 > - **识别日志**：详情对 qrcode_result/matched_data 做显示层转义（`\x{XX}`）；删除确认与成功 toast。
 > - **Toolbar 补齐**：OcrLabelSupMtrlView（新增/导入/模板/删除/关键字 `编码/名称`/查询）；OcrLabelFieldView（新增/删除、查看态审计行、可切编辑）。
 > - **DevTools 按钮**：替换为「诊断」入口（显示日志路径/版本/API 状态），非 ADMIN 隐藏。
-> - **会话域**：登出/授权到期销毁主窗口、页面缓存与编辑态；导航树按新会话角色重建（见 `06-ui-capabilities.md` §9）。
+> - **会话域**：登出/授权到期采用单窗口清空全部会话态（页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`、`watch_port.stop()`），不销毁重建窗口；导航树按新会话角色重建（见 `06-ui-capabilities.md` §9）。
+> - **P1 裁决（配置域，2026-12-21）**：页面切换淡入由原 500 毫秒调整为 150–300ms（实现 200ms）；导航搜索匹配标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母（Rust 使用 `pinyin`，未包含源 Java 全限定类名）；弹窗按钮顺序为从左到右确认/编辑在前、取消/关闭在后，危险确认危险按钮在左、取消在右且取消为默认/初始焦点，查看可编辑 Enter=编辑，ImagePreview `persistent=true` 仅头部关闭按钮可关闭（Esc/遮罩不关闭）；供应商物料库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 按行级错误阻止整批导入（见 A5）；可空文本仅零长度空串写 NULL，表达式/标识/特征不 trim（见 A5）。
 > - **快捷键/UI 缩放/控件契约**：见 `06-ui-capabilities.md`。
 > - **从图生成工作台**：见 `07-rulegen-workbench.md`（footer 为 测试/恢复/添加/取消/确认；viewOnly 仅 测试+关闭）。
 
@@ -76,8 +77,9 @@
 - **AuthService**: authenticate 需存在且 enabled 且 BCrypt 匹配，成功写 loginTime=now；createUser 用户名已存在抛 `用户名已存在`，默认 enabled=true。
 - **UserService**: updateUser：不存在→`用户不存在`；改名重复→`用户名已存在`；禁用时：不能禁用自己（`不能禁用当前登录用户`）、不能禁用最后一个启用 ADMIN（`不能禁用最后一个启用的管理员`）；密码 null/空白不改，否则 BCrypt。toggleEnabled 同保护。deleteUsers：含当前用户→`不能删除当前登录用户`；会清空启用 ADMIN→`不能删除最后一个启用的管理员`。
 - **OcrLabelTplService.save**：① code 全局唯一 `模板编码 "x" 已存在`；② 规则 targetField 非空且模板内唯一（`规则目标字段不能为空` / `模板下目标字段 "x" 重复,同一模板内目标字段必须唯一`）；③ 关联 sup 非空且模板内 sup.id 不重复（`关联供应商不能为空` / `供应商"x"重复关联,同一模板下同一供应商只能关联一次`）；④ 规则集签名全局唯一：头部 `[ocrMatchRule,qrcodeMatchRule]` + 每条规则四元组 `(targetField,ocrExpression,escapeExpression,qrcodeExpression)` 字典序排序（含禁用规则，null→""，不 trim），空规则且无主规则跳过；与其它模板签名相等→`规则集(主规则+规则提取配置)与已有模板「code」完全重复,...`；⑤ 回填 rule.template/sup.template；⑥ 失效 enabledCache。delete 后失效缓存。findEnabled 读 volatile 缓存，miss 时双检 fetch join。storeTemplateImage(code,file)：根 `label.template.storage.dir`（默认 `./data/label-templates`），目标 `{root}/{code}/{uuid}{ext小写}`，防路径遍历；code 空/文件不存在抛错。
-- **OcrLabelSupService**: findAll keyword → `LOWER(code) LIKE %kw% OR LOWER(name) LIKE %kw%`。save code 唯一 `供应商编码 "x" 已存在`。importAll：Excel 内 code 重复 `第N行: 供应商编码 "x" 与第M行重复`；code/name 空；任一错整体抛 `IllegalArgumentException`（换行拼接）；已存在同 code → name/enabled 覆盖，remark 非空才覆盖；新增 remark 空→null；返回 `(inserted, updated)`。
-- **OcrLabelSupMtrlService**: findAll keyword → LEFT JOIN sup，`LOWER(sup.code|sup.name|supMtrlCode|mtrlCode) LIKE %kw%`。save 两编码 strip 全角/NBSP 空白；sup/supCode/supMtrlCode 空→`供应商和供应商物料编码不能为空`；唯一 `该供应商下物料编码 "x" 已存在`。importAll：三元组重复报错；supCode 不存在报错；库中 `(supCode,supMtrlCode)` 存在且 mtrlCode 相同→跳过（remark 非空且不同则补写，不计 inserted）；两字段同而 mtrlCode 不同=合法新记录；原子；返回 `(inserted, skipped)`。findMtrlBySupCodesAndSupMtrlCode：空入参→空；结果预热 sup.code。
+- **OcrLabelSupService**: findAll keyword → `LOWER(code) LIKE %kw% OR LOWER(name) LIKE %kw%`。save code 唯一 `供应商编码 "x" 已存在`。delete 前预检关联：被标签模板关联报 `供应商已被标签模板关联，无法删除`，被供应商物料引用报 `供应商已被供应商物料引用，无法删除`（模板关联优先，任一命中整批不删除）。importAll：Excel 内 code 重复 `第N行: 供应商编码 "x" 与第M行重复`；code/name 空；任一错整体抛 `IllegalArgumentException`（换行拼接）；已存在同 code → name/enabled 覆盖，remark 非空才覆盖；新增 remark 空→null；返回 `(inserted, updated)`。
+- **OcrLabelSupMtrlService**: findAll keyword → LEFT JOIN sup，`LOWER(sup.code|sup.name|supMtrlCode|mtrlCode) LIKE %kw%`。save 两编码 strip 全角/NBSP 空白；sup/supCode/supMtrlCode 空→`供应商和供应商物料编码不能为空`；唯一 `该供应商下物料编码 "x" 已存在`。importAll：三元组重复报错；supCode 不存在报错；库中 `(supCode,supMtrlCode)` 存在且 mtrlCode 相同→跳过（remark 非空且不同则补写，不计 inserted）；库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 视为行级错误 `该供应商下物料编码 "x" 已存在` 并阻止整批导入（与实体唯一约束 `(sup_id, sup_mtrl_code)` 一致；源实现该分支实际 flush 会触发数据库唯一约束异常）；原子；返回 `(inserted, skipped)`。findMtrlBySupCodesAndSupMtrlCode：空入参→空；结果预热 sup.code。
+- **可空文本落库口径**：仅零长度空串写 NULL（`None`），不 trim 表达式/标识/特征（仅空格保留 `Some(" ")`）；`remark` 先按 `java_trim` 归一为空或 `None`；规则集签名比较 `None≡""` 且不 trim；清除 `image_path` 时空串写 NULL（源 JPA 可能存空串，读取语义等价）。
 - **OcrLabelFieldService**: findAll(query) 不应用 filters；findAll() 全量按 fieldCode 升序；save fieldCode 唯一 `字段编码 "x" 已存在`；delete 若 countRuleRefs>0 抛 `所选字段已被 N 条模板规则引用,请先调整规则或改用禁用`。
 - **PrinterTplService**: 无唯一校验；print(template, printerName, printDatas, ocrNo)：`prtToolType=engineType.code`、printServiceName、printDatas、ocrNo；OPTI_LABEL→`jsonData=templateContent`，其余→`tempPath=templateContent`。
 - **OcrLogService**: filters status/ocrNo/ocrNoMode；MULTIPLE 用 `[,，]` 分割 trim 去空后 `LOWER(ocrNo) IN (...)`；EXACT/CONTAINS/STARTS_WITH 忽略大小写；delete(ids)；markPrinted(ocrNo) 原子更新，异常仅 warn。
@@ -100,16 +102,16 @@
 - 窗口：EXTENDED 无边框，初始 75%×80% 主屏可视区居中，最小 1024×680；F11 全屏（隐藏 HeaderBar）/ESC 退全屏；`/` 搜索弹窗；Ctrl+T 主题弹窗；Ctrl+W 当前页面截图存 PNG；登录页 Ctrl+F1 或 3 秒内鼠标 `右右左右` 打开开发者页。
 - HeaderBar：center=应用名；left 登录后=用户图标+`用户名 [ROLE]`（Popover：用户名、创建时间、修改时间、登录时间、红色「退出登录」→清会话回登录页）+ 倒计时标签（试用中 `trial-countdown` 黄色每秒刷新 `试用剩余 D天 H时 M分 S秒`；授权临近过期 `license-countdown` `授权剩余 D天 H时`，≤7 天转红；到期触发 `enforceLicenseExpiry`：显示窗口、失效授权缓存、清会话、停监控、跳许可证页）；right=置顶、最小化、最大化/还原、关闭（自绘 46×38）。
 - Sidebar（宽 270）：Logo(32px)+应用名（DEV 显示 info 标）+主题按钮+DevTools 按钮（仅 ADMIN）；「搜索菜单」按钮（提示 `按 / 进入弹窗`）；NavTree（分组可折叠，页面节点无图标）；底部 `v{version}` 打开 `app.homepage`。
-- 导航树（默认页 OcrMatchView；仅 ADMIN 见用户管理与数据库查询；按名称/类名/关键词+拼音全拼/首字母搜索）：
+- 导航树（默认页 OcrMatchView；仅 ADMIN 见用户管理与数据库查询；按标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母搜索）：
   - **智标OCR**：识别中心、标签模板、供应商管理、供应商物料、目标字段、识别日志
   - **打印管理**：打印模板、打印机查询
   - **系统管理**：[ADMIN] 用户管理、[ADMIN] 数据库查询、系统配置（关键词 `sys`）
-- 页面切换：淡入 500ms；cacheable=true 页面常驻（OcrMatchView、OcrLabelTplView、PrinterTplView），其余重建。页面骨架：top=sticky toolbar（滚动后加分割线）、center=滚动内容、bottom=sticky footer；业务页均 full-size。
-- 列表页统一 `PaginatedTableView`：首列勾选（表头三态全选，40px）+ 业务列 + 4 审计列（创建人/创建时间/更新人/更新时间，`yyyy-MM-dd HH:mm:ss`）+ 底栏（左「未选中/已选中 N 项」，右「共 N 条 每页[10/20/50/100] 首页/上页 第 X/Y 页 下页/尾页 页码输入+跳转」）；翻页/改页大小/排序清空选中；双击=查看，右键「编辑」「复制」；启用列显示 `已启用/已禁用`；列宽按 minWidth 比例自适应；截断文本悬停 500ms 显示全量 Tooltip。
+- 页面切换：淡入 150–300ms（实现 200ms）；cacheable=true 页面常驻（OcrMatchView、OcrLabelTplView、PrinterTplView），`activate()` 首次加载后幂等，其余切换时重建。页面骨架：top=sticky toolbar（滚动后加分割线）、center=滚动内容、bottom=sticky footer；业务页均 full-size。
+- 列表页统一 `PaginatedTableView`：首列勾选（表头三态全选，40px）+ 业务列 + 4 审计列（创建人/创建时间/更新人/更新时间，`yyyy-MM-dd HH:mm:ss`）+ 底栏（左「未选中/已选中 N 项」，右「共 N 条 每页[10/20/50/100] 首页/上页 第 X/Y 页 下页/尾页 页码输入+跳转」）；翻页/改页大小/排序清空选中；双击=查看，右键「编辑」「复制」；启用列显示 `已启用/已禁用`；列宽按 minWidth 比例自适应；截断文本悬停 0.5 秒显示全量 Tooltip。
 - 托盘：启动即安装，左键单击显示并聚焦主窗口；右键菜单「显示主界面」/「退出」；不支持时静默跳过。
 - 关闭行为：启动期页面点 ✕ 直接退出；主界面：`window.close.action` 未配置→弹 `CloseActionDialog`（说明文字+「最小化到托盘」强调/「退出程序」红/「取消」；取消不关窗），选择后持久化并立即执行；HIDE_TO_TRAY→hideToTray（失败回退退出）；EXIT→危险确认 `退出程序`/`确定要退出 图码通 吗？`/按钮「退出」/`退出将停止文件夹监控等后台任务`，取消为默认按钮。登录成功后若自动启动监控无警告且配置 HIDE_TO_TRAY，自动隐藏入托盘。
 - 主题：默认 `Primer Light`；原版内置 32 主题 + 外部 CSS 导入；持久化；默认字体 Inter 14px；缩放 50–200；切换 750ms 淡出；ThemeDialog 3 列缩略图，点击即切换。**Rust 版判定**：实现浅色/深色 + 强调色 + 若干内置主题（如 Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark），保留主题弹窗与持久化，不复刻全部 32 主题与外部 CSS 导入。
-- 弹窗体系：ModalDialog 层栈；FormDialog（查看↔编辑切换，确认/取消，宽 480 可设）；MessageDialog（ERROR/WARNING/CONFIRM「取消/确认」/DANGER_CONFIRM 警示横幅+红色按钮非默认+取消默认且初始焦点）；SearchDialog（600×600，父分组 › 页面名，输入即过滤，Enter/双击/「打开」）；ImagePreviewDialog（标题=文件名，contain 适配 85%×78%，滚轮中心缩放 1.0–5.0 步进 1.15，拖拽平移 clamp，双击复位）；AboutDialog（宽 420：应用名称、版本、操作系统、Java→Rust 版本、授权状态、到期时间、首次启动；侧边栏品牌区双击入口）；AppNotification（右上角，info/success 3s、warning 6s、error 8s，长文案按 8 字/秒+1s 估算延长上限 15s，悬停暂停，手动关闭）。
+- 弹窗体系：ModalDialog 层栈；FormDialog（查看↔编辑切换，确认/取消，宽 480 可设；按钮顺序从左到右确认/编辑在前、取消/关闭在后；查看可编辑时 Enter=编辑）；MessageDialog（ERROR/WARNING 单「关闭」、CONFIRM 按钮「确认」「取消」、DANGER_CONFIRM 危险按钮在左、取消在右且取消为默认且初始焦点，带警示横幅+红色按钮非默认）；SearchDialog（600×600，父分组 › 页面名，输入即过滤，Enter/双击/「打开」）；ImagePreviewDialog（标题=文件名，contain 适配 85%×78%，滚轮中心缩放 1.0–5.0 步进 1.15，拖拽平移 clamp，双击复位；persistent=true 仅头部关闭按钮可关闭，Esc/遮罩不关闭）；AboutDialog（宽 420：应用名称、版本、操作系统、Java→Rust 版本、授权状态、到期时间、首次启动；侧边栏品牌区双击入口）；AppNotification（右上角，info/success 3s、warning 6s、error 8s，长文案按 8 字/秒+1s 估算延长上限 15s，悬停暂停，手动关闭）。
 
 ### B2 启动流（5 页）
 1. LoadingView：居中 logo(96px)+进度环(40px)，先显示再异步判定。

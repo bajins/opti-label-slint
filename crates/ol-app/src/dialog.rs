@@ -4,8 +4,6 @@
 //! 设计意图：弹窗类型与层级编号是 Rust 与 Slint `DialogState.kind` 的唯一契约，
 //! 业务页只需构造 [`MessageSpec`] 并经 `shell::open_message` 打开，不直接操作界面状态。
 
-#![allow(dead_code)] // 通用弹窗契约由任务 13–20 的业务弹窗接入，接入完成后移除本临时 allow。
-
 use std::rc::Rc;
 
 use ol_core::javacompat::str::java_trim;
@@ -120,14 +118,6 @@ impl MessageSpec {
             confirm_text: Some(confirm_text.into()),
             banner: Some(banner.into()),
         }
-    }
-
-    /// 附加可折叠详情文本（错误/警告的异常堆栈等）。
-    ///
-    /// 形参 `detail`：详情文本。
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
     }
 
     /// 主按钮文案：错误/警告为「关闭」，普通确认为「确认」，
@@ -285,11 +275,6 @@ impl DialogStack {
         self.layers.contains(&layer)
     }
 
-    /// 判断弹窗栈是否为空。
-    pub fn is_empty(&self) -> bool {
-        self.layers.is_empty()
-    }
-
     /// 清空弹窗栈。
     pub fn clear(&mut self) {
         self.layers.clear();
@@ -380,16 +365,15 @@ mod tests {
 
     #[test]
     fn should_attach_detail_and_toggle_visibility() {
-        let spec = MessageSpec::error("操作失败", "摘要").with_detail("堆栈");
+        let mut spec = MessageSpec::error("操作失败", "摘要");
+        spec.detail = Some("堆栈".to_owned());
         assert!(spec.detail_toggle_visible());
         assert_eq!(spec.detail.as_deref(), Some("堆栈"));
 
         assert!(!MessageSpec::error("操作失败", "摘要").detail_toggle_visible());
-        assert!(
-            !MessageSpec::error("操作失败", "摘要")
-                .with_detail("")
-                .detail_toggle_visible()
-        );
+        let mut blank = MessageSpec::error("操作失败", "摘要");
+        blank.detail = Some(String::new());
+        assert!(!blank.detail_toggle_visible());
     }
 
     #[test]
@@ -413,7 +397,7 @@ mod tests {
     #[test]
     fn should_push_and_pop_dialog_layers_in_order() {
         let mut stack = DialogStack::new();
-        assert!(stack.is_empty());
+        assert!(stack.top().is_none());
         assert_eq!(stack.top(), None);
         assert_eq!(stack.pop(), None);
 
@@ -429,11 +413,11 @@ mod tests {
         assert!(!stack.contains(DialogLayer::SupForm));
         assert_eq!(stack.pop(), Some(DialogLayer::Message));
         assert_eq!(stack.pop(), None);
-        assert!(stack.is_empty());
+        assert!(stack.top().is_none());
 
         stack.push(DialogLayer::About);
         stack.clear();
-        assert!(stack.is_empty());
+        assert!(stack.top().is_none());
 
         let kinds = [
             (DialogLayer::Message, 1),
@@ -452,7 +436,7 @@ mod tests {
         }
 
         let state = DialogUiState::new();
-        assert!(state.stack.is_empty());
+        assert!(state.stack.top().is_none());
         assert!(state.pending_confirm.is_none());
     }
 
@@ -470,7 +454,7 @@ mod tests {
 
         state.reset();
 
-        assert!(state.stack.is_empty());
+        assert!(state.stack.top().is_none());
         assert!(state.pending_confirm.is_none());
         assert!(!executed.get(), "挂起的确认回调应被丢弃而不是执行");
     }

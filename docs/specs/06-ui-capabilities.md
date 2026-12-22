@@ -33,7 +33,7 @@
 | Table（PaginatedTableView） | 见 §4 |
 | DialogHost | 见 §5 |
 | ToastHost | 右上角通知栈；info/success 3s、warning 6s、error 8s；长文案按 8 字/秒+1s 延长，上限 15s；悬停暂停；手动关闭；层级高于弹窗 |
-| Tooltip | 自建浮层：悬停 500ms 显示，用于截断文本与表头提示；避免系统 WM_SETCURSOR 闪烁 |
+| Tooltip | 自建浮层：悬停 0.5 秒显示，用于截断文本与表头提示；避免系统 WM_SETCURSOR 闪烁 |
 | ContextMenu | 右键浮层（编辑/复制/复制表名/复制单元格）；键盘上下/Enter/Esc |
 | Splitters | 可拖动分隔（识别中心 0.6/0.4、数据库查询 0.3） |
 | ImageView | contain 适配 + 可选缩放/平移（ImagePreviewDialog 用 1.0–5.0 步进 1.15、拖拽 clamp、双击复位） |
@@ -42,27 +42,28 @@
 
 - 所有可交互控件支持键盘焦点与 `accessibility-role`/`accessibility-label`；焦点环可见。
 - 图标：内嵌 SVG 图标集（`assets/icons/`）。
+- `PopupMenu`（表格右键菜单、数据库查询右键菜单等）在根内以绝对定位 overlay 呈现，不使用 `PopupWindow` 定位。
 
 ## 4. 表格（PaginatedTableView）
 
 - 首列勾选（40px；表头三态全选）；业务列按 `minWidth` 比例平铺、禁止拖拽调宽；横向滚动。
 - 服务端分页：`PageQuery{pageIndex 0-based, pageSize∈{10,20,50,100}, sort(单列, key, asc/desc), filters}`；默认 `updated_at DESC`；底栏：左「未选中/已选中 N 项」；右「共 N 条 每页[..] 首页/上页 第 X/Y 页 下页/尾页 页码输入跳转」。
 - 翻页/改页大小/排序 → 清空选中并重查；**当前页删空且非首页 → 自动回退重查**（页码减一）。
-- 行：固定行高（默认 32，OcrLog 一致）；双击=查看；右键=编辑/复制（可空）；截断文本悬停 500ms Tooltip。
+- 行：固定行高（默认 32，OcrLog 一致）；双击=查看；右键=编辑/复制（可空）；截断文本悬停 0.5 秒 Tooltip。
 - 列类型：文本、时间（`yyyy-MM-dd HH:mm:ss`）、启用（已启用/已禁用）、状态（成功绿/失败红居中）、数字居中。
 - 空态占位文案；加载中 Skeleton。
 
 ## 5. 弹窗栈（DialogHost）
 
 - 实现：主窗口最上层 overlay（Stack）；每个弹窗为独立 Slint 组件实例，通过 Rust `DialogState` 驱动；嵌套/多层后开在上，关闭销毁该层。
-- 模态遮罩；`persistent=true`（默认）点击遮罩/Esc 不关闭，仅按钮关闭；SearchDialog/ThemeDialog 允许点击遮罩/Esc 关闭。
-- 按钮区右下对齐；默认按钮 Enter 触发、取消按钮 Esc 触发；危险确认（DANGER_CONFIRM）**取消为默认且初始焦点**、红色按钮非默认、带警示横幅。
+- 模态遮罩；默认持久弹窗（`persistent=true`）点击遮罩不关闭，Esc 触发取消/关闭按钮动作；仅 ImagePreviewDialog 不响应 Esc/遮罩、仅头部关闭按钮可关闭；SearchDialog/ThemeDialog 保留点击遮罩/Esc 关闭规则。
+- 按钮区右下对齐，顺序从左到右：确认/编辑在前、取消/关闭在后；默认按钮 Enter 触发、取消按钮 Esc 触发；危险确认（DANGER_CONFIRM）危险按钮在左、取消在右，**取消为默认且初始焦点**，Enter/Esc 均触发取消，红色按钮非默认，带警示横幅；查看可编辑弹窗 Enter=编辑；单行 `Input.accepted` 与默认动作/Enter 一致。
 - 初始焦点、焦点陷阱（Tab 圈闭）、关闭后焦点归还。
 - 类型：
-  - `FormDialog`：标题+表单+「确认/取消」；查看模式「关闭/编辑」（可切编辑）；宽 480 可配（Sup/User 560、关联供应商 600、模板 520）。
-  - `MessageDialog`：ERROR/WARNING/CONFIRM（取消/确认）/DANGER_CONFIRM；可折叠 detail。
-  - `SearchDialog`（600×600）：输入即过滤，结果 `父分组 › 页面名`，↓/Enter/双击/「打开」导航。
-  - `ImagePreviewDialog`：标题=文件名，无 footer。
+  - `FormDialog`：标题+表单+「确认」「取消」；查看模式「编辑」「关闭」（编辑在前、关闭在后，可切编辑）；宽 480 可配（Sup 480、SupMtrl 480、User 560、关联供应商 600、规则查看 600、模板 520）。
+  - `MessageDialog`：ERROR/WARNING（单「关闭」）/CONFIRM（「确认」「取消」）/DANGER_CONFIRM（危险按钮在左、「取消」在右）；可折叠 detail。
+  - `SearchDialog`（600×600）：输入即过滤，匹配标题、简单类名（如 `OcrMatchView`）、关键词（如 `sys`）与拼音全拼/首字母；结果 `父分组 › 页面名`，↓/Enter/双击/「打开」导航。
+  - `ImagePreviewDialog`：标题=文件名，无 footer；`persistent=true` 仅头部关闭按钮可关闭，Esc/遮罩不关闭。
   - `AboutDialog`（宽 420）：应用名、版本、OS、Rust 版本、授权状态、到期时间、首次启动。
   - 专用：CloseActionDialog、ThemeDialog（3 列缩略图）、PrintDialog（Chrome 式：左参数 300px + 右预览 544×420，防抖 300ms）、RuleGen 工作台（全幅 90%）。
 
@@ -98,10 +99,10 @@
 - 浅色/深色 + 强调色 + 内置主题（Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark）；持久化到 `data/preferences.json`（或配置目录），启动应用；ThemeDialog 点击即切换。
 - UI 缩放：保留离散档 50/75/80/90/100/110/125/150/175/200，作用于全局字号与间距 token（Rust 计算 scale 注入 Theme）；即时生效即可，无需重启。
 - UI 字体：打包 Inter（assets/fonts/Inter，OFL 授权）作为应用字体；打印字体目录为 `data/fonts`（见打印规格）。
-- 登录页/主窗口切换 750ms 淡入淡出可简化为 150–300ms 淡入；不要求与源慢动画一致。
+- 登录页/主窗口切换与页面切换淡入统一为 150–300ms（实现 200ms）；不要求与源慢动画一致。
 
 ## 9. 会话域与页面缓存
 
-- 主界面在每次登录成功后新建（`AppWindow::new(session)`），登出/授权到期（`enforce_license_expiry`）时销毁窗口、清会话、停止监控、丢弃所有页面缓存与编辑态；导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
-- `cacheable` 页面（识别中心、标签模板、打印模板）仅在当前会话内常驻；会话结束即释放。
-- 登出流程：清空 `UserSession` → 关闭主窗口 → 显示登录页（试用模式保留返回箭头）。
+- 采用单窗口会话模型：登出/授权到期（`enforce_license_expiry`）时在现有窗口内一次性清空全部会话态：页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`，并调用 `watch_port.stop()`；不销毁重建窗口。导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
+- `cacheable` 页面（识别中心、标签模板、打印模板）仅在当前会话内常驻；会话结束即释放；缓存页 `activate()` 首次加载后幂等，重复进入不重复初始化。
+- 登出流程：清空 `UserSession` → 清空全部会话态（同上）→ 显示登录页（试用模式保留返回箭头）。
