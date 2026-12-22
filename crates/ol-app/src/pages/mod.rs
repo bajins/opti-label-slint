@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use ol_core::error::AppError;
 use ol_core::model::{Role, User};
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR, ToastItem, ToastState};
 use crate::context::{self, AppContext};
@@ -52,6 +52,44 @@ pub const PAGE_DEVELOPER: i32 = 4;
 /// 数据库缺少启用管理员时数据库修复页的提示文本。
 pub const ADMIN_REPAIR_MESSAGE: &str =
     "当前数据库没有启用状态的管理员账户，请配置管理员账户以完成恢复";
+
+/// 按 id 增量同步通知行模型：保留未变化行实例与悬停态，移除失效行、更新内容变化行并追加新行。
+///
+/// 形参 `model`：Slint 现有通知行模型（`ToastState.items` 持有的 `VecModel`）；
+/// 形参 `desired`：按插入顺序排列的目标通知快照。
+fn reconcile_toast_model(model: &VecModel<ToastItem>, desired: &[ToastItem]) {
+    let existing: Vec<ToastItem> = (0..model.row_count())
+        .filter_map(|row| model.row_data(row))
+        .collect();
+    let mut keep = vec![false; existing.len()];
+    let mut matched_desired = Vec::new();
+    let mut desired_index = 0;
+    for (row, item) in existing.iter().enumerate() {
+        if desired_index < desired.len() && desired[desired_index].id == item.id {
+            keep[row] = true;
+            matched_desired.push(desired_index);
+            desired_index += 1;
+        }
+    }
+    // 倒序移除失效行，避免删除时下标漂移；保留行的相对顺序不变。
+    for row in (0..existing.len()).rev() {
+        if !keep[row] {
+            model.remove(row);
+        }
+    }
+    for (row, desired_index) in matched_desired.into_iter().enumerate() {
+        let target = &desired[desired_index];
+        let changed = model
+            .row_data(row)
+            .is_none_or(|current| current.kind != target.kind || current.message != target.message);
+        if changed {
+            model.set_row_data(row, target.clone());
+        }
+    }
+    for item in &desired[desired_index..] {
+        model.push(item.clone());
+    }
+}
 
 /// 启动流控制器：封装上下文、窗口弱引用与页面间共享的临时状态。
 pub struct StartupController {
@@ -265,6 +303,9 @@ impl StartupController {
     }
 
     /// 把通知队列快照同步到 Slint 的 `ToastState.items`。
+    ///
+    /// 优先在既有 `VecModel` 上按 id 增量更新，保留未变化行的组件实例与悬停态，
+    /// 避免重建模型丢失悬停暂停导致通知倒计时卡住；模型不可增量更新时退化为整体替换。
     pub(crate) fn refresh_toasts(&self) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -280,9 +321,13 @@ impl StartupController {
                 message: item.message.into(),
             })
             .collect();
-        window
-            .global::<ToastState>()
-            .set_items(ModelRc::new(VecModel::from(items)));
+        let global = window.global::<ToastState>();
+        let existing = global.get_items();
+        if let Some(model) = existing.as_any().downcast_ref::<VecModel<ToastItem>>() {
+            reconcile_toast_model(model, &items);
+        } else {
+            global.set_items(ModelRc::new(VecModel::from(items)));
+        }
     }
 
     /// 推进会话代际并清空待处理任务处理器，使旧会话的在途结果全部失效。
@@ -366,7 +411,7 @@ mod tests {
     use ol_core::config;
 
     use super::db_setup::{DbSetupForm, initialize_database};
-    use super::prepare_services;
+    use super::{prepare_services, reconcile_toast_model};
     use crate::context::build_context;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -427,5 +472,55 @@ mod tests {
 
         drop(context);
         remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_reconcile_toast_model_in_place_preserving_existing_rows() {
+        use slint::{Model, VecModel};
+
+        use crate::app::ToastItem;
+
+        /// 构造指定编号、类型与文案的通知行。
+        fn row(id: i32, kind: i32, message: &str) -> ToastItem {
+            ToastItem {
+                id,
+                kind,
+                message: message.into(),
+            }
+        }
+
+        let model: VecModel<ToastItem> =
+            VecModel::from(vec![row(1, 1, "一"), row(2, 2, "二"), row(3, 3, "三")]);
+        // 中间行到期移除、新通知追加：保留行按 id 对齐并压缩，末尾追加新行。
+        reconcile_toast_model(&model, &[row(1, 1, "一"), row(3, 3, "三"), row(4, 1, "四")]);
+        let rows: Vec<ToastItem> = (0..model.row_count())
+            .filter_map(|index| model.row_data(index))
+            .collect();
+        let ids: Vec<i32> = rows.iter().map(|item| item.id).collect();
+        assert_eq!(ids, vec![1, 3, 4]);
+        assert_eq!(rows[2].message, "四");
+
+        // 同 id 内容变化时就地更新该行。
+        reconcile_toast_model(
+            &model,
+            &[row(1, 1, "一"), row(3, 2, "三改"), row(4, 1, "四")],
+        );
+        assert_eq!(
+            model
+                .row_data(1)
+                .map(|item| (item.kind, item.message.to_string())),
+            Some((2, "三改".to_owned()))
+        );
+
+        // 清空后仅追加。
+        reconcile_toast_model(&model, &[]);
+        assert_eq!(model.row_count(), 0);
+        reconcile_toast_model(&model, &[row(9, 3, "九")]);
+        assert_eq!(
+            model
+                .row_data(0)
+                .map(|item| (item.id, item.message.to_string())),
+            Some((9, "九".to_owned()))
+        );
     }
 }

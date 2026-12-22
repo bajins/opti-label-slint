@@ -82,13 +82,45 @@ export component SupFormDialog inherits Rectangle {
         }
     }
 
-    // Tab 前进 / Shift+Tab 后退并首尾循环。
+    // 按实际键盘焦点位置返回焦点循环下标；焦点不在循环控件上时返回 -1。
+    function focused-item() -> int {
+        if root.view-mode {
+            if code-input.has-focus { return 0; }
+            if name-input.has-focus { return 1; }
+            if remark-input.has-focus { return 2; }
+            if frame.primary-has-focus { return 3; }
+            if frame.secondary-has-focus { return 4; }
+            return -1;
+        }
+        if code-input.has-focus { return 0; }
+        if name-input.has-focus { return 1; }
+        if enabled-combo.has-focus { return 2; }
+        if remark-input.has-focus { return 3; }
+        if frame.primary-has-focus { return 4; }
+        if frame.secondary-has-focus { return 5; }
+        return -1;
+    }
+
+    // 解析 Tab 起算下标：优先采用实际焦点位置；查看态审计只读行回退到备注位，其余夹在有效范围内。
+    function current-index() -> int {
+        let detected = root.focused-item();
+        if detected >= 0 {
+            return detected;
+        }
+        if root.view-mode {
+            return 2;
+        }
+        return Math.min(Math.max(root.focus-index, 0), root.focus-count() - 1);
+    }
+
+    // Tab 前进 / Shift+Tab 后退并首尾循环；以实际焦点控件为基准，兼容鼠标点击聚焦后的 Tab。
     function cycle-focus(backwards: bool) {
         let count = root.focus-count();
+        let current = root.current-index();
         if backwards {
-            root.focus-index = Math.mod(root.focus-index + count - 1, count);
+            root.focus-index = Math.mod(current + count - 1, count);
         } else {
-            root.focus-index = Math.mod(root.focus-index + 1, count);
+            root.focus-index = Math.mod(current + 1, count);
         }
         root.focus-item(root.focus-index);
     }

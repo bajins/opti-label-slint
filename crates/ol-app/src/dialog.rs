@@ -4,6 +4,7 @@
 //! 设计意图：弹窗类型与层级编号是 Rust 与 Slint `DialogState.kind` 的唯一契约，
 //! 业务页只需构造 [`MessageSpec`] 并经 `shell::open_message` 打开，不直接操作界面状态。
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use ol_core::javacompat::str::java_trim;
@@ -299,12 +300,35 @@ impl DialogStack {
 /// 消息弹窗确认后执行的回调类型。
 pub type DialogConfirmCallback = Box<dyn FnOnce(&Rc<StartupController>)>;
 
-/// 弹窗界面状态：弹窗栈与消息弹窗挂起的确认回调。
+/// 排队等待当前消息弹窗关闭后再展示的消息及其确认回调。
+pub struct QueuedMessage {
+    /// 消息弹窗规格。
+    pub spec: MessageSpec,
+    /// 该消息确认后执行的回调；随消息关闭或重置而丢弃。
+    pub on_confirm: Option<DialogConfirmCallback>,
+}
+
+/// 弹出顶层弹窗的结果，供界面层决定后续展示哪一层。
+#[derive(Debug)]
+pub enum CloseTopOutcome {
+    /// 弹窗栈原本为空。
+    Empty,
+    /// 弹出的不是消息层；顶层消息层（若有）及其挂起回调保持不变。
+    NonMessage,
+    /// 弹出的消息层已关闭且没有排队消息。
+    MessageClosed,
+    /// 弹出的消息层已关闭，需要立即展示这条排队消息（消息层已重新压栈并挂起回调）。
+    NextMessage(MessageSpec),
+}
+
+/// 弹窗界面状态：弹窗栈、消息弹窗挂起的确认回调与排队消息。
 pub struct DialogUiState {
     /// 当前弹窗栈。
     pub stack: DialogStack,
-    /// 消息弹窗确认后待执行的回调；取消或关闭顶层弹窗时清空。
+    /// 当前消息弹窗确认后待执行的回调；取消或关闭该消息层时清空。
     pub pending_confirm: Option<DialogConfirmCallback>,
+    /// 已有消息层打开时新请求的消息队列（按请求顺序展示，保留各自确认回调）。
+    pub queued_messages: VecDeque<QueuedMessage>,
 }
 
 impl Default for DialogUiState {
@@ -319,20 +343,71 @@ impl DialogUiState {
         Self {
             stack: DialogStack::new(),
             pending_confirm: None,
+            queued_messages: VecDeque::new(),
         }
     }
 
-    /// 清空弹窗栈并丢弃挂起的确认回调（会话结束或授权到期时调用）。
+    /// 清空弹窗栈、丢弃挂起的确认回调与排队消息（会话结束或授权到期时调用）。
     pub fn reset(&mut self) {
         self.stack.clear();
         self.pending_confirm = None;
+        self.queued_messages.clear();
+    }
+
+    /// 当弹窗栈中已有消息层时把新消息入队并返回 `true`；否则挂起确认回调并返回 `false`。
+    ///
+    /// 形参 `spec`：待展示或排队的消息弹窗规格；
+    /// 形参 `on_confirm`：确认后执行的回调，随消息一起保存，直到该消息被确认或关闭。
+    ///
+    /// 返回 `false` 时调用方负责写入当前消息界面数据并压入消息层，保证同一时刻最多存在
+    /// 一个消息层且不会覆盖正在等待用户确认的回调。
+    pub fn stage_or_queue_message(
+        &mut self,
+        spec: MessageSpec,
+        on_confirm: Option<DialogConfirmCallback>,
+    ) -> bool {
+        if self.stack.contains(DialogLayer::Message) {
+            self.queued_messages
+                .push_back(QueuedMessage { spec, on_confirm });
+            true
+        } else {
+            self.pending_confirm = on_confirm;
+            false
+        }
+    }
+
+    /// 弹出栈顶层级；仅当弹出的是消息层时清理其挂起回调并推进排队消息。
+    ///
+    /// 返回 [`CloseTopOutcome::NextMessage`] 时排队消息已重新压入消息层并挂起其确认回调，
+    /// 调用方需把该规格写入界面数据；其余情况顶层消息层（若有）的回调保持不变。
+    pub fn close_top(&mut self) -> CloseTopOutcome {
+        let Some(popped) = self.stack.pop() else {
+            return CloseTopOutcome::Empty;
+        };
+        if popped != DialogLayer::Message {
+            return CloseTopOutcome::NonMessage;
+        }
+        // 只清理被弹出消息层的回调；其他层级（或队列）中的确认意图不受影响。
+        self.pending_confirm = None;
+        match self.queued_messages.pop_front() {
+            Some(next) => {
+                self.pending_confirm = next.on_confirm;
+                self.stack.push(DialogLayer::Message);
+                CloseTopOutcome::NextMessage(next.spec)
+            }
+            None => CloseTopOutcome::MessageClosed,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::{
-        DialogLayer, DialogStack, DialogUiState, MessageSpec, MessageVariant, limit_error_lines,
+        CloseTopOutcome, DialogLayer, DialogStack, DialogUiState, MessageSpec, MessageVariant,
+        QueuedMessage, limit_error_lines,
     };
 
     #[test]
@@ -454,24 +529,136 @@ mod tests {
         let state = DialogUiState::new();
         assert!(state.stack.is_empty());
         assert!(state.pending_confirm.is_none());
+        assert!(state.queued_messages.is_empty());
     }
 
     #[test]
     fn should_reset_dialog_ui_state_clearing_stack_and_pending_confirm() {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
         let mut state = DialogUiState::new();
         state.stack.push(DialogLayer::About);
         state.stack.push(DialogLayer::Message);
         let executed = Rc::new(Cell::new(false));
         let flag = Rc::clone(&executed);
         state.pending_confirm = Some(Box::new(move |_| flag.set(true)));
+        let queued_executed = Rc::new(Cell::new(false));
+        let queued_flag = Rc::clone(&queued_executed);
+        state.queued_messages.push_back(QueuedMessage {
+            spec: MessageSpec::error("排队", "消息"),
+            on_confirm: Some(Box::new(move |_| queued_flag.set(true))),
+        });
 
         state.reset();
 
         assert!(state.stack.is_empty());
         assert!(state.pending_confirm.is_none());
+        assert!(state.queued_messages.is_empty());
         assert!(!executed.get(), "挂起的确认回调应被丢弃而不是执行");
+        assert!(
+            !queued_executed.get(),
+            "排队消息的确认回调应被丢弃而不是执行"
+        );
+    }
+
+    #[test]
+    fn should_queue_repeated_messages_and_surface_next_after_close_preserving_confirm() {
+        let mut state = DialogUiState::new();
+        let first_intent = Rc::new(Cell::new(false));
+        let first_flag = Rc::clone(&first_intent);
+        let second_intent = Rc::new(Cell::new(false));
+        let second_flag = Rc::clone(&second_intent);
+
+        // 第一条确认消息立即展示：挂起回调、不进入队列。
+        let first = MessageSpec::danger_confirm("删除确认", "确定删除?", "删除", "此操作不可恢复");
+        assert!(
+            !state.stage_or_queue_message(
+                first.clone(),
+                Some(Box::new(move |_| first_flag.set(true)))
+            )
+        );
+        state.stack.push(DialogLayer::Message);
+        assert!(state.stack.contains(DialogLayer::Message));
+        assert!(state.pending_confirm.is_some());
+        assert!(state.queued_messages.is_empty());
+        assert_eq!(Rc::strong_count(&first_intent), 2, "确认回调应由挂起槽持有");
+
+        // 第二条消息到达：进入队列，不覆盖当前消息与确认回调。
+        let second = MessageSpec::error("导入失败", "第2行: 错误");
+        assert!(state.stage_or_queue_message(
+            second.clone(),
+            Some(Box::new(move |_| second_flag.set(true)))
+        ));
+        assert_eq!(state.stack.top(), Some(DialogLayer::Message));
+        assert_eq!(state.queued_messages.len(), 1);
+        assert_eq!(Rc::strong_count(&first_intent), 2, "当前确认回调不得被覆盖");
+        assert_eq!(
+            Rc::strong_count(&second_intent),
+            2,
+            "排队消息的确认回调应随队列保留"
+        );
+
+        // 关闭当前消息层：只清当前回调并立即展示排队消息，其确认回调保持完整。
+        let outcome = state.close_top();
+        match outcome {
+            CloseTopOutcome::NextMessage(spec) => assert_eq!(spec, second),
+            other => panic!("应展示排队消息，实际为 {other:?}"),
+        }
+        assert_eq!(state.stack.top(), Some(DialogLayer::Message));
+        assert!(state.queued_messages.is_empty());
+        assert_eq!(
+            Rc::strong_count(&first_intent),
+            1,
+            "已关闭消息的回调应被丢弃"
+        );
+        assert_eq!(
+            Rc::strong_count(&second_intent),
+            2,
+            "下一条消息的回调应转入挂起槽"
+        );
+        assert!(state.pending_confirm.is_some());
+
+        // 关闭第二条：队列为空，栈清空，回调被丢弃且从未执行。
+        assert!(matches!(state.close_top(), CloseTopOutcome::MessageClosed));
+        assert!(state.stack.top().is_none());
+        assert!(state.pending_confirm.is_none());
+        assert_eq!(Rc::strong_count(&second_intent), 1);
+        assert!(!first_intent.get());
+        assert!(!second_intent.get());
+    }
+
+    #[test]
+    fn should_keep_message_confirm_when_closing_non_message_layer_above_it() {
+        let mut state = DialogUiState::new();
+        let intent = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&intent);
+        assert!(!state.stage_or_queue_message(
+            MessageSpec::confirm("确认", "确定吗?"),
+            Some(Box::new(move |_| flag.set(true)))
+        ));
+        state.stack.push(DialogLayer::Message);
+        state.stack.push(DialogLayer::SupForm);
+
+        // 关闭压在消息层上方的表单层：不触碰消息层的挂起回调。
+        assert!(matches!(state.close_top(), CloseTopOutcome::NonMessage));
+        assert_eq!(state.stack.top(), Some(DialogLayer::Message));
+        assert_eq!(
+            Rc::strong_count(&intent),
+            2,
+            "非消息层关闭不得清空消息确认回调"
+        );
+        assert!(state.pending_confirm.is_some());
+
+        // 消息层存在期间再打开消息：不会叠加第二个消息层，只入队等待。
+        assert!(state.stage_or_queue_message(MessageSpec::warning("注意", "排队"), None));
+        assert_eq!(state.stack.top(), Some(DialogLayer::Message));
+        assert_eq!(state.queued_messages.len(), 1);
+        assert_eq!(Rc::strong_count(&intent), 2);
+        assert!(state.pending_confirm.is_some());
+    }
+
+    #[test]
+    fn should_report_empty_when_closing_empty_dialog_stack() {
+        let mut state = DialogUiState::new();
+        assert!(matches!(state.close_top(), CloseTopOutcome::Empty));
+        assert!(state.stack.top().is_none());
     }
 }

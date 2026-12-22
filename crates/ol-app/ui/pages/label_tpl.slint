@@ -376,11 +376,30 @@ component SubTable inherits Rectangle {
                     background: row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
                     accessible-role: list-item;
                     accessible-label: root.row-label(index);
+                    accessible-action-default => {
+                        root.row-activated(row.id);
+                    }
 
                     // 行背景交互层：双击触发查看/编辑；位于内容下方不遮挡勾选框。
                     row-touch := TouchArea {
                         double-clicked => {
                             root.row-activated(row.id);
+                        }
+                    }
+
+                    // 行键盘焦点域：Enter 触发与双击一致的查看/编辑动作，可见焦点环。
+                    row-focus := FocusScope {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        focus-on-click: false;
+                        key-pressed(event) => {
+                            if event.text == Key.Return {
+                                root.row-activated(row.id);
+                                return accept;
+                            }
+                            return reject;
                         }
                     }
 
@@ -474,6 +493,19 @@ component SubTable inherits Rectangle {
                                 }
                             }
                         }
+                    }
+
+                    // 键盘焦点行焦点环。
+                    if row-focus.has-focus : Rectangle {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        background: transparent;
+                        border-width: 2px;
+                        border-color: Theme.primary;
+                        border-radius: Theme.radius-md;
+                        accessible-role: none;
                     }
 
                     Rectangle {

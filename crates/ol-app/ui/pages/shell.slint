@@ -65,10 +65,21 @@ component SearchDialog inherits Rectangle {
         }
     }
 
+    // 移动当前高亮结果并首尾循环；结果为空时保持 0。
+    function move-selection(delta: int) {
+        let count = root.results.length;
+        if (count <= 0) {
+            root.selected = 0;
+            return;
+        }
+        root.selected = Math.mod(root.selected + delta + count, count);
+    }
+
     // 打开当前高亮结果；结果为空时无动作。
     function open-selected() {
         if (root.results.length > 0) {
-            root.open-page(root.results[Math.min(root.selected, root.results.length - 1)].page);
+            let index = Math.min(Math.max(root.selected, 0), root.results.length - 1);
+            root.open-page(root.results[index].page);
         }
     }
 
@@ -86,9 +97,18 @@ component SearchDialog inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        key-pressed(event) => {
+        // 捕获阶段统一处理导航键，保证焦点在搜索框时 Up/Down 也能移动结果高亮。
+        capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.close();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move-selection(1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move-selection(-1);
                 return accept;
             }
             if (event.text == Key.Return) {
@@ -166,8 +186,9 @@ component SearchDialog inherits Rectangle {
                             background: i == root.selected ? Theme.primary.with-alpha(0.12) : (result-touch.has-hover ? Theme.surface : transparent);
 
                             accessible-role: button;
-                            accessible-label: result.group + " " + result.title;
+                            accessible-label: (i == root.selected ? "已选中 " : "") + result.group + " " + result.title;
                             accessible-action-default => {
+                                root.selected = i;
                                 root.open-page(result.page);
                             }
 
@@ -197,6 +218,11 @@ component SearchDialog inherits Rectangle {
                             result-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
+                                    root.selected = i;
+                                    root.open-page(result.page);
+                                }
+                                double-clicked => {
+                                    root.selected = i;
                                     root.open-page(result.page);
                                 }
                             }

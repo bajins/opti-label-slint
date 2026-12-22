@@ -13,6 +13,8 @@ export component TextArea inherits Rectangle {
     in property <bool> read-only: false;
     // 可见行数，用于估算控件高度。
     in property <int> rows: 2;
+    // 当前键盘焦点是否位于多行输入框（供弹窗焦点循环按实际焦点计算下一项）。
+    out property <bool> has-focus: input.has-focus;
 
     // 把键盘焦点移动到内部多行输入框。
     public function take-focus() {

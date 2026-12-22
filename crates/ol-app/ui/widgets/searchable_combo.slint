@@ -17,10 +17,23 @@ export component SearchableComboBox inherits Rectangle {
     in property <bool> open: false;
     // 只读编辑框：仍可聚焦选择与展开列表，但禁止输入。
     in property <bool> editor-read-only: false;
+    // 当前键盘焦点是否位于编辑器（供弹窗焦点循环按实际焦点计算下一项）。
+    out property <bool> has-focus: input.has-focus;
 
     callback query-changed(string);
     callback selected(int);
     callback open-changed(bool);
+    // 编辑器失去键盘焦点时触发，供按编码精确匹配供应商等场景使用。
+    callback blurred();
+
+    // 焦点镜像：仅在编辑器由聚焦转为失焦时通知外部。
+    property <bool> focused: input.has-focus;
+
+    changed focused => {
+        if (!root.focused) {
+            root.blurred();
+        }
+    }
 
     accessible-role: combobox;
     accessible-label: root.label != "" ? root.label : root.placeholder;

@@ -116,6 +116,8 @@ export global SupMtrlFormState {
     callback sup-query-changed(string);
     // 选中供应商候选项（携带当前过滤列表下标）。
     callback sup-selected(int);
+    // 供应商编辑器失去焦点（按编码精确匹配供应商）。
+    callback sup-editor-blurred();
     // 供应商物料编码输入变化。
     callback sup-mtrl-code-changed(string);
     // 物料编码输入变化。

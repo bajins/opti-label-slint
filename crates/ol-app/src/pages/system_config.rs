@@ -140,6 +140,17 @@ pub fn sync_archive_default(
     }
 }
 
+/// 判断卡片 1 保存完成时是否回写归档目录输入框。
+///
+/// 形参 `current_input`：当前界面归档目录输入值；
+/// 形参 `snapshot`：发起保存任务时读取的归档目录快照；
+///
+/// 仅当输入值仍等于发起任务时的快照（用户未在途中修改）才回写同步后的归档目录，
+/// 避免异步结果覆盖用户更新的输入。
+fn should_write_back_archive(current_input: &str, snapshot: &str) -> bool {
+    current_input == snapshot
+}
+
 /// 判断监控目录是否有效：非 Java 空白且为实际存在的目录。
 ///
 /// 形参 `dir`：待校验的监控目录文本。
@@ -467,6 +478,8 @@ pub struct SystemConfigPage {
     watch_queue: RefCell<WatchQueue>,
     /// 卡片 1 当前后台任务请求令牌。
     watch_token: Cell<u64>,
+    /// 最近一次监控配置保存任务发起时的归档目录输入快照，用于避免异步结果覆盖新输入。
+    watch_apply_archive_snapshot: RefCell<String>,
     /// 上一次保存流程记录的监控目录，用于归档默认目录跟随判定。
     last_watch_dir: RefCell<String>,
     /// 当前监控目录输入框文本。
@@ -644,6 +657,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<SystemConfigPage> {
         watch_gate: RefCell::new(OperationGate::new()),
         watch_queue: RefCell::new(WatchQueue::new()),
         watch_token: Cell::new(0),
+        watch_apply_archive_snapshot: RefCell::new(String::new()),
         last_watch_dir: RefCell::new(String::new()),
         watch_dir: RefCell::new(String::new()),
         watching: Cell::new(false),
@@ -1427,6 +1441,7 @@ fn start_watch_apply(controller: &Rc<StartupController>, page: &SystemConfigPage
     let global = window.global::<SystemConfigState>();
     let watch_dir = page.watch_dir.borrow().clone();
     let archive_dir = global.get_archive_dir().to_string();
+    *page.watch_apply_archive_snapshot.borrow_mut() = archive_dir.clone();
     let archive_enabled = global.get_archive_enabled();
     let tpl = Arc::clone(&services.tpl);
     let sup = Arc::clone(&services.sup);
@@ -1474,9 +1489,13 @@ fn deliver_watch_apply(
             Ok(output) => {
                 *page.last_watch_dir.borrow_mut() = output.last_watch_dir;
                 if let Some(window) = &window {
-                    window
-                        .global::<SystemConfigState>()
-                        .set_archive_dir(output.archive_dir.into());
+                    let global = window.global::<SystemConfigState>();
+                    let current_archive = global.get_archive_dir().to_string();
+                    let snapshot = page.watch_apply_archive_snapshot.borrow().clone();
+                    // 仅在用户未修改归档输入时回写同步后的默认目录，保留更新的手工输入。
+                    if should_write_back_archive(&current_archive, &snapshot) {
+                        global.set_archive_dir(output.archive_dir.into());
+                    }
                 }
                 match output.notice {
                     WatchApplyNotice::None => {}
@@ -2134,6 +2153,7 @@ mod tests {
             watch_gate: RefCell::new(OperationGate::new()),
             watch_queue: RefCell::new(WatchQueue::new()),
             watch_token: Cell::new(0),
+            watch_apply_archive_snapshot: RefCell::new(String::new()),
             last_watch_dir: RefCell::new(String::new()),
             watch_dir: RefCell::new(String::new()),
             watching: Cell::new(false),
@@ -2756,5 +2776,22 @@ mod tests {
         drop(fixture);
         remove_temp_dir(&fixture_dir);
         remove_temp_dir(&target);
+    }
+
+    #[test]
+    fn should_preserve_newer_archive_input_when_apply_result_arrives() {
+        // 输入未变化时允许回写同步后的归档目录。
+        assert!(should_write_back_archive(
+            "C:\\watch\\ocred_images",
+            "C:\\watch\\ocred_images"
+        ));
+        // 用户已输入新归档目录（不同于发起任务时的快照）时不回写，保留最新输入。
+        assert!(!should_write_back_archive(
+            "C:\\new-archive",
+            "C:\\watch\\ocred_images"
+        ));
+        // 表单已清空输入时同样不回写。
+        assert!(!should_write_back_archive("", "C:\\watch\\ocred_images"));
+        assert!(should_write_back_archive("", ""));
     }
 }

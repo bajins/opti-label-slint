@@ -26,6 +26,10 @@ export component FormDialogFrame inherits Rectangle {
     in property <bool> edit-allowed: true;
     // 错误提示文本（多行以换行分隔）；为空时不显示。
     in property <string> error-text;
+    // 主操作按钮当前是否持有键盘焦点（供具体弹窗焦点循环识别）。
+    out property <bool> primary-has-focus: primary-button.has-focus;
+    // 次操作按钮当前是否持有键盘焦点（供具体弹窗焦点循环识别）。
+    out property <bool> secondary-has-focus: secondary-button.has-focus;
 
     // 编辑态提交确认。
     callback confirm();

@@ -17,6 +17,8 @@ export component Input inherits Rectangle {
     in-out property <bool> show-password: false;
     // 只读态：仍可聚焦与选择文本，但禁止编辑并隐藏密码显示切换按钮。
     in property <bool> read-only: false;
+    // 当前键盘焦点是否位于输入框（供弹窗焦点循环按实际焦点计算下一项）。
+    out property <bool> has-focus: input.has-focus;
 
     // 按下 Enter 键确认输入。
     callback accepted();

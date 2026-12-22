@@ -23,7 +23,9 @@ use crate::app::{
 };
 use crate::context::AppContext;
 use crate::countdown::{self, CountdownLevel, header_countdown};
-use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSpec};
+use crate::dialog::{
+    CloseTopOutcome, DialogConfirmCallback, DialogLayer, DialogUiState, MessageSpec,
+};
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
@@ -446,21 +448,34 @@ pub fn open_layer(controller: &Rc<StartupController>, layer: DialogLayer) {
     window.global::<DialogState>().set_kind(layer.kind());
 }
 
-/// 关闭顶层弹窗：弹出弹窗栈、清空挂起的确认回调并同步 `DialogState.kind`。
+/// 关闭顶层弹窗：弹出弹窗栈、清理被关闭消息层的挂起回调并同步 `DialogState.kind`。
 ///
 /// 形参 `controller`：启动流控制器。
+///
+/// 若弹出的是消息层且队列中存在后续消息，则立即写入该消息数据并重新压入消息层，
+/// 保留其确认回调；关闭非消息层不会清空下方消息层的挂起回调。
 pub fn close_top_dialog(controller: &Rc<StartupController>) {
-    let kind = {
+    let (kind, next_message) = {
         let mut dialogs = controller.dialogs.borrow_mut();
-        dialogs.stack.pop();
-        // 关闭顶层弹窗后，先前挂起但未确认的回调作废。
-        dialogs.pending_confirm = None;
-        dialogs.stack.top().map_or(0, DialogLayer::kind)
+        let next_message = match dialogs.close_top() {
+            CloseTopOutcome::NextMessage(spec) => Some(spec),
+            CloseTopOutcome::Empty
+            | CloseTopOutcome::NonMessage
+            | CloseTopOutcome::MessageClosed => None,
+        };
+        (
+            dialogs.stack.top().map_or(0, DialogLayer::kind),
+            next_message,
+        )
     };
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    window.global::<DialogState>().set_kind(kind);
+    let state = window.global::<DialogState>();
+    if let Some(spec) = next_message {
+        state.set_message(build_message_data(&spec));
+    }
+    state.set_kind(kind);
 }
 
 /// 会话结束时的弹窗纯逻辑清理：清空弹窗栈与挂起确认回调，并复位图片预览状态。
@@ -498,11 +513,39 @@ pub fn reset_dialogs(controller: &StartupController) {
     state.set_preview_offset_y(0.0);
 }
 
-/// 打开通用消息弹窗。
+/// 把消息弹窗规格转换为 Slint `MessageData`。
+///
+/// 形参 `spec`：消息弹窗规格。
+fn build_message_data(spec: &MessageSpec) -> MessageData {
+    let banner = spec.banner_text();
+    MessageData {
+        variant: spec.variant.index(),
+        title: spec.title.clone().into(),
+        message: spec.message.clone().into(),
+        detail: spec.detail.clone().unwrap_or_default().into(),
+        detail_visible: false,
+        detail_toggle_visible: spec.detail_toggle_visible(),
+        confirm_text: spec.confirm_button_text().into(),
+        cancel_text: spec
+            .cancel_button_text()
+            .unwrap_or_default()
+            .to_owned()
+            .into(),
+        cancel_visible: spec.cancel_visible(),
+        banner: banner.clone().unwrap_or_default().into(),
+        banner_visible: banner.is_some(),
+        danger: spec.is_danger(),
+    }
+}
+
+/// 打开通用消息弹窗；已有消息层打开时排队等待当前消息关闭后再展示。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `spec`：消息弹窗规格；
 /// 形参 `on_confirm`：确认后执行的回调；弹窗先关闭再调用，取消或关闭弹窗时丢弃。
+///
+/// 同一时刻最多存在一个消息层，排队消息各自保留规格与确认回调，避免后台错误弹窗
+/// 覆盖正在等待用户确认的危险操作弹窗并清空其回调。
 pub fn open_message(
     controller: &Rc<StartupController>,
     spec: MessageSpec,
@@ -511,35 +554,15 @@ pub fn open_message(
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    let variant = spec.variant.index();
-    let detail_toggle_visible = spec.detail_toggle_visible();
-    let confirm_text = spec.confirm_button_text();
-    let cancel_text = spec.cancel_button_text().unwrap_or_default().to_owned();
-    let cancel_visible = spec.cancel_visible();
-    let banner_text = spec.banner_text();
-    let danger = spec.is_danger();
-    let MessageSpec {
-        title,
-        message,
-        detail,
-        ..
-    } = spec;
-    let data = MessageData {
-        variant,
-        title: title.into(),
-        message: message.into(),
-        detail: detail.unwrap_or_default().into(),
-        detail_visible: false,
-        detail_toggle_visible,
-        confirm_text: confirm_text.into(),
-        cancel_text: cancel_text.into(),
-        cancel_visible,
-        banner: banner_text.clone().unwrap_or_default().into(),
-        banner_visible: banner_text.is_some(),
-        danger,
-    };
+    let data = build_message_data(&spec);
+    let queued = controller
+        .dialogs
+        .borrow_mut()
+        .stage_or_queue_message(spec, on_confirm);
+    if queued {
+        return;
+    }
     window.global::<DialogState>().set_message(data);
-    controller.dialogs.borrow_mut().pending_confirm = on_confirm;
     open_layer(controller, DialogLayer::Message);
 }
 

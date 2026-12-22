@@ -192,6 +192,13 @@ impl DatabaseQueryPage {
         self.selected_cell.set(None);
         let global = window.global::<DatabaseQueryState>();
         global.set_selected_table(name.into());
+        let table_index = self
+            .tables
+            .borrow()
+            .iter()
+            .position(|table| table.name == name)
+            .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX));
+        global.set_selected_table_index(table_index);
         sync_columns(&window, &[]);
         sync_cell_selection(&window, None);
         let Some(service) = database_query_service(controller) else {
@@ -317,6 +324,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     let global = window.global::<DatabaseQueryState>();
     global.set_tables(ModelRc::new(VecModel::from(Vec::<TableItem>::new())));
     global.set_selected_table("".into());
+    global.set_selected_table_index(-1);
     global.set_columns(ModelRc::new(VecModel::from(Vec::<ColumnRow>::new())));
     global.set_headers(headers_model());
     global.set_selected_row(-1);
@@ -714,6 +722,7 @@ fn deliver_tables_result(
                 sync_columns(&window, &page.columns.borrow());
                 sync_cell_selection(&window, None);
                 global.set_selected_table("".into());
+                global.set_selected_table_index(-1);
                 global.set_loading(false);
             }
             Err(error) => {

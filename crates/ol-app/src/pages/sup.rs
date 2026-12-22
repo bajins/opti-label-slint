@@ -15,6 +15,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ol_core::error::AppError;
 use ol_core::excel::{SupImportRow, parse_sup_workbook, write_sup_template};
@@ -244,6 +245,14 @@ pub const SUP_SAVED_TOAST: &str = "供应商保存成功";
 /// 模板保存成功通知文案。
 pub const SUP_TEMPLATE_SAVED_TOAST: &str = "模板已保存";
 
+/// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
+static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 分配下一个非零请求令牌。
+fn next_request_token() -> u64 {
+    REQUEST_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
 /// 删除成功通知文案。
 ///
 /// 形参 `count`：已删除数量。
@@ -382,8 +391,10 @@ fn rows_from_items(items: &[OcrLabelSupListItem], table: &PagedTableState) -> Ve
         .collect()
 }
 
-/// 表单会话：当前模式与草稿；草稿主键即当前源 id。
+/// 表单会话：当前模式、草稿与会话令牌；草稿主键即当前源 id。
 struct FormSession {
+    /// 会话令牌：用于丢弃被取消/替换会话的旧保存回调。
+    token: u64,
     /// 当前表单模式；查看态切换编辑后更新为 [`FormMode::Edit`]。
     mode: FormMode,
     /// 表单草稿，保持字段原值并随输入回调同步。
@@ -404,8 +415,12 @@ pub struct SupPage {
     form: RefCell<Option<FormSession>>,
     /// 是否已在本次页面实例内触发过首次加载。
     loaded: Cell<bool>,
-    /// 列表查询请求序号，用于丢弃乱序返回的旧结果。
-    load_seq: Cell<u64>,
+    /// 列表查询请求令牌，用于丢弃乱序或跨实例的旧结果。
+    load_token: Cell<u64>,
+    /// 是否已有行操作（查看/编辑/复制）在途，防止重复弹层。
+    row_action_pending: Cell<bool>,
+    /// 最近一次行操作请求令牌。
+    row_action_token: Cell<u64>,
     /// 表单保存是否在途，避免重复提交。
     submitting: Cell<bool>,
     /// 导入任务是否在途，避免重复发起。
@@ -425,12 +440,12 @@ impl SupPage {
             return;
         };
         let query = self.table.borrow().query();
-        let seq = self.load_seq.get().wrapping_add(1);
-        self.load_seq.set(seq);
+        let token = next_request_token();
+        self.load_token.set(token);
         window.global::<SupPageState>().set_loading(true);
         controller.spawn_task(
             move || service.page(query),
-            move |controller, result| deliver_page_result(controller, seq, result),
+            move |controller, result| deliver_page_result(controller, token, result),
         );
     }
 
@@ -499,11 +514,43 @@ impl SupPage {
         }
     }
 
+    /// 判断当前是否允许打开新的表单弹窗：无表单会话且弹窗栈中无供应商表单层。
+    ///
+    /// 形参 `layer_open`：弹窗栈中是否已存在供应商表单层。
+    fn can_open_form(&self, layer_open: bool) -> bool {
+        self.form.borrow().is_none() && !layer_open
+    }
+
+    /// 尝试开始一次行操作：已有表单会话或行操作在途时拒绝，否则记录请求令牌并标记在途。
+    ///
+    /// 形参 `token`：本次行操作的请求令牌。
+    fn begin_row_action(&self, token: u64) -> bool {
+        if self.form.borrow().is_some() || self.row_action_pending.replace(true) {
+            return false;
+        }
+        self.row_action_token.set(token);
+        true
+    }
+
+    /// 校验行操作结果令牌：匹配时解除在途标记并返回 `true`，过期令牌直接丢弃。
+    ///
+    /// 形参 `token`：发起行操作时的请求令牌。
+    fn finish_row_action(&self, token: u64) -> bool {
+        if self.row_action_token.get() != token {
+            return false;
+        }
+        self.row_action_pending.set(false);
+        true
+    }
+
     /// 打开表单弹窗并写入全部全局状态，随后压入弹窗栈。
     ///
     /// 形参 `controller`：启动流控制器；
     /// 形参 `mode`：表单模式；
     /// 形参 `source`：源实体（编辑/查看/复制提供，新增为 `None`）。
+    ///
+    /// 已有表单会话或弹窗栈中已存在供应商表单层时忽略本次打开，避免快速重复点击
+    /// 行操作或异步回查结果叠加多层弹窗。
     fn open_form(
         &self,
         controller: &Rc<StartupController>,
@@ -513,6 +560,14 @@ impl SupPage {
         let Some(window) = controller.window.upgrade() else {
             return;
         };
+        let layer_open = controller
+            .dialogs
+            .borrow()
+            .stack
+            .contains(DialogLayer::SupForm);
+        if !self.can_open_form(layer_open) {
+            return;
+        }
         let draft = form_for(mode, source.as_ref());
         let global = window.global::<SupFormState>();
         global.set_visible(true);
@@ -540,16 +595,20 @@ impl SupPage {
             }
         }
         self.submitting.set(false);
-        *self.form.borrow_mut() = Some(FormSession { mode, draft });
+        *self.form.borrow_mut() = Some(FormSession {
+            token: next_request_token(),
+            mode,
+            draft,
+        });
         open_layer(controller, DialogLayer::SupForm);
     }
 
-    /// 同步全局当前值到草稿并校验，通过后标记提交在途并返回待保存实体。
+    /// 同步全局当前值到草稿并校验，通过后标记提交在途并返回会话令牌与待保存实体。
     ///
     /// 形参 `window`：主窗口实例，用于读取 `SupFormState` 全局输入值。
     ///
     /// 无打开的表单会话、保存已在途或校验失败时返回 `None`；校验失败把错误列表写回全局。
-    fn prepare_submit(&self, window: &AppWindow) -> Option<OcrLabelSup> {
+    fn prepare_submit(&self, window: &AppWindow) -> Option<(u64, OcrLabelSup)> {
         if self.submitting.get() {
             return None;
         }
@@ -567,13 +626,37 @@ impl SupPage {
         }
         global.set_errors(empty_errors());
         self.submitting.set(true);
-        Some(to_entity(&session.draft))
+        Some((session.token, to_entity(&session.draft)))
     }
 
     /// 清理当前表单会话并复位提交在途标记。
     fn clear_form(&self) {
         *self.form.borrow_mut() = None;
         self.submitting.set(false);
+    }
+
+    /// 仅当当前表单会话令牌匹配时清理会话并返回 `true`。
+    ///
+    /// 形参 `token`：保存任务发起时的表单会话令牌。
+    fn take_form_if_token(&self, token: u64) -> bool {
+        let mut form = self.form.borrow_mut();
+        if form.as_ref().is_some_and(|session| session.token == token) {
+            *form = None;
+            self.submitting.set(false);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 仅当当前表单会话令牌匹配时解除提交在途标记。
+    ///
+    /// 形参 `token`：保存任务发起时的表单会话令牌。
+    fn clear_submitting(&self, token: u64) {
+        let form = self.form.borrow();
+        if form.as_ref().is_some_and(|session| session.token == token) {
+            self.submitting.set(false);
+        }
     }
 
     /// 把关键字草稿写入表格筛选并回到首页重查。
@@ -622,7 +705,9 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<SupPage> {
         keyword: RefCell::new(String::new()),
         form: RefCell::new(None),
         loaded: Cell::new(false),
-        load_seq: Cell::new(0),
+        load_token: Cell::new(0),
+        row_action_pending: Cell::new(false),
+        row_action_token: Cell::new(0),
         submitting: Cell::new(false),
         importing: Cell::new(false),
     })
@@ -837,19 +922,19 @@ fn sup_service(controller: &Rc<StartupController>) -> Option<Arc<OcrLabelSupServ
     service
 }
 
-/// 把分页列表查询结果投递到当前供应商页实例；页面已切换或查询已过期时丢弃。
+/// 把分页列表查询结果投递到当前供应商页实例；页面已切换或令牌过期时丢弃。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `seq`：发起查询时的请求序号；
+/// 形参 `token`：发起查询时的请求令牌；
 /// 形参 `result`：后台查询结果。
 fn deliver_page_result(
     controller: &Rc<StartupController>,
-    seq: u64,
+    token: u64,
     result: Result<PageResult<OcrLabelSupListItem>, AppError>,
 ) {
     let _ = with_current_page(controller, move |page: &SupPage| {
-        // 仅接受最新一次请求的结果，避免连续翻页时旧响应覆盖新页面。
-        if page.load_seq.get() != seq {
+        // 仅接受最新一次请求的结果，避免连续翻页或重建页面后旧响应覆盖新数据。
+        if page.load_token.get() != token {
             return;
         }
         page.handle_page_result(controller, result);
@@ -954,6 +1039,9 @@ fn request_jump(controller: &Rc<StartupController>, text: &str) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `row_id`：界面回传的行编号；
 /// 形参 `mode`：目标表单模式（查看/编辑/复制）。
+///
+/// 已有表单打开或行操作在途时忽略重复触发，防止双击等快速操作叠加多层弹窗；
+/// 结果回投前校验请求令牌，页面重建后旧结果不会误开弹窗。
 fn open_row_action(controller: &Rc<StartupController>, row_id: i32, mode: FormMode) {
     let Some(id) = from_slint_id(row_id) else {
         return;
@@ -961,49 +1049,85 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, mode: FormMo
     let Some(service) = sup_service(controller) else {
         return;
     };
+    let token = next_request_token();
+    let accepted = with_current_page(controller, |page: &SupPage| page.begin_row_action(token));
+    if accepted != Some(true) {
+        return;
+    }
     controller.spawn_task(
         move || service.find_by_id(id),
-        move |controller, result| match result {
-            Ok(Some(source)) => {
-                let _ = with_current_page(controller, move |page: &SupPage| {
-                    page.open_form(controller, mode, Some(source));
-                });
+        move |controller, result| {
+            let deliver =
+                with_current_page(controller, |page: &SupPage| page.finish_row_action(token));
+            if deliver != Some(true) {
+                return;
             }
-            Ok(None) => {
-                controller.toast(ToastKind::Error, format!("供应商不存在: id={id}"));
-                let _ = with_current_page(controller, |page: &SupPage| page.reload(controller));
+            match result {
+                Ok(Some(source)) => {
+                    let _ = with_current_page(controller, move |page: &SupPage| {
+                        page.open_form(controller, mode, Some(source));
+                    });
+                }
+                Ok(None) => {
+                    controller.toast(ToastKind::Error, format!("供应商不存在: id={id}"));
+                    let _ = with_current_page(controller, |page: &SupPage| {
+                        page.reload(controller);
+                    });
+                }
+                Err(error) => controller.toast(ToastKind::Error, error.to_string()),
             }
-            Err(error) => controller.toast(ToastKind::Error, error.to_string()),
         },
     );
 }
 
-/// 校验表单并提交保存；成功关闭弹窗、提示成功并重载列表，失败提示服务错误。
+/// 校验表单并提交保存；成功关闭当前会话弹窗、提示成功并重载列表，失败提示服务错误。
 ///
 /// 形参 `controller`：启动流控制器。
 fn confirm_form(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    let entity = with_current_page(controller, |page: &SupPage| page.prepare_submit(&window));
-    let Some(Some(entity)) = entity else {
+    let prepared = with_current_page(controller, |page: &SupPage| page.prepare_submit(&window));
+    let Some(Some((token, entity))) = prepared else {
         return;
     };
+    save_supplier(controller, token, entity);
+}
+
+/// 在后台保存供应商；仅当会话令牌仍匹配时关闭表单，避免旧保存结果影响新会话。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起保存时的表单会话令牌；
+/// 形参 `entity`：待保存实体。
+fn save_supplier(controller: &Rc<StartupController>, token: u64, entity: OcrLabelSup) {
     let Some(service) = sup_service(controller) else {
-        let _ = with_current_page(controller, |page: &SupPage| page.submitting.set(false));
+        let _ = with_current_page(controller, |page: &SupPage| {
+            page.clear_submitting(token);
+        });
         return;
     };
     let actor = current_actor(controller);
     controller.spawn_task(
         move || service.save(&entity, &actor),
-        |controller, result| match result {
+        move |controller, result| match result {
             Ok(_saved) => {
-                close_sup_form(controller);
+                // 仅当仍是同一表单会话时关闭弹窗；会话已被取消或替换时保留新状态。
+                let still_current =
+                    with_current_page(controller, |page: &SupPage| page.take_form_if_token(token))
+                        == Some(true);
+                if still_current {
+                    if let Some(window) = controller.window.upgrade() {
+                        reset_form_state(&window);
+                    }
+                    close_form_layer_if_top(controller);
+                }
                 controller.toast(ToastKind::Success, SUP_SAVED_TOAST);
                 let _ = with_current_page(controller, |page: &SupPage| page.reload(controller));
             }
             Err(error) => {
-                let _ = with_current_page(controller, |page: &SupPage| page.submitting.set(false));
+                let _ = with_current_page(controller, |page: &SupPage| {
+                    page.clear_submitting(token);
+                });
                 controller.toast(ToastKind::Error, error.to_string());
             }
         },
@@ -1050,6 +1174,13 @@ fn close_sup_form(controller: &Rc<StartupController>) {
     if let Some(window) = controller.window.upgrade() {
         reset_form_state(&window);
     }
+    close_form_layer_if_top(controller);
+}
+
+/// 当弹窗栈顶层为供应商表单层时弹出顶层弹窗。
+///
+/// 形参 `controller`：启动流控制器。
+fn close_form_layer_if_top(controller: &Rc<StartupController>) {
     let is_top = {
         controller
             .dialogs
@@ -1268,14 +1399,18 @@ fn empty_errors() -> ModelRc<SharedString> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Weak;
+
     use ol_core::model::{OcrLabelSup, OcrLabelSupListItem};
     use slint::Model;
 
     use super::{
-        FormMode, SUP_SAVED_TOAST, SUP_TEMPLATE_FILE_NAME, SUP_TEMPLATE_SAVED_TOAST, SupForm,
-        delete_confirm, dialog_title, form_for, import_confirm, import_failed_dialog,
-        import_io_error_dialog, import_result_dialog, import_success_text, rows_from_items,
-        sup_deleted_toast, table_columns, table_row, template_failed_dialog, to_entity, validate,
+        FormMode, FormSession, SUP_SAVED_TOAST, SUP_TEMPLATE_FILE_NAME, SUP_TEMPLATE_SAVED_TOAST,
+        SupForm, SupPage, delete_confirm, dialog_title, form_for, import_confirm,
+        import_failed_dialog, import_io_error_dialog, import_result_dialog, import_success_text,
+        next_request_token, rows_from_items, sup_deleted_toast, table_columns, table_row,
+        template_failed_dialog, to_entity, validate,
     };
     use crate::dialog::{MessageSpec, MessageVariant};
     use crate::pages::import_flow::ImportTaskResult;
@@ -1619,5 +1754,110 @@ mod tests {
             .collect();
         assert_eq!(second_cells[2], "已启用");
         assert_eq!(second_cells[4], "");
+    }
+
+    /// 构造不依赖运行期控制器的供应商页控制器，用于验证令牌与防重入逻辑。
+    fn test_page() -> SupPage {
+        SupPage {
+            controller: Weak::new(),
+            table: RefCell::new(PagedTableState::new()),
+            items: RefCell::new(Vec::new()),
+            keyword: RefCell::new(String::new()),
+            form: RefCell::new(None),
+            loaded: Cell::new(false),
+            load_token: Cell::new(0),
+            row_action_pending: Cell::new(false),
+            row_action_token: Cell::new(0),
+            submitting: Cell::new(false),
+            importing: Cell::new(false),
+        }
+    }
+
+    #[test]
+    fn should_allocate_process_wide_unique_request_tokens() {
+        let first = next_request_token();
+        let second = next_request_token();
+        let third = next_request_token();
+        assert!(first > 0);
+        assert!(first < second && second < third);
+    }
+
+    #[test]
+    fn should_guard_row_actions_against_duplicates_and_stale_tokens() {
+        let page = test_page();
+        // 首次行操作被接受并记录令牌；在途期间再次触发被拒绝且不覆盖令牌。
+        assert!(page.begin_row_action(10));
+        assert!(page.row_action_pending.get());
+        assert_eq!(page.row_action_token.get(), 10);
+        assert!(!page.begin_row_action(11));
+        assert_eq!(page.row_action_token.get(), 10);
+
+        // 过期令牌的结果被丢弃且不解除在途标记。
+        assert!(!page.finish_row_action(9));
+        assert!(page.row_action_pending.get());
+        // 匹配令牌解除在途标记，可开始下一次行操作。
+        assert!(page.finish_row_action(10));
+        assert!(!page.row_action_pending.get());
+        assert!(page.begin_row_action(12));
+        assert!(page.finish_row_action(12));
+
+        // 已有表单会话时拒绝新行操作。
+        *page.form.borrow_mut() = Some(FormSession {
+            token: 5,
+            mode: FormMode::Add,
+            draft: form_for(FormMode::Add, None),
+        });
+        assert!(!page.begin_row_action(13));
+        assert!(!page.row_action_pending.get());
+        assert!(!page.can_open_form(false));
+
+        // 页面重建后新实例令牌归零，旧令牌结果无法匹配。
+        let rebuilt = test_page();
+        assert!(!rebuilt.finish_row_action(13));
+        assert_eq!(rebuilt.row_action_token.get(), 0);
+    }
+
+    #[test]
+    fn should_block_open_form_when_session_or_layer_exists() {
+        let page = test_page();
+        assert!(page.can_open_form(false));
+        assert!(!page.can_open_form(true));
+        // 新增/编辑先防重：弹窗栈已有供应商表单层时拒绝，即使页面会话为空。
+        *page.form.borrow_mut() = Some(FormSession {
+            token: 1,
+            mode: FormMode::Edit,
+            draft: form_for(FormMode::Edit, None),
+        });
+        assert!(!page.can_open_form(false));
+        assert!(!page.can_open_form(true));
+    }
+
+    #[test]
+    fn should_close_only_matching_form_session_tokens() {
+        let page = test_page();
+        *page.form.borrow_mut() = Some(FormSession {
+            token: 7,
+            mode: FormMode::Edit,
+            draft: form_for(FormMode::Edit, None),
+        });
+        page.submitting.set(true);
+
+        // 旧会话令牌无法解除提交态或清理新会话。
+        page.clear_submitting(6);
+        assert!(page.submitting.get());
+        assert!(!page.take_form_if_token(6));
+        assert!(page.form.borrow().is_some());
+
+        // 匹配令牌解除提交态并清理会话。
+        page.clear_submitting(7);
+        assert!(!page.submitting.get());
+        page.submitting.set(true);
+        assert!(page.take_form_if_token(7));
+        assert!(page.form.borrow().is_none());
+        assert!(!page.submitting.get());
+        // 会话已清理后重复令牌不再生效。
+        assert!(!page.take_form_if_token(7));
+        page.clear_submitting(7);
+        assert!(!page.submitting.get());
     }
 }

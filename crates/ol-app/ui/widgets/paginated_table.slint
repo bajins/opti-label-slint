@@ -340,6 +340,8 @@ export component PaginatedTableView inherits Rectangle {
     in property <string> copy-label: "复制";
     // 数据行高度。
     in property <length> row-height: 32px;
+    // 键盘焦点当前所在数据行下标（Tab 进入数据行区后由 Up/Down 移动）。
+    property <int> focused-row: 0;
 
     // 勾选/取消勾选指定行。
     callback select-row(int);
@@ -431,14 +433,14 @@ export component PaginatedTableView inherits Rectangle {
         return "第 " + (index + 1) + " 行";
     }
 
-    // 把指针绝对坐标换算为组件根坐标并委托 Rust 状态机打开右键菜单；无可用项不触发。
-    function open-row-menu(row_id: int, pointer_x: length, pointer_y: length) {
+    // 在组件根坐标指定位置委托 Rust 状态机打开行右键菜单；无可用项不触发。
+    function open-row-menu-at(row_id: int, menu_x: length, menu_y: length) {
         if root.allow-edit || root.allow-copy {
             TableMenuState.open-requested(
                 root.menu-instance-id,
                 row_id,
-                pointer_x - root.absolute-position.x,
-                pointer_y - root.absolute-position.y,
+                menu_x,
+                menu_y,
                 root.allow-edit,
                 root.allow-copy,
                 root.edit-label,
@@ -447,12 +449,61 @@ export component PaginatedTableView inherits Rectangle {
         }
     }
 
-    // 立即隐藏本实例浮层并按需把焦点归还表格；仅拥有者显隐影响全局状态。
+    // 把指针绝对坐标换算为组件根坐标并打开行右键菜单。
+    function open-row-menu(row_id: int, pointer_x: length, pointer_y: length) {
+        root.open-row-menu-at(
+            row_id,
+            pointer_x - root.absolute-position.x,
+            pointer_y - root.absolute-position.y
+        );
+    }
+
+    // 以当前键盘焦点行位置打开右键菜单（Shift+F10 或菜单键）。
+    function open-focused-row-menu() {
+        if root.focused-row < 0 || root.focused-row >= root.rows.length {
+            return;
+        }
+        let row_id = root.rows[root.focused-row].id;
+        let menu_y = root.row-height * (root.focused-row + 1) + root.row-height / 2 + flick.content-y;
+        root.open-row-menu-at(row_id, 12px, menu_y);
+    }
+
+    // 把键盘焦点行移动到指定下标并夹在有效范围内，同时滚动保证该行可见。
+    function move-row-focus-to(index: int) {
+        if root.rows.length == 0 {
+            root.focused-row = 0;
+            return;
+        }
+        let next = Math.min(Math.max(index, 0), root.rows.length - 1);
+        root.focused-row = next;
+        // 表头占一行高度，数据行顶部位于 (next + 1) * row-height。
+        let row_top = root.row-height * (next + 1);
+        let view_top = -flick.content-y;
+        let view_bottom = view_top + flick.height;
+        if row_top < view_top {
+            flick.scroll-to({ x: flick.content-x, y: row_top }, ScrollBehavior.instant);
+        } else if row_top + root.row-height > view_bottom {
+            flick.scroll-to(
+                { x: flick.content-x, y: row_top + root.row-height - flick.height },
+                ScrollBehavior.instant
+            );
+        }
+    }
+
+    // 按步长移动当前键盘焦点行。
+    function move-row-focus(delta: int) {
+        if root.rows.length == 0 {
+            return;
+        }
+        root.move-row-focus-to(root.focused-row + delta);
+    }
+
+    // 立即隐藏本实例浮层并按需把焦点归还数据行区；仅拥有者显隐影响全局状态。
     function retire-menu(restore_focus: bool) {
         if root.menu-visible {
             root.menu-visible = false;
             if restore_focus {
-                table-focus.focus();
+                rows-scope.focus();
             }
         }
     }
@@ -486,8 +537,13 @@ export component PaginatedTableView inherits Rectangle {
         root.page-size-combo-index = root.page-size-to-index(root.page-size);
     }
 
-    // 行数据或列定义变化时关闭本实例打开的菜单，避免菜单继续指向过期行/列。
+    // 行数据或列定义变化时关闭本实例打开的菜单，并修正键盘焦点行下标避免越界。
     changed rows => {
+        if root.rows.length == 0 {
+            root.focused-row = 0;
+        } else if root.focused-row >= root.rows.length {
+            root.focused-row = root.rows.length - 1;
+        }
         root.close-owned-menu();
     }
 
@@ -539,14 +595,47 @@ export component PaginatedTableView inherits Rectangle {
         root.page-size-combo-index = root.page-size-to-index(root.page-size);
     }
 
-    // 表格焦点锚点：菜单关闭后把焦点归还表格，不占用 Tab 顺序且不响应点击。
-    table-focus := FocusScope {
+    // 数据行键盘焦点域：Tab 进入后 Up/Down 移动当前行，Enter 查看行，Shift+F10/菜单键打开行菜单；
+    // 菜单关闭后焦点归还本焦点域，保证键盘操作可连续进行。
+    rows-scope := FocusScope {
         x: 0;
         y: 0;
         width: 0;
         height: 0;
-        focus-on-tab-navigation: false;
         focus-on-click: false;
+        key-pressed(event) => {
+            if root.rows.length == 0 {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                root.move-row-focus(-1);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.move-row-focus(1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.move-row-focus-to(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.move-row-focus-to(root.rows.length - 1);
+                return accept;
+            }
+            if event.text == Key.Return {
+                if root.focused-row >= 0 && root.focused-row < root.rows.length {
+                    root.row-view(root.rows[root.focused-row].id);
+                    return accept;
+                }
+                return reject;
+            }
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.open-focused-row-menu();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     VerticalLayout {
@@ -743,10 +832,15 @@ export component PaginatedTableView inherits Rectangle {
                         background: row.selected ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : Theme.bg);
                         accessible-role: list-item;
                         accessible-label: root.row-label(index);
+                        accessible-action-default => {
+                            root.focused-row = index;
+                            root.row-view(row.id);
+                        }
 
                         // 行背景交互层：双击查看、右键打开菜单；位于内容下方不遮挡勾选与链接。
                         row-touch := TouchArea {
                             double-clicked => {
+                                root.focused-row = index;
                                 root.row-view(row.id);
                             }
                             pointer-event(event) => {
@@ -857,6 +951,19 @@ export component PaginatedTableView inherits Rectangle {
                                     root.open-row-menu(row.id, px, py);
                                 }
                             }
+                        }
+
+                        // 键盘焦点行焦点环：数据行焦点域持焦时在当前行绘制。
+                        if rows-scope.has-focus && index == root.focused-row : Rectangle {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            background: transparent;
+                            border-width: 2px;
+                            border-color: Theme.primary;
+                            border-radius: Theme.radius-md;
+                            accessible-role: none;
                         }
 
                         // 行底部分隔线。

@@ -162,6 +162,66 @@ pub fn validate_selected_supplier(
     }
 }
 
+/// 按编辑器文本在全部供应商候选中按编码精确匹配（对齐源 `StringConverter.fromString`）。
+///
+/// 形参 `candidates`：全部供应商候选（来自 `find_all`）；
+/// 形参 `editor_text`：供应商编辑器当前文本。
+///
+/// 空文本返回 `None`；匹配区分大小写且要求编码全等，无匹配返回 `None`。
+pub fn resolve_supplier_by_exact_code<'a>(
+    candidates: &'a [OcrLabelSup],
+    editor_text: &str,
+) -> Option<&'a OcrLabelSup> {
+    if editor_text.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .find(|supplier| supplier.code == editor_text)
+}
+
+/// 提交前解析供应商选中项，并在精确匹配时回填草稿的供应商主键与编码。
+///
+/// 形参 `candidates`：全部供应商候选（来自 `find_all`）；
+/// 形参 `selected_value`：当前下拉选中编码；
+/// 形参 `editor_text`：编辑器当前文本；
+/// 形参 `draft`：表单草稿，精确匹配成功时写入 `sup_id` 与 `sup_code`。
+///
+/// 匹配顺序：
+/// 1. 全部候选中按编码精确匹配（等价失焦 `fromString` 选中，输入完整编码无需点选下拉）；
+/// 2. 候选尚未加载或草稿来自既有记录时，回退为草稿 `sup_id > 0` 且 `sup_code == editor_text`；
+/// 3. 最后按当前选中值解析，仅当选中编码与编辑器文本一致时有效。
+///
+/// 返回 `None` 表示编辑器文本与任何有效选中均不一致，调用方应提示 `请从下拉选择供应商`。
+pub fn resolve_submit_supplier_item(
+    candidates: &[OcrLabelSup],
+    selected_value: &str,
+    editor_text: &str,
+    draft: &mut SupMtrlForm,
+) -> Option<ComboItem> {
+    if let Some(supplier) = resolve_supplier_by_exact_code(candidates, editor_text) {
+        draft.sup_id = supplier.id;
+        draft.sup_code = supplier.code.clone();
+        return Some(sup_combo_item(supplier));
+    }
+    if editor_text.is_empty() {
+        return None;
+    }
+    if draft.sup_id > 0 && draft.sup_code == editor_text {
+        return Some(ComboItem {
+            value: draft.sup_code.clone(),
+            label: String::new(),
+        });
+    }
+    let all = all_sup_items(candidates);
+    let item = find_item_by_value(&all, selected_value)?;
+    if item.value == editor_text {
+        Some(item.clone())
+    } else {
+        None
+    }
+}
+
 /// 把表单草稿转换为持久化实体。
 ///
 /// 形参 `form`：供应商物料表单草稿。
@@ -563,6 +623,14 @@ impl SupMtrlPage {
         else {
             return;
         };
+        self.apply_selected_supplier(window, supplier);
+    }
+
+    /// 将指定供应商写入草稿并同步下拉选中值、编辑器文本与全量候选。
+    ///
+    /// 形参 `window`：主窗口实例，用于访问 `SupMtrlFormState` 全局；
+    /// 形参 `supplier`：已解析出的供应商实体。
+    fn apply_selected_supplier(&self, window: &AppWindow, supplier: OcrLabelSup) {
         let all = all_sup_items(&self.sup_candidates.borrow());
         let selected_code = {
             let mut form = self.form.borrow_mut();
@@ -580,6 +648,36 @@ impl SupMtrlPage {
         global.set_sup_query("".into());
         global.set_sup_items(combo_items_model(all));
         global.set_errors(empty_errors());
+    }
+
+    /// 处理供应商编辑器失焦：按编码精确匹配全部候选（对齐源 `fromString` 行为）。
+    ///
+    /// 形参 `window`：主窗口实例，用于访问 `SupMtrlFormState` 全局。
+    ///
+    /// 命中时选中该供应商并回填编码；无匹配时清空下拉选中值但保留草稿，
+    /// 提交时编辑器文本与选中不一致仍提示 `请从下拉选择供应商`。
+    fn resolve_editor_on_blur(&self, window: &AppWindow) {
+        if self.form.borrow().is_none() {
+            return;
+        }
+        let editor_text = window
+            .global::<SupMtrlFormState>()
+            .get_sup_editor_text()
+            .to_string();
+        let matched =
+            resolve_supplier_by_exact_code(&self.sup_candidates.borrow(), &editor_text).cloned();
+        match matched {
+            Some(supplier) => self.apply_selected_supplier(window, supplier),
+            None => {
+                // 源 fromString 无匹配返回 null：清空选中编码，保留编辑器文本供提交校验提示。
+                window
+                    .global::<SupMtrlFormState>()
+                    .set_sup_selected_value("".into());
+                window
+                    .global::<SupMtrlFormState>()
+                    .set_errors(empty_errors());
+            }
+        }
     }
 
     /// 打开表单弹窗并写入全部全局状态，随后压入弹窗栈。
@@ -677,20 +775,14 @@ impl SupMtrlPage {
 
         let editor_text = global.get_sup_editor_text().to_string();
         let selected_value = global.get_sup_selected_value().to_string();
-        let all = all_sup_items(&self.sup_candidates.borrow());
-        let selected_item = find_item_by_value(&all, &selected_value).cloned();
-        // 编辑器文本与选中编码一致时，把选中供应商 id/code 写入草稿。
-        if let Some(item) = selected_item.as_ref()
-            && item.value == editor_text
-            && let Some(supplier) = self
-                .sup_candidates
-                .borrow()
-                .iter()
-                .find(|sup| sup.code == item.value)
-        {
-            session.draft.sup_id = supplier.id;
-            session.draft.sup_code = supplier.code.clone();
-        }
+        let candidates = self.sup_candidates.borrow().clone();
+        // 提交前按精确编码解析选中项：输入完整编码无需点选下拉即可命中，手改不匹配返回 None。
+        let selected_item = resolve_submit_supplier_item(
+            &candidates,
+            &selected_value,
+            &editor_text,
+            &mut session.draft,
+        );
 
         if let Err(errors) = validate(&session.draft) {
             global.set_errors(errors_model(errors));
@@ -932,6 +1024,18 @@ pub fn bind(controller: &Rc<StartupController>) {
             };
             let _ = with_current_page(&controller, |page: &SupMtrlPage| {
                 page.select_supplier(&window, index);
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        form_global.on_sup_editor_blurred(move || {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            let _ = with_current_page(&controller, |page: &SupMtrlPage| {
+                page.resolve_editor_on_blur(&window);
             });
         });
     }
@@ -1603,9 +1707,9 @@ mod tests {
     use super::{
         FormMode, SUP_MTRL_SAVED_TOAST, SUP_MTRL_TEMPLATE_FILE_NAME, SUP_MTRL_TEMPLATE_SAVED_TOAST,
         SupMtrlForm, delete_confirm, dialog_title, filter_sup_items, form_for, import_confirm,
-        import_result_dialog, import_success_text, rows_from_items, sup_mtrl_deleted_toast,
-        table_columns, table_row, template_failed_dialog, to_entity, validate,
-        validate_selected_supplier,
+        import_result_dialog, import_success_text, resolve_submit_supplier_item,
+        resolve_supplier_by_exact_code, rows_from_items, sup_mtrl_deleted_toast, table_columns,
+        table_row, template_failed_dialog, to_entity, validate, validate_selected_supplier,
     };
     use crate::combo::{ComboItem, sup_combo_item};
     use crate::dialog::{MessageSpec, MessageVariant};
@@ -2027,5 +2131,72 @@ mod tests {
             .map(|cell| cell.text.as_str().to_owned())
             .collect();
         assert_eq!(second_cells[4], "");
+    }
+
+    #[test]
+    fn should_auto_select_supplier_by_exact_code_on_blur_and_submit() {
+        let candidates = [
+            sample_sup(1, "SUP-1", "供应商一"),
+            sample_sup(2, "SUP-2", "供应商二"),
+        ];
+
+        // 失焦 fromString 语义：按编码精确匹配全部候选（区分大小写、空串/片段/带空格不命中）。
+        assert_eq!(
+            resolve_supplier_by_exact_code(&candidates, "SUP-2").map(|sup| sup.id),
+            Some(2)
+        );
+        for missed in ["sup-2", "SUP-", " SUP-2", "SUP-2 ", "", "SUP-3"] {
+            assert!(
+                resolve_supplier_by_exact_code(&candidates, missed).is_none(),
+                "editor={missed:?} 不应命中"
+            );
+        }
+
+        // 新增态键入完整编码直接提交：精确匹配自动回填草稿并选中，无需点击下拉。
+        let mut add = form_for(FormMode::Add, None);
+        add.sup_mtrl_code = "SM-1".to_owned();
+        add.mtrl_code = "M-1".to_owned();
+        let selected = resolve_submit_supplier_item(&candidates, "", "SUP-2", &mut add);
+        assert_eq!(
+            selected
+                .as_ref()
+                .map(|item| (item.value.as_str(), item.label.as_str())),
+            Some(("SUP-2", "供应商二 (SUP-2)"))
+        );
+        assert_eq!(add.sup_id, 2);
+        assert_eq!(add.sup_code, "SUP-2");
+        assert_eq!(validate(&add), Ok(()));
+        assert_eq!(
+            validate_selected_supplier(selected.as_ref(), "SUP-2"),
+            Ok(())
+        );
+
+        // 候选尚未加载时，编辑既有记录的编码保留有效选中（回退草稿编码）。
+        let mut edit = form_for(FormMode::Edit, Some(&sample_mtrl()));
+        let cached = resolve_submit_supplier_item(&[], "SUP-1", "SUP-1", &mut edit);
+        assert_eq!(
+            cached.as_ref().map(|item| item.value.as_str()),
+            Some("SUP-1")
+        );
+        assert_eq!(edit.sup_id, 7);
+        assert_eq!(validate_selected_supplier(cached.as_ref(), "SUP-1"), Ok(()));
+
+        // 手改文本与任何候选/选中均不匹配：不命中且保留原草稿选中，提交提示重新选择。
+        let mut mismatched = form_for(FormMode::Edit, Some(&sample_mtrl()));
+        let none = resolve_submit_supplier_item(&candidates, "SUP-1", "SUP-9", &mut mismatched);
+        assert!(none.is_none());
+        assert_eq!(mismatched.sup_id, 7);
+        assert_eq!(
+            validate_selected_supplier(none.as_ref(), "SUP-9"),
+            Err("请从下拉选择供应商")
+        );
+        // 大小写不一致同样不自动选中且给出警告。
+        let mut lower = form_for(FormMode::Edit, Some(&sample_mtrl()));
+        let none = resolve_submit_supplier_item(&candidates, "SUP-1", "sup-1", &mut lower);
+        assert!(none.is_none());
+        assert_eq!(
+            validate_selected_supplier(none.as_ref(), "sup-1"),
+            Err("请从下拉选择供应商")
+        );
     }
 }

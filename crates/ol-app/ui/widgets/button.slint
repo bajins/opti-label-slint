@@ -8,6 +8,8 @@ export component Button inherits Rectangle {
     in property <int> variant: 0;
     in property <bool> small: false;
     in property <bool> enabled: true;
+    // 当前键盘焦点是否位于按钮（供弹窗焦点循环准确识别鼠标聚焦位置）。
+    out property <bool> has-focus: focus-scope.has-focus;
     callback clicked();
 
     // 无障碍语义：按钮角色、名称、可用状态与默认动作（读屏双击）。

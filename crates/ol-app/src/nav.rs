@@ -3,6 +3,7 @@
 //! 导航树是纯数据：分组与页面按固定顺序声明，管理员专属页面在操作员登录时
 //! 直接从树中移除；搜索复用同一棵树，保证权限过滤后不会出现不可访问的页面。
 
+use ol_core::javacompat::str::java_trim;
 use ol_core::model::Role;
 use pinyin::ToPinyin;
 
@@ -288,7 +289,7 @@ fn page_matches(needle: &str, item: &NavItem) -> bool {
 ///
 /// 返回 `(分组标题, 页面标识, 页面标题)` 列表；权限过滤复用导航树结果。
 pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'static str)> {
-    let needle = query.trim().to_lowercase();
+    let needle = java_trim(query).to_lowercase();
     nav_tree(role)
         .into_iter()
         .flat_map(|(group, items)| {
@@ -513,6 +514,15 @@ mod tests {
                 .iter()
                 .all(|(_, page)| !matches!(page, PageId::UserManage | PageId::DatabaseQuery))
         );
+    }
+
+    #[test]
+    fn should_trim_search_query_with_java_trim_semantics() {
+        // Java trim 去除 <= U+0020 的空白：半角空白查询等价空查询返回全部可见页。
+        assert_eq!(search_items(Role::Operator, " \t\n ").len(), 9);
+        // 全角空格不属于 Java trim 范围，保留为有效关键字且不命中任何页面。
+        assert!(search_items(Role::Operator, "\u{3000}").is_empty());
+        assert!(search_items(Role::Operator, "\u{3000}sys").is_empty());
     }
 
     #[test]

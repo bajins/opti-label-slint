@@ -13,6 +13,8 @@ export component ComboBox inherits Rectangle {
     // 无障碍名称；为空时回退到占位符。
     in property <string> label;
     in property <bool> enabled: true;
+    // 当前键盘焦点是否位于下拉控件（供弹窗焦点循环按实际焦点计算下一项）。
+    out property <bool> has-focus: focus-scope.has-focus;
     callback selected(int);
 
     // 弹层内当前高亮项下标，与已确认的 selected-index 分离。

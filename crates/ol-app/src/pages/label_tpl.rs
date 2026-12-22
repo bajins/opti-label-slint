@@ -3116,10 +3116,20 @@ fn sup_row_activated(controller: &Rc<StartupController>, row_id: i32) {
     open_sup_rel_dialog(controller, Some(index));
 }
 
+/// 判断关联供应商子表行是否允许切换勾选：查看态只读且保存中锁定。
+///
+/// 形参 `mode`：当前详情模式；
+/// 形参 `saving`：是否正在保存。
+fn can_toggle_sup_row(mode: DetailMode, saving: bool) -> bool {
+    mode != DetailMode::View && !saving
+}
+
 /// 关联供应商子表勾选/取消勾选行：更新选中集合并刷新子表与按钮可用态。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `row_id`：界面回传的行编号（关联记录下标）。
+///
+/// 查看态拒绝勾选，避免只读详情被键盘/鼠标操作改变选中态并误启用「取消关联」。
 fn sup_row_toggled(controller: &Rc<StartupController>, row_id: i32) {
     let Some(index) = usize::try_from(row_id).ok() else {
         return;
@@ -3132,7 +3142,7 @@ fn sup_row_toggled(controller: &Rc<StartupController>, row_id: i32) {
         let Some(session) = detail.as_mut() else {
             return;
         };
-        if session.saving || index >= session.draft.sups.len() {
+        if !can_toggle_sup_row(session.mode, session.saving) || index >= session.draft.sups.len() {
             return;
         }
         if !session.selected_sups.remove(&index) {
@@ -3603,12 +3613,12 @@ mod tests {
         RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, SupRelDialogMode,
         TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
         TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
-        apply_mode, apply_sup_rel, clear_image, complete_row_action, detail_delete_confirm,
-        has_image, image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
-        missing_image_warning, remove_linked_sups, revert_confirm, rule_view_dialog_title,
-        rulegen_action, select_image, sup_link_candidates, sup_link_dialog_title,
-        sup_rel_form_state, sup_rel_validate, sup_unlink_confirm, toolbar_state, validate_basic,
-        view_session_after_save,
+        apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image, complete_row_action,
+        detail_delete_confirm, has_image, image_source, is_tpl_page, leave_confirm,
+        list_delete_confirm, mark_save_failed, missing_image_warning, remove_linked_sups,
+        revert_confirm, rule_view_dialog_title, rulegen_action, select_image, sup_link_candidates,
+        sup_link_dialog_title, sup_rel_form_state, sup_rel_validate, sup_unlink_confirm,
+        toolbar_state, validate_basic, view_session_after_save,
     };
     use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
@@ -4486,5 +4496,16 @@ mod tests {
         remove_linked_sups(&mut working, &[0, 2, 2, 99]);
         let remaining: Vec<i64> = working.sups.iter().map(|link| link.sup_id).collect();
         assert_eq!(remaining, vec![7, 9]);
+    }
+
+    #[test]
+    fn should_reject_sup_row_toggle_in_view_mode() {
+        // 查看态与保存中均拒绝勾选；新增/复制/编辑且空闲时允许。
+        assert!(!can_toggle_sup_row(DetailMode::View, false));
+        assert!(!can_toggle_sup_row(DetailMode::View, true));
+        for mode in [DetailMode::Add, DetailMode::Copy, DetailMode::Edit] {
+            assert!(can_toggle_sup_row(mode, false));
+            assert!(!can_toggle_sup_row(mode, true));
+        }
     }
 }

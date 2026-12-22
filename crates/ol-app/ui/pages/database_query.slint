@@ -39,6 +39,8 @@ export global DatabaseQueryState {
     in-out property <[TableItem]> tables;
     // 当前选中表名；空串表示未选中。
     in-out property <string> selected-table;
+    // 当前选中表在数据表列表中的下标；-1 表示未选中（由 Rust 同步，供键盘导航定位）。
+    in-out property <int> selected-table-index: -1;
     // 当前选中表的字段详情。
     in-out property <[ColumnRow]> columns;
     // 字段详情六列表头（由 Rust 按固定顺序写入）。
@@ -216,6 +218,76 @@ export component DatabaseQueryPage inherits Rectangle {
         DatabaseQueryState.copy-cell-requested(row, col);
     }
 
+    // 按步长移动选中的数据表：0 选中当前/首项，±1 上下移动并夹在有效范围内（无选中时按方向取首/末项）。
+    function move-table-selection(delta: int) {
+        let count = DatabaseQueryState.tables.length;
+        if count <= 0 {
+            return;
+        }
+        let current = DatabaseQueryState.selected-table-index;
+        let has_current = current >= 0 && current < count;
+        let next = has_current
+            ? Math.min(Math.max(current + delta, 0), count - 1)
+            : (delta < 0 ? count - 1 : 0);
+        DatabaseQueryState.table-selected(DatabaseQueryState.tables[next].name);
+    }
+
+    // 以当前选中表所在行打开「复制表名」右键菜单（Shift+F10 / 菜单键）。
+    function open-selected-table-menu() {
+        let index = DatabaseQueryState.selected-table-index;
+        if DatabaseQueryState.selected-table == ""
+            || index < 0
+            || index >= DatabaseQueryState.tables.length {
+            return;
+        }
+        DatabaseQueryState.popup-x = list-box.absolute-position.x - root.absolute-position.x + 12px;
+        DatabaseQueryState.popup-y = list-box.absolute-position.y - root.absolute-position.y
+            + Theme.row-height * index + Theme.row-height / 2;
+        DatabaseQueryState.copy-table-requested();
+    }
+
+    // 按行列步长移动选中单元格并夹在字段详情行数与六列范围内；无选中时按方向定位首/末格。
+    function move-cell(row_delta: int, col_delta: int) {
+        let row_count = DatabaseQueryState.columns.length;
+        if row_count <= 0 {
+            return;
+        }
+        let row = DatabaseQueryState.selected-row;
+        let col = DatabaseQueryState.selected-col;
+        let has_selection = row >= 0 && col >= 0;
+        let next_row = has_selection
+            ? Math.min(Math.max(row + row_delta, 0), row_count - 1)
+            : (row_delta < 0 ? row_count - 1 : 0);
+        let next_col = has_selection
+            ? Math.min(Math.max(col + col_delta, 0), 5)
+            : (col_delta < 0 ? 5 : 0);
+        DatabaseQueryState.cell-selected(next_row, next_col);
+    }
+
+    // 回车激活当前选中单元格；未选中时选中首格。
+    function activate-cell() {
+        let row = DatabaseQueryState.selected-row;
+        let col = DatabaseQueryState.selected-col;
+        if row >= 0 && row < DatabaseQueryState.columns.length && col >= 0 && col < 6 {
+            DatabaseQueryState.cell-selected(row, col);
+        } else {
+            root.move-cell(0, 0);
+        }
+    }
+
+    // 以当前选中单元格所在行打开「复制」右键菜单（Shift+F10 / 菜单键）。
+    function open-selected-cell-menu() {
+        let row = DatabaseQueryState.selected-row;
+        let col = DatabaseQueryState.selected-col;
+        if row < 0 || row >= DatabaseQueryState.columns.length || col < 0 || col >= 6 {
+            return;
+        }
+        DatabaseQueryState.popup-x = table-body.absolute-position.x - root.absolute-position.x + 40px;
+        DatabaseQueryState.popup-y = table-body.absolute-position.y - root.absolute-position.y
+            + Theme.row-height * row + Theme.row-height / 2;
+        DatabaseQueryState.copy-cell-requested(row, col);
+    }
+
     // 菜单打开时处理键盘上下移动、回车激活与 Esc 关闭；返回 true 表示按键已被消费。
     // key 为按键文本（Key.UpArrow 等特殊键常量或普通字符）。
     function handle-popup-key(key: string) -> bool {
@@ -308,7 +380,7 @@ export component DatabaseQueryPage inherits Rectangle {
                         accessible-role: text;
                     }
 
-                    Rectangle {
+                    list-box := Rectangle {
                         vertical-stretch: 1;
                         background: Theme.bg;
                         border-width: root.list-focused ? 2px : 1px;
@@ -330,6 +402,23 @@ export component DatabaseQueryPage inherits Rectangle {
                                 }
                                 if (event.modifiers.control && event.text == "c") {
                                     DatabaseQueryState.key-copy();
+                                    return accept;
+                                }
+                                if (event.text == Key.UpArrow) {
+                                    root.move-table-selection(-1);
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow) {
+                                    root.move-table-selection(1);
+                                    return accept;
+                                }
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    root.move-table-selection(0);
+                                    return accept;
+                                }
+                                if (event.text == Key.Menu
+                                    || (event.text == Key.F10 && event.modifiers.shift)) {
+                                    root.open-selected-table-menu();
                                     return accept;
                                 }
                                 return reject;
@@ -454,6 +543,31 @@ export component DatabaseQueryPage inherits Rectangle {
                                 }
                                 if (event.modifiers.control && event.text == "c") {
                                     DatabaseQueryState.key-copy();
+                                    return accept;
+                                }
+                                if (event.text == Key.UpArrow) {
+                                    root.move-cell(-1, 0);
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow) {
+                                    root.move-cell(1, 0);
+                                    return accept;
+                                }
+                                if (event.text == Key.LeftArrow) {
+                                    root.move-cell(0, -1);
+                                    return accept;
+                                }
+                                if (event.text == Key.RightArrow) {
+                                    root.move-cell(0, 1);
+                                    return accept;
+                                }
+                                if (event.text == Key.Return || event.text == Key.Space) {
+                                    root.activate-cell();
+                                    return accept;
+                                }
+                                if (event.text == Key.Menu
+                                    || (event.text == Key.F10 && event.modifiers.shift)) {
+                                    root.open-selected-cell-menu();
                                     return accept;
                                 }
                                 return reject;
