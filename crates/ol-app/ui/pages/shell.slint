@@ -7,6 +7,11 @@ import { HeaderBar } from "../layout/header_bar.slint";
 import { Sidebar, NavRow } from "../layout/sidebar.slint";
 import { Input } from "../widgets/input.slint";
 import { Button } from "../widgets/button.slint";
+import { DialogHost, DialogState } from "../widgets/dialog_host.slint";
+import { MessageDialog } from "../dialogs/message_dialog.slint";
+import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
+import { AboutDialog } from "../dialogs/about_dialog.slint";
+import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
 
 // 搜索结果行：父分组标题、页面标题与页面编号。
 export struct SearchResult {
@@ -662,6 +667,8 @@ export component Shell inherits Rectangle {
     callback close();
     // 拖动窗口。
     callback drag();
+    // 双击侧边栏品牌区（打开关于弹窗）。
+    callback brand-double-clicked();
 
     // 是否全屏（隐藏 HeaderBar）。
     in-out property <bool> fullscreen: false;
@@ -681,6 +688,8 @@ export component Shell inherits Rectangle {
     in-out property <bool> user-popover-visible: false;
     // 应用级模态弹窗（关闭行为/退出确认）是否可见；可见时全局快捷键让位。
     in property <bool> modal-visible: false;
+    // 当前顶层弹窗类型镜像，用于监听 kind 归 0 后归还 Shell 快捷层焦点。
+    property <int> dialog-kind: DialogState.kind;
 
     // 打开搜索弹窗并清空关键字（重新列出全部页面）。
     function open-search() {
@@ -726,7 +735,7 @@ export component Shell inherits Rectangle {
 
         key-pressed(event) => {
             // 弹窗或应用级模态打开时全局快捷键让位给弹窗。
-            if (!root.modal-visible && !root.search-visible && !root.theme-visible && !root.diagnostics-visible) {
+            if (!root.modal-visible && !root.search-visible && !root.theme-visible && !root.diagnostics-visible && DialogState.kind == 0) {
                 if (event.text == "/") {
                     root.open-search();
                     return accept;
@@ -746,8 +755,8 @@ export component Shell inherits Rectangle {
                     return accept;
                 }
             }
-            // Esc 退出全屏（弹窗内的 Esc 由弹窗自身优先处理）。
-            if (root.fullscreen && event.text == Key.Escape) {
+            // Esc 退出全屏（弹窗内的 Esc 由弹窗自身优先处理；弹窗打开时快捷键让位）。
+            if (root.fullscreen && event.text == Key.Escape && DialogState.kind == 0) {
                 root.fullscreen = false;
                 root.fullscreen-toggle(false);
                 return accept;
@@ -790,6 +799,9 @@ export component Shell inherits Rectangle {
                     }
                     homepage-clicked => {
                         root.homepage-open();
+                    }
+                    brand-double-clicked => {
+                        root.brand-double-clicked();
                     }
                 }
 
@@ -912,6 +924,27 @@ export component Shell inherits Rectangle {
                 root.diagnostics-visible = false;
             }
         }
+
+        // 通用弹窗宿主：位于内容区最上层（非全屏时避开 40px 顶栏，HeaderBar ✕ 仍可点击；
+        // 全屏时覆盖整个窗口）。Task 13–18 在同一宿主内追加各自业务弹窗分支。
+        DialogHost {
+            y: root.fullscreen ? 0px : 40px;
+            width: 100%;
+            height: root.fullscreen ? root.height : root.height - 40px;
+
+            // kind == 1 通用消息弹窗。
+            if DialogState.kind == 1 : MessageDialog {
+            }
+            // kind == 8 图片预览弹窗。
+            if DialogState.kind == 8 : ImagePreviewDialog {
+            }
+            // kind == 9 关于弹窗。
+            if DialogState.kind == 9 : AboutDialog {
+            }
+            // kind == 10 从图生成占位弹窗。
+            if DialogState.kind == 10 : RuleGenPlaceholderDialog {
+            }
+        }
     }
 
     // 弹窗关闭后把焦点归还给快捷层，保证 / 与 Ctrl+ 快捷键持续可用。
@@ -938,6 +971,12 @@ export component Shell inherits Rectangle {
     // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层。
     changed modal-visible => {
         if (!root.modal-visible) {
+            shortcut-scope.focus();
+        }
+    }
+    // 通用弹窗全部关闭后，把焦点归还主壳快捷层。
+    changed dialog-kind => {
+        if (root.dialog-kind == 0) {
             shortcut-scope.focus();
         }
     }

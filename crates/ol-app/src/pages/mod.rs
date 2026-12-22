@@ -20,6 +20,8 @@ use slint::{ComponentHandle, Weak};
 
 use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR};
 use crate::context::{self, AppContext};
+use crate::dialog::DialogUiState;
+use crate::image_preview::PreviewState;
 use crate::session::Session;
 use crate::shell::{self, ShellState};
 use crate::startup::{StartupDestination, admin_repair_required, resolve_startup_destination};
@@ -66,6 +68,10 @@ pub struct StartupController {
     pub login_request: Cell<u64>,
     /// 全局通知队列，供界面通知展示与过期刷新共用。
     pub toast_queue: RefCell<ToastQueue>,
+    /// 弹窗栈与消息弹窗挂起的确认回调。
+    pub dialogs: RefCell<DialogUiState>,
+    /// 图片预览的缩放与平移状态。
+    pub preview_state: RefCell<PreviewState>,
 }
 
 impl StartupController {
@@ -94,6 +100,8 @@ impl StartupController {
             login_busy: Cell::new(false),
             login_request: Cell::new(0),
             toast_queue: RefCell::new(ToastQueue::new()),
+            dialogs: RefCell::new(DialogUiState::new()),
+            preview_state: RefCell::new(PreviewState::new()),
         })
     }
 
@@ -109,6 +117,7 @@ impl StartupController {
         login::bind(self);
         developer::bind(self);
         shell::bind(self);
+        shell::bind_dialogs(self);
     }
 
     /// 执行启动判定并切换到目标页面。

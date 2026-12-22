@@ -1,12 +1,15 @@
 //! Opti-Label 桌面端入口：初始化日志与单实例守卫，创建无边框主窗口，
 //! 执行启动判定（许可证 → 数据库 → 登录），安装系统托盘后进入事件循环。
 
+mod about;
 mod app;
 mod close_handler;
 mod combo;
 mod context;
 mod context_menu;
 mod countdown;
+mod dialog;
+mod image_preview;
 mod native_window;
 mod nav;
 mod pages;

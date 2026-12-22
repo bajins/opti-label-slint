@@ -1,0 +1,157 @@
+// 通用表单弹窗框架：标题 + 可滚动表单体（@children）+ 错误提示 + 底部按钮区。
+// 按钮从左到右：编辑态「确认」「取消」；查看可编辑「编辑」「关闭」；纯查看仅「关闭」。
+// Enter 默认动作：编辑态=确认、查看可编辑=进入编辑、纯查看=关闭；Esc=取消/关闭。
+//
+// 组件根为弹窗卡片（width 即卡片宽度，默认 480px，可在实例上覆盖）；调用方放在全尺寸
+// 焦点域/FocusScope 内，并在实例上设置 x/y 居中：
+//   frame := FormDialogFrame { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; ... }
+// 具体弹窗约定：
+// - 根 FocusScope 以 Tab/Backtab 焦点循环按声明顺序调用各输入控件 take-focus()，
+//   最后通过 frame.focus-item(0) / frame.focus-item(1) 聚焦本框架的主/次按钮；
+// - init 中调用 frame.take-focus() 设置初始焦点；
+// - 单行 Input.accepted 调用 frame.default-action()，与 Enter 默认动作保持一致。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+
+export component FormDialogFrame inherits Rectangle {
+    // 弹窗标题。
+    in property <string> title;
+    // 是否处于查看模式。
+    in property <bool> view-mode: false;
+    // 查看模式下是否允许切换到编辑模式；为 false 时仅显示「关闭」。
+    in property <bool> edit-allowed: true;
+    // 错误提示文本（多行以换行分隔）；为空时不显示。
+    in property <string> error-text;
+
+    // 编辑态提交确认。
+    callback confirm();
+    // 取消编辑或查看态关闭。
+    callback cancel();
+    // 查看态请求进入编辑。
+    callback edit-requested();
+
+    // 表单体插槽（@children）位于下方表单滚动区内，由具体弹窗注入标签、输入控件与审计信息行。
+
+    // 次级按钮是否可见：编辑态（取消）或查看可编辑（关闭）。
+    property <bool> secondary-visible: !root.view-mode || root.edit-allowed;
+    // 主操作按钮文案：编辑态确认、查看可编辑编辑、纯查看关闭。
+    property <string> primary-text: !root.view-mode ? "确认" : (root.edit-allowed ? "编辑" : "关闭");
+    // 次级按钮文案：编辑态取消、查看态关闭。
+    property <string> secondary-text: root.view-mode ? "关闭" : "取消";
+
+    // 执行当前模式的默认动作（Enter 与单行输入提交共用）。
+    public function default-action() {
+        if !root.view-mode {
+            root.confirm();
+        } else if root.edit-allowed {
+            root.edit-requested();
+        } else {
+            root.cancel();
+        }
+    }
+
+    // 把键盘焦点移到主操作按钮（具体弹窗 init 调用）。
+    public function take-focus() {
+        primary-button.take-focus();
+    }
+
+    // 把键盘焦点移到本框架内第 index 个按钮：0 主操作按钮、1 次级按钮。
+    // 供具体弹窗焦点循环在输入控件之后调用。
+    public function focus-item(index: int) {
+        if index == 0 {
+            primary-button.take-focus();
+        } else if index == 1 && root.secondary-visible {
+            secondary-button.take-focus();
+        }
+    }
+
+    width: 480px;
+    height: frame-layout.preferred-height + 40px;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-md;
+
+    frame-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: root.title;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if event.text == Key.Return {
+                root.default-action();
+                return accept;
+            }
+            return reject;
+        }
+
+        frame-layout := VerticalLayout {
+            x: 20px;
+            y: 20px;
+            width: parent.width - 40px;
+            height: parent.height - 40px;
+            spacing: 12px;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            // 表单体：内容超出上限高度时滚动。
+            Flickable {
+                width: 100%;
+                height: min(body-layout.preferred-height, 360px);
+                interactive: true;
+                content-width: root.width - 40px;
+                content-height: body-layout.preferred-height;
+
+                body-layout := VerticalLayout {
+                    width: root.width - 40px;
+                    spacing: 10px;
+                    @children
+                }
+            }
+
+            if root.error-text != "" : Text {
+                text: root.error-text;
+                color: Theme.danger;
+                font-size: Theme.font-size-sm;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: root.secondary-visible ? 8px : 0px;
+
+                primary-button := Button {
+                    text: root.primary-text;
+                    clicked => {
+                        root.default-action();
+                    }
+                }
+
+                secondary-button := Button {
+                    visible: root.secondary-visible;
+                    min-width: root.secondary-visible ? 72px : 0px;
+                    preferred-width: root.secondary-visible ? 72px : 0px;
+                    text: root.secondary-text;
+                    variant: 2;
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+            }
+        }
+    }
+}

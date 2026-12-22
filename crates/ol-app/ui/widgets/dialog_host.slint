@@ -1,0 +1,65 @@
+// 弹窗宿主与全局弹窗状态：DialogState 是 Rust 与 Slint 之间弹窗内容的唯一数据契约，
+// DialogHost 提供全尺寸半透明遮罩与模态点击吞噬，具体弹窗在 @children 中按 kind 条件渲染。
+// kind 为 0 时隐藏整个宿主；持久弹窗不通过点击遮罩关闭。
+
+import { MessageData, AboutData } from "types.slint";
+
+export global DialogState {
+    // 当前顶层弹窗类型：0 无弹窗，1..10 对应 Rust 的 DialogLayer 层级编号。
+    in-out property <int> kind: 0;
+    // 消息弹窗数据（kind == 1）。
+    in-out property <MessageData> message;
+    // 图片预览：已加载图片、路径、标题、缩放与偏移（kind == 8）。
+    in-out property <image> preview-image;
+    in-out property <string> image-path;
+    in-out property <string> image-title;
+    in-out property <float> preview-zoom: 1.0;
+    in-out property <float> preview-offset-x: 0;
+    in-out property <float> preview-offset-y: 0;
+    in-out property <float> preview-image-width: 0;
+    in-out property <float> preview-image-height: 0;
+    // 关于弹窗数据（kind == 9）。
+    in-out property <AboutData> about;
+    // 从图生成占位弹窗正文（kind == 10）。
+    in-out property <string> rulegen-body;
+
+    // 消息弹窗：确认、取消/关闭、详情折叠。
+    callback message-confirm();
+    callback message-cancel();
+    callback message-detail-toggle();
+    // 图片预览：关闭、滚轮缩放、拖拽平移、双击复位。
+    callback image-close();
+    callback image-zoom-requested(factor: float, cursor_x: float, cursor_y: float, view_w: float, view_h: float, image_w: float, image_h: float);
+    callback image-pan-requested(dx: float, dy: float, view_w: float, view_h: float, image_w: float, image_h: float);
+    callback image-reset-requested();
+    // 关于弹窗与从图生成占位弹窗关闭。
+    callback about-close();
+    callback rulegen-close();
+}
+
+export component DialogHost inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 仅在有弹窗时显示遮罩与内容；根元素不能直接绑定 visible，放在内层容器上。
+    overlay := Rectangle {
+        visible: DialogState.kind != 0;
+        width: 100%;
+        height: 100%;
+        background: Colors.black.with-alpha(0.35);
+
+        // 模态遮罩：吞掉内容区点击，持久弹窗不通过点击遮罩关闭。
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        // 弹窗焦点域：具体弹窗作为 @children 条件渲染于此，自行管理初始焦点与 Tab 循环。
+        dialog-scope := FocusScope {
+            width: 100%;
+            height: 100%;
+            @children
+        }
+    }
+}

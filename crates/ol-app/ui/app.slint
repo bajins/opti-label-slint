@@ -24,6 +24,13 @@ import { Tabs } from "widgets/tabs.slint";
 import { PopupMenu } from "widgets/context_menu.slint";
 import { ToastHost, ToastState } from "widgets/toast_host.slint";
 export { ToastState }
+import { DialogHost, DialogState } from "widgets/dialog_host.slint";
+export { DialogState }
+import { MessageDialog } from "dialogs/message_dialog.slint";
+import { FormDialogFrame } from "dialogs/form_dialog_frame.slint";
+import { ImagePreviewDialog } from "dialogs/image_preview_dialog.slint";
+import { AboutDialog } from "dialogs/about_dialog.slint";
+import { RuleGenPlaceholderDialog } from "dialogs/rulegen_placeholder_dialog.slint";
 import { Splitter } from "widgets/splitter.slint";
 import { EllipsisText } from "widgets/ellipsis_text.slint";
 
@@ -383,6 +390,8 @@ export component AppWindow inherits Window {
     callback shell-screenshot();
     // 主界面：切换原生窗口全屏。
     callback shell-fullscreen(bool);
+    // 主界面：双击侧边栏品牌区（打开关于弹窗）。
+    callback brand-double-clicked();
 
     title: "图码通";
     background: Theme.bg;
@@ -641,6 +650,9 @@ export component AppWindow inherits Window {
                 drag => {
                     root.drag();
                 }
+                brand-double-clicked => {
+                    root.brand-double-clicked();
+                }
             }
 
             // 关闭行为选择弹窗（模态）：只覆盖内容区，标题栏始终可交互。
@@ -797,6 +809,33 @@ export component AppWindow inherits Window {
             align: 0;
         }
         Card {
+        }
+        DialogHost {
+            MessageDialog {
+            }
+            ImagePreviewDialog {
+            }
+            AboutDialog {
+            }
+            RuleGenPlaceholderDialog {
+            }
+            FormDialogFrame {
+                title: "probe";
+                error-text: "probe";
+                confirm => {
+                    debug("confirm");
+                }
+                cancel => {
+                    debug("cancel");
+                }
+                edit-requested => {
+                    debug("edit");
+                }
+                Input {
+                    text: "probe";
+                    read-only: true;
+                }
+            }
         }
     }
 }

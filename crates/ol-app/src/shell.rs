@@ -5,24 +5,33 @@
 
 use std::collections::HashMap;
 use std::env::{current_dir, var_os};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::RwLock;
+use std::time::Instant;
 
 use image::{ImageFormat, RgbaImage};
 use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{Role, User};
 use open::that as open_url;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, VecModel};
 use tracing::{error, warn};
 
-use crate::app::{AppWindow, NavRow, PAGE_PLACEHOLDER, SearchResult, show_main_window};
+use crate::about::build_about_info;
+use crate::app::{
+    AboutData, AppWindow, DialogState, MessageData, NavRow, PAGE_PLACEHOLDER, SearchResult,
+    ToastItem, ToastState, show_main_window,
+};
 use crate::context::AppContext;
 use crate::countdown::{self, CountdownLevel, header_countdown};
+use crate::dialog::{DialogConfirmCallback, DialogLayer, MessageSpec};
+use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::pages::{StartupController, license, login};
 use crate::session::Session;
+use crate::slint_ids::toast_id_to_slint;
 use crate::theme::{self, AccentColor};
+use crate::toast::ToastKind;
 
 /// 主界面会话内的界面状态。
 #[derive(Debug, Clone)]
@@ -162,6 +171,350 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         window.on_shell_fullscreen(move |fullscreen| set_fullscreen(&controller, fullscreen));
     }
+}
+
+/// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。
+///
+/// 形参 `controller`：启动流控制器，提供弹窗栈、预览状态与窗口弱引用。
+pub fn bind_dialogs(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_message_confirm(move || confirm_message(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_message_cancel(move || close_top_dialog(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_message_detail_toggle(move || toggle_message_detail(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_image_close(move || close_top_dialog(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_image_zoom_requested(
+            move |factor, cursor_x, cursor_y, view_w, view_h, image_w, image_h| {
+                zoom_preview(
+                    &controller,
+                    factor,
+                    (cursor_x, cursor_y),
+                    (view_w, view_h),
+                    (image_w, image_h),
+                );
+            },
+        );
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_image_pan_requested(move |dx, dy, view_w, view_h, image_w, image_h| {
+            pan_preview(&controller, dx, dy, (view_w, view_h), (image_w, image_h));
+        });
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_image_reset_requested(move || reset_preview(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_about_close(move || close_top_dialog(&controller));
+    }
+
+    {
+        let state = window.global::<DialogState>();
+        let controller = Rc::clone(controller);
+        state.on_rulegen_close(move || close_top_dialog(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_brand_double_clicked(move || open_about(&controller));
+    }
+}
+
+/// 打开指定层级的弹窗：压入弹窗栈并同步写回 `DialogState.kind`。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `layer`：待打开的弹窗层级。
+pub fn open_layer(controller: &Rc<StartupController>, layer: DialogLayer) {
+    controller.dialogs.borrow_mut().stack.push(layer);
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    window.global::<DialogState>().set_kind(layer.kind());
+}
+
+/// 关闭顶层弹窗：弹出弹窗栈、清空挂起的确认回调并同步 `DialogState.kind`。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn close_top_dialog(controller: &Rc<StartupController>) {
+    let kind = {
+        let mut dialogs = controller.dialogs.borrow_mut();
+        dialogs.stack.pop();
+        // 关闭顶层弹窗后，先前挂起但未确认的回调作废。
+        dialogs.pending_confirm = None;
+        dialogs.stack.top().map_or(0, DialogLayer::kind)
+    };
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    window.global::<DialogState>().set_kind(kind);
+}
+
+/// 打开通用消息弹窗。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `spec`：消息弹窗规格；
+/// 形参 `on_confirm`：确认后执行的回调；弹窗先关闭再调用，取消或关闭弹窗时丢弃。
+#[allow(dead_code)] // 由任务 13–20 的业务弹窗调用，接入完成后移除本临时 allow。
+pub fn open_message(
+    controller: &Rc<StartupController>,
+    spec: MessageSpec,
+    on_confirm: Option<DialogConfirmCallback>,
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let variant = spec.variant.index();
+    let detail_toggle_visible = spec.detail_toggle_visible();
+    let confirm_text = spec.confirm_button_text();
+    let cancel_text = spec.cancel_button_text().unwrap_or_default().to_owned();
+    let cancel_visible = spec.cancel_visible();
+    let banner_text = spec.banner_text();
+    let danger = spec.is_danger();
+    let MessageSpec {
+        title,
+        message,
+        detail,
+        ..
+    } = spec;
+    let data = MessageData {
+        variant,
+        title: title.into(),
+        message: message.into(),
+        detail: detail.unwrap_or_default().into(),
+        detail_visible: false,
+        detail_toggle_visible,
+        confirm_text: confirm_text.into(),
+        cancel_text: cancel_text.into(),
+        cancel_visible,
+        banner: banner_text.clone().unwrap_or_default().into(),
+        banner_visible: banner_text.is_some(),
+        danger,
+    };
+    window.global::<DialogState>().set_message(data);
+    controller.dialogs.borrow_mut().pending_confirm = on_confirm;
+    open_layer(controller, DialogLayer::Message);
+}
+
+/// 打开图片预览弹窗：加载图片成功后写入预览数据并压栈，失败时以错误通知提示并放弃。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `path`：图片文件路径。
+#[allow(dead_code)] // 由任务 16 的标签模板图片预览调用，接入完成后移除本临时 allow。
+pub fn open_image_preview(controller: &Rc<StartupController>, path: &Path) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let image = match Image::load_from_path(path) {
+        Ok(image) => image,
+        Err(error) => {
+            push_error_toast(controller, format!("图片预览加载失败: {error}"));
+            return;
+        }
+    };
+    let size = image.size();
+    let title = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    *controller.preview_state.borrow_mut() = PreviewState::new();
+    let state = window.global::<DialogState>();
+    state.set_preview_image(image);
+    state.set_preview_image_width(size.width as f32);
+    state.set_preview_image_height(size.height as f32);
+    state.set_preview_zoom(1.0);
+    state.set_preview_offset_x(0.0);
+    state.set_preview_offset_y(0.0);
+    state.set_image_path(path.display().to_string().into());
+    state.set_image_title(title.into());
+    open_layer(controller, DialogLayer::ImagePreview);
+}
+
+/// 打开关于弹窗，读取应用配置、授权状态与构建期注入的 Rust 版本。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn open_about(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let info = build_about_info(
+        &controller.context.config,
+        &controller.context.license,
+        env!("OL_RUSTC_VERSION"),
+    );
+    let data = AboutData {
+        app_name: info.app_name.into(),
+        version: info.version.into(),
+        os: info.os.into(),
+        rust_version: info.rust_version.into(),
+        license_status: info.license_status.into(),
+        expiry: info.expiry.into(),
+        first_install: info.first_install.into(),
+    };
+    window.global::<DialogState>().set_about(data);
+    open_layer(controller, DialogLayer::About);
+}
+
+/// 打开从图生成占位弹窗并写入正文。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `body`：占位正文。
+#[allow(dead_code)] // 由任务 16 的从图生成入口调用，接入完成后移除本临时 allow。
+pub fn open_rulegen_placeholder(controller: &Rc<StartupController>, body: &str) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    window.global::<DialogState>().set_rulegen_body(body.into());
+    open_layer(controller, DialogLayer::RuleGenPlaceholder);
+}
+
+/// 消息弹窗确认：取出挂起回调，先关闭弹窗再执行回调（回调内可继续打开新弹窗）。
+///
+/// 形参 `controller`：启动流控制器。
+fn confirm_message(controller: &Rc<StartupController>) {
+    let callback = controller.dialogs.borrow_mut().pending_confirm.take();
+    close_top_dialog(controller);
+    if let Some(callback) = callback {
+        callback(controller);
+    }
+}
+
+/// 切换消息弹窗详情区域的展开状态。
+///
+/// 形参 `controller`：启动流控制器。
+fn toggle_message_detail(controller: &StartupController) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let state = window.global::<DialogState>();
+    let mut message = state.get_message();
+    message.detail_visible = !message.detail_visible;
+    state.set_message(message);
+}
+
+/// 应用滚轮缩放并回写预览缩放与偏移。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `factor`：缩放倍率；
+/// 形参 `cursor`：光标在视口内的坐标；
+/// 形参 `view`：视口宽高；
+/// 形参 `image`：原始图片宽高。
+fn zoom_preview(
+    controller: &StartupController,
+    factor: f32,
+    cursor: (f32, f32),
+    view: (f32, f32),
+    image: (f32, f32),
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let mut preview = controller.preview_state.borrow_mut();
+    preview.zoom_by(factor, cursor, view, image);
+    let state = window.global::<DialogState>();
+    state.set_preview_zoom(preview.zoom);
+    state.set_preview_offset_x(preview.offset_x);
+    state.set_preview_offset_y(preview.offset_y);
+}
+
+/// 应用拖拽平移并回写预览偏移。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `dx`：横向位移；
+/// 形参 `dy`：纵向位移；
+/// 形参 `view`：视口宽高；
+/// 形参 `image`：原始图片宽高。
+fn pan_preview(
+    controller: &StartupController,
+    dx: f32,
+    dy: f32,
+    view: (f32, f32),
+    image: (f32, f32),
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let mut preview = controller.preview_state.borrow_mut();
+    preview.pan_by(dx, dy, view, image);
+    let state = window.global::<DialogState>();
+    state.set_preview_offset_x(preview.offset_x);
+    state.set_preview_offset_y(preview.offset_y);
+}
+
+/// 双击复位预览缩放与偏移。
+///
+/// 形参 `controller`：启动流控制器。
+fn reset_preview(controller: &StartupController) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let mut preview = controller.preview_state.borrow_mut();
+    preview.reset();
+    let state = window.global::<DialogState>();
+    state.set_preview_zoom(preview.zoom);
+    state.set_preview_offset_x(preview.offset_x);
+    state.set_preview_offset_y(preview.offset_y);
+}
+
+/// 推入错误通知并同步到界面通知列表。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `message`：通知文案。
+#[allow(dead_code)] // 仅被图片预览加载失败路径调用（入口由任务 16 接入）。
+fn push_error_toast(controller: &StartupController, message: impl Into<String>) {
+    controller
+        .toast_queue
+        .borrow_mut()
+        .push(Instant::now(), ToastKind::Error, message);
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let items: Vec<ToastItem> = controller
+        .toast_queue
+        .borrow()
+        .items()
+        .into_iter()
+        .map(|item| ToastItem {
+            id: toast_id_to_slint(item.id),
+            kind: item.kind.index(),
+            message: item.message.into(),
+        })
+        .collect();
+    window
+        .global::<ToastState>()
+        .set_items(ModelRc::new(VecModel::from(items)));
 }
 
 /// 登录成功后初始化主界面壳：重建会话状态、导航树、用户信息、主题与倒计时。

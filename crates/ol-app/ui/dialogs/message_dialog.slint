@@ -1,0 +1,257 @@
+// 通用消息弹窗：读取 DialogState.message，支持错误/警告/确认/危险确认四档。
+// 按钮顺序从左到右为「确认」「取消」（错误/警告仅「关闭」）；危险确认红按钮在左且
+// 非默认，「取消」为默认按钮与初始焦点；持久遮罩，点击遮罩不关闭，Esc 按取消/关闭语义处理。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { DialogState } from "../widgets/dialog_host.slint";
+
+export component MessageDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 危险确认：红描边、警示横幅、默认按钮为取消。
+    property <bool> danger: DialogState.message.danger;
+    // 是否显示取消按钮（确认/危险确认显示）。
+    property <bool> has-cancel: DialogState.message.cancel-visible;
+    // 是否显示详情折叠按钮。
+    property <bool> has-detail-toggle: DialogState.message.detail-toggle-visible;
+    // Tab 焦点循环下标，按声明顺序（详情按钮、主按钮、取消按钮）循环。
+    property <int> focus-index: 0;
+
+    // 执行 Enter 默认动作：危险确认默认取消，其余默认主按钮。
+    function default-action() {
+        if root.danger {
+            DialogState.message-cancel();
+        } else {
+            DialogState.message-confirm();
+        }
+    }
+
+    // Esc 语义：有取消按钮时映射为取消，否则映射为关闭（主按钮）。
+    function escape-action() {
+        if root.has-cancel {
+            DialogState.message-cancel();
+        } else {
+            DialogState.message-confirm();
+        }
+    }
+
+    // 当前可聚焦控件数量：主按钮 + 可选详情按钮 + 可选取消按钮。
+    function focus-count() -> int {
+        return 1 + (root.has-detail-toggle ? 1 : 0) + (root.has-cancel ? 1 : 0);
+    }
+
+    // 按声明顺序把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if root.has-detail-toggle {
+            if index == 0 {
+                detail-button.take-focus();
+                return;
+            }
+            if index == 1 {
+                confirm-button.take-focus();
+                return;
+            }
+            if root.has-cancel && index == 2 {
+                cancel-button.take-focus();
+            }
+            return;
+        }
+        if index == 0 {
+            confirm-button.take-focus();
+            return;
+        }
+        if root.has-cancel && index == 1 {
+            cancel-button.take-focus();
+        }
+    }
+
+    // Tab/Shift+Tab 在可聚焦控件间首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        if backwards {
+            root.focus-index = Math.mod(root.focus-index + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(root.focus-index + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DialogState.message.title;
+
+        // 捕获阶段拦截 Tab/Backtab，避免焦点从输入控件逃出弹窗。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.escape-action();
+                return accept;
+            }
+            if event.text == Key.Return {
+                root.default-action();
+                return accept;
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: 440px;
+            height: card-layout.preferred-height + 40px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: root.danger ? Theme.danger : Theme.border;
+            border-radius: Theme.radius-md;
+
+            card-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 10px;
+
+                Text {
+                    text: DialogState.message.title;
+                    color: root.danger || DialogState.message.variant == 0 ? Theme.danger : (DialogState.message.variant == 1 ? Theme.warning : Theme.text);
+                    font-size: 18px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: DialogState.message.message;
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                }
+
+                // 危险确认警示横幅。
+                if DialogState.message.banner-visible : Rectangle {
+                    height: banner-layout.preferred-height + 16px;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    border-radius: Theme.radius-md;
+
+                    banner-layout := HorizontalLayout {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "⚠";
+                            color: Theme.danger;
+                            font-size: Theme.font-size-md;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: DialogState.message.banner;
+                            color: Theme.danger;
+                            font-size: Theme.font-size-md;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                // 可折叠详情区域：折叠按钮在底部按钮行左侧，展开后显示只读滚动文本。
+                if root.has-detail-toggle && DialogState.message.detail-visible : Rectangle {
+                    height: min(detail-text.preferred-height + 16px, 180px);
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-md;
+
+                    Flickable {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height - 16px;
+                        interactive: true;
+                        content-width: self.width;
+                        content-height: detail-text.preferred-height;
+
+                        detail-text := Text {
+                            width: parent.width;
+                            text: DialogState.message.detail;
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // 底部按钮行：左侧详情折叠按钮、中间弹性空白、右侧主按钮与取消按钮。
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: root.has-cancel ? 8px : 0px;
+                    cross-axis-alignment: center;
+
+                    detail-button := Button {
+                        visible: root.has-detail-toggle;
+                        min-width: root.has-detail-toggle ? 96px : 0px;
+                        preferred-width: root.has-detail-toggle ? 96px : 0px;
+                        text: DialogState.message.detail-visible ? "收起详情" : "展开详情";
+                        variant: 2;
+                        small: true;
+                        clicked => {
+                            DialogState.message-detail-toggle();
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    confirm-button := Button {
+                        text: DialogState.message.confirm-text;
+                        variant: root.danger ? 3 : 0;
+                        clicked => {
+                            DialogState.message-confirm();
+                        }
+                    }
+
+                    cancel-button := Button {
+                        visible: root.has-cancel;
+                        min-width: root.has-cancel ? 72px : 0px;
+                        preferred-width: root.has-cancel ? 72px : 0px;
+                        text: DialogState.message.cancel-text;
+                        variant: 2;
+                        clicked => {
+                            DialogState.message-cancel();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 初始焦点：危险确认落在取消按钮，其余落在主按钮（详情按钮不抢初始焦点）。
+    init => {
+        if root.danger {
+            root.focus-index = root.has-detail-toggle ? 2 : 1;
+            cancel-button.take-focus();
+        } else {
+            root.focus-index = root.has-detail-toggle ? 1 : 0;
+            confirm-button.take-focus();
+        }
+    }
+}

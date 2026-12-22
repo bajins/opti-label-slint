@@ -308,6 +308,13 @@ impl LicenseValidator {
         self.clock_rollback_detected.load(Ordering::SeqCst)
     }
 
+    /// 获取首次安装时间（取 `.dbpass` 与冗余存储中较早者）。
+    ///
+    /// 无任何记录时返回 `None`。
+    pub fn get_first_install_time(&self) -> Option<NaiveDateTime> {
+        self.earliest_first_install()
+    }
+
     /// 把首次安装时间同步到冗余存储：两边都有时保留更早者。
     pub fn sync_first_install_to_db(&self) {
         let Some(file_install) = self
@@ -1136,6 +1143,35 @@ mod tests {
             Some("2026-12-01T10:00:00")
         );
         assert_eq!(config.db_name, "optilabel");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn should_expose_first_install_time() {
+        let dir = temp_dir();
+        let now = dt(2026, 12, 21, 10, 15, 0, 0);
+        let store = Arc::new(MemoryTrialStore::default());
+        let clock = Arc::new(FakeClock::new(now));
+        let validator = LicenseValidator::new(
+            dir.join("license.lic"),
+            DbPassStore::new(dir.join(".dbpass")),
+            store.clone(),
+            clock,
+        );
+        // 无记录时返回 None。
+        assert_eq!(validator.get_first_install_time(), None);
+
+        // 首次试用启动写入首装时间后可读取。
+        assert!(validator.is_trial_active());
+        assert_eq!(validator.get_first_install_time(), Some(now));
+
+        // 冗余存储中存在更早时间时取较早者。
+        store.set("first_install_date", "2026-12-01T10:15");
+        assert_eq!(
+            validator.get_first_install_time(),
+            Some(dt(2026, 12, 1, 10, 15, 0, 0))
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

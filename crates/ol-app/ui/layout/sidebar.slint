@@ -130,6 +130,8 @@ export component Sidebar inherits Rectangle {
     callback toggle-group(int);
     // 打开应用主页。
     callback homepage-clicked();
+    // 双击品牌区（Logo + 应用名）打开关于弹窗。
+    callback brand-double-clicked();
 
     width: 270px;
     height: 100%;
@@ -147,36 +149,51 @@ export component Sidebar inherits Rectangle {
         padding: 12px;
         spacing: 8px;
 
-        // 品牌区：32px Logo + 应用名。
-        HorizontalLayout {
+        // 品牌区：32px Logo + 应用名；双击打开关于弹窗。
+        brand := Rectangle {
             height: 40px;
-            spacing: 8px;
+            background: transparent;
 
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                border-radius: 8px;
-                background: Theme.primary;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 8px;
+
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 8px;
+                    background: Theme.primary;
+
+                    Text {
+                        text: "图";
+                        color: #ffffff;
+                        font-size: 18px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
 
                 Text {
-                    text: "图";
-                    color: #ffffff;
-                    font-size: 18px;
+                    text: root.app-name;
+                    color: Theme.text;
+                    font-size: 16px;
                     font-weight: 600;
-                    horizontal-alignment: center;
                     vertical-alignment: center;
+                    overflow: elide;
                     accessible-role: none;
                 }
             }
 
-            Text {
-                text: root.app-name;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
+            // 双击手势层：仅响应双击，不影响单行文本的显示。
+            brand-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                double-clicked => {
+                    root.brand-double-clicked();
+                }
             }
         }
 

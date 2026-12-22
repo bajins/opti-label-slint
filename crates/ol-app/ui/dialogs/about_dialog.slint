@@ -1,0 +1,134 @@
+// 关于弹窗（宽 420）：展示应用名称、版本、操作系统、Rust 版本、授权状态、到期时间与首次启动。
+// 底部单「关闭」按钮；Esc/Enter 等价点击关闭，Tab 焦点保持在关闭按钮上。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { DialogState } from "../widgets/dialog_host.slint";
+
+// 关于信息行：左侧弱化标签、右侧可换行取值。
+component AboutRow inherits HorizontalLayout {
+    // 行标签（含全角冒号）。
+    in property <string> label;
+    // 行取值。
+    in property <string> value;
+
+    spacing: 8px;
+    cross-axis-alignment: start;
+
+    Text {
+        width: 84px;
+        text: root.label;
+        color: Theme.muted;
+        font-size: Theme.font-size-sm;
+        wrap: word-wrap;
+    }
+
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+export component AboutDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "关于";
+
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Return {
+                DialogState.about-close();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close-button.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: 420px;
+            height: about-layout.preferred-height + 40px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            about-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 10px;
+
+                Text {
+                    text: "关于";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+
+                AboutRow {
+                    label: "应用名称：";
+                    value: DialogState.about.app-name;
+                }
+
+                AboutRow {
+                    label: "版本：";
+                    value: DialogState.about.version;
+                }
+
+                AboutRow {
+                    label: "操作系统：";
+                    value: DialogState.about.os;
+                }
+
+                AboutRow {
+                    label: "Rust 版本：";
+                    value: DialogState.about.rust-version;
+                }
+
+                AboutRow {
+                    label: "授权状态：";
+                    value: DialogState.about.license-status;
+                }
+
+                AboutRow {
+                    label: "到期时间：";
+                    value: DialogState.about.expiry;
+                }
+
+                AboutRow {
+                    label: "首次启动：";
+                    value: DialogState.about.first-install;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    close-button := Button {
+                        text: "关闭";
+                        clicked => {
+                            DialogState.about-close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        close-button.take-focus();
+    }
+}
