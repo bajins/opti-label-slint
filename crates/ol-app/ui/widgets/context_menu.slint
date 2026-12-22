@@ -11,6 +11,8 @@ import { MenuItem } from "types.slint";
 export component PopupMenu inherits Rectangle {
     in property <[MenuItem]> items;
     in property <int> selected;
+    // 显示时是否自动把键盘焦点移入菜单；由外部统一管理焦点时可关闭。
+    in property <bool> auto-focus: true;
     callback select(int);
     callback close();
 
@@ -138,14 +140,16 @@ export component PopupMenu inherits Rectangle {
     height: 100%;
     background: transparent;
 
-    // 透明遮罩：点击菜单外部关闭菜单；反向偏移抵消根元素的打开位置。
+    // 透明遮罩：任意指针按键（含右键）按下即关闭菜单；反向偏移抵消根元素的打开位置。
     TouchArea {
         x: -root.x;
         y: -root.y;
         width: 100%;
         height: 100%;
-        clicked => {
-            root.close();
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.close();
+            }
         }
     }
 
@@ -241,6 +245,8 @@ export component PopupMenu inherits Rectangle {
 
     init => {
         root.highlight = root.selected;
-        focus-scope.focus();
+        if root.auto-focus {
+            focus-scope.focus();
+        }
     }
 }

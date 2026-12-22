@@ -44,8 +44,8 @@ export struct TableRow {
     cells: [TableCell],
 }
 
-// 表格右键菜单全局桥：Rust 侧状态机写入 open/items/selected/x/y 与激活结果，
-// 组件回发右键打开、键盘与点击请求；状态字段全部由 Rust 侧驱动。
+// 表格右键菜单全局桥：Rust 侧状态机写入 open/items/selected/x/y/owner-id 与激活结果，
+// 组件回发右键打开、键盘与点击请求；菜单归属与动作均按实例编号隔离。
 export global TableMenuState {
     // 菜单是否打开。
     in-out property <bool> open: false;
@@ -53,26 +53,32 @@ export global TableMenuState {
     in-out property <[MenuItem]> items;
     // 当前选中项下标；-1 表示无。
     in-out property <int> selected: -1;
-    // 菜单打开位置（相对表格组件根坐标）。
+    // 菜单打开位置（相对打开它的表格组件根坐标）。
     in-out property <length> x: 0px;
     in-out property <length> y: 0px;
+    // 当前菜单拥有者实例编号；-1 表示无菜单，仅拥有者显示浮层并接管键盘。
+    in-out property <int> owner-id: -1;
+    // 打开请求序号：每次打开请求递增，供拥有者实例刷新显示与焦点。
+    in-out property <int> request-seq: 0;
     // 最近一次激活的动作：0 编辑、1 复制。
     in-out property <int> action: -1;
     // 最近一次激活的目标行编号。
     in-out property <int> row-id: -1;
-    // 动作序号：每次激活递增，驱动组件发出对应的行回调。
+    // 动作归属实例编号：仅该实例响应动作序号触发 row-edit/row-copy。
+    in-out property <int> action-owner-id: -1;
+    // 动作序号：每次激活递增。
     in-out property <int> action-seq: 0;
-    // 打开请求序号：每次右键打开请求递增，驱动组件在新实例上也能显示菜单。
-    in-out property <int> request-seq: 0;
+    // 实例编号分配计数器：组件初始化时递增领取唯一实例编号。
+    in-out property <int> instance-counter: 0;
 
-    // 请求打开右键菜单：目标行编号、相对组件根坐标、是否允许编辑/复制与菜单项文案。
-    callback open-requested(row_id: int, x: length, y: length, allow_edit: bool, allow_copy: bool, edit_label: string, copy_label: string);
-    // 菜单键盘请求：0 上、1 下、2 激活、3 关闭。
-    callback key-requested(code: int);
-    // 点击菜单项请求激活：菜单项下标。
-    callback select-requested(index: int);
-    // 点击菜单外部或按 Esc 的关闭请求。
-    callback close-requested();
+    // 请求打开右键菜单：实例编号、目标行编号、相对组件根坐标、是否允许编辑/复制与菜单项文案。
+    callback open-requested(instance_id: int, row_id: int, x: length, y: length, allow_edit: bool, allow_copy: bool, edit_label: string, copy_label: string);
+    // 菜单键盘请求：实例编号与编码（0 上、1 下、2 激活、3 关闭）。
+    callback key-requested(instance_id: int, code: int);
+    // 点击菜单项激活请求：实例编号与菜单项下标。
+    callback select-requested(instance_id: int, index: int);
+    // 关闭请求：实例编号。
+    callback close-requested(instance_id: int);
 }
 
 // 表头单元格：可排序列提供按钮语义、焦点环与点击排序；当前排序列显示 ▲/▼。
@@ -367,14 +373,16 @@ export component PaginatedTableView inherits Rectangle {
     property <int> page-size-combo-index: 1;
     // 菜单打开状态的本地镜像，用于关闭时同步隐藏浮层。
     property <bool> menu-open: TableMenuState.open;
-    // 打开请求序号的本地镜像，用于每次打开请求都触发显示（含全局仍为打开态的重开）。
+    // 菜单拥有者编号的本地镜像，用于拥有权转移时隐藏非拥有者浮层。
+    property <int> menu-owner: TableMenuState.owner-id;
+    // 打开请求序号的本地镜像，用于每次打开请求都触发拥有者显示。
     property <int> menu-request-seq: TableMenuState.request-seq;
-    // 本实例是否应显示菜单；新建实例在收到新的打开请求前不显示残留的全局打开态。
+    // 本实例是否应显示菜单；非拥有者与新实例不显示残留的全局打开态。
     property <bool> menu-visible: false;
     // 菜单动作序号的本地镜像，用于监听激活结果。
     property <int> menu-action-seq: TableMenuState.action-seq;
-    // 是否需要在下一次定时器触发时把焦点移交给菜单键盘域。
-    property <bool> menu-focus-pending: false;
+    // 本实例唯一编号：初始化时从全局计数器领取，用于菜单归属与动作过滤。
+    property <int> menu-instance-id: 0;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
 
@@ -427,6 +435,7 @@ export component PaginatedTableView inherits Rectangle {
     function open-row-menu(row_id: int, pointer_x: length, pointer_y: length) {
         if root.allow-edit || root.allow-copy {
             TableMenuState.open-requested(
+                root.menu-instance-id,
                 row_id,
                 pointer_x - root.absolute-position.x,
                 pointer_y - root.absolute-position.y,
@@ -435,6 +444,25 @@ export component PaginatedTableView inherits Rectangle {
                 root.edit-label,
                 root.copy-label
             );
+        }
+    }
+
+    // 立即隐藏本实例浮层并按需把焦点归还表格；仅拥有者显隐影响全局状态。
+    function retire-menu(restore_focus: bool) {
+        if root.menu-visible {
+            root.menu-visible = false;
+            if restore_focus {
+                table-focus.focus();
+            }
+        }
+    }
+
+    // 行数据或列定义变化时关闭本实例打开的菜单；非拥有者只清理本地状态。
+    function close-owned-menu() {
+        let owned = TableMenuState.owner-id == root.menu-instance-id;
+        root.retire-menu(owned);
+        if owned {
+            TableMenuState.close-requested(root.menu-instance-id);
         }
     }
 
@@ -458,23 +486,44 @@ export component PaginatedTableView inherits Rectangle {
         root.page-size-combo-index = root.page-size-to-index(root.page-size);
     }
 
-    // 打开请求到达时显示浮层并安排键盘焦点移交；全局打开态可能仍是上次残留值。
-    changed menu-request-seq => {
-        root.menu-visible = TableMenuState.open;
-        root.menu-focus-pending = TableMenuState.open;
+    // 行数据或列定义变化时关闭本实例打开的菜单，避免菜单继续指向过期行/列。
+    changed rows => {
+        root.close-owned-menu();
     }
 
-    // 菜单关闭时隐藏浮层并取消尚未执行的焦点移交。
-    changed menu-open => {
-        if !root.menu-open {
-            root.menu-visible = false;
-            root.menu-focus-pending = false;
+    changed columns => {
+        root.close-owned-menu();
+    }
+
+    // 拥有权转移或关闭时：非拥有者立即隐藏浮层，全局关闭时拥有者把焦点归还表格。
+    changed menu-owner => {
+        if root.menu-owner != root.menu-instance-id {
+            root.retire-menu(TableMenuState.owner-id < 0);
         }
     }
 
-    // Rust 状态机激活菜单项后递增动作序号，组件按动作转发到行回调。
+    // 菜单关闭时隐藏浮层并归还焦点。
+    changed menu-open => {
+        if !root.menu-open {
+            root.retire-menu(TableMenuState.owner-id < 0);
+        }
+    }
+
+    // 打开请求到达时仅拥有者显示浮层并立即接管键盘焦点（PopupMenu 关闭了自动聚焦）。
+    changed menu-request-seq => {
+        if TableMenuState.open && TableMenuState.owner-id == root.menu-instance-id {
+            root.menu-visible = true;
+            menu-keys.focus();
+        } else {
+            root.retire-menu(false);
+        }
+    }
+
+    // Rust 状态机激活菜单项后递增动作序号，仅动作归属实例转发到行回调。
     changed menu-action-seq => {
-        if root.menu-action-seq > 0 && TableMenuState.row-id >= 0 {
+        if root.menu-action-seq > 0
+            && TableMenuState.action-owner-id == root.menu-instance-id
+            && TableMenuState.row-id >= 0 {
             if TableMenuState.action == 0 {
                 root.row-edit(TableMenuState.row-id);
             } else if TableMenuState.action == 1 {
@@ -484,7 +533,20 @@ export component PaginatedTableView inherits Rectangle {
     }
 
     init => {
+        // 领取实例唯一编号；全局计数器只增不减，实例销毁后编号不复用。
+        TableMenuState.instance-counter += 1;
+        root.menu-instance-id = TableMenuState.instance-counter;
         root.page-size-combo-index = root.page-size-to-index(root.page-size);
+    }
+
+    // 表格焦点锚点：菜单关闭后把焦点归还表格，不占用 Tab 顺序且不响应点击。
+    table-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
     }
 
     VerticalLayout {
@@ -974,62 +1036,54 @@ export component PaginatedTableView inherits Rectangle {
         }
     }
 
-    // 右键菜单键盘焦点域：菜单打开后由延迟定时器取得焦点，把方向/Enter/Esc 转发给 Rust 状态机。
+    // 右键菜单键盘焦点域：仅拥有者实例在打开请求时取得焦点，把方向/Enter/Esc 转发给 Rust 状态机。
     menu-keys := FocusScope {
         x: 0;
         y: 0;
         width: 0;
         height: 0;
-        enabled: TableMenuState.open;
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
-            if !TableMenuState.open || !root.menu-visible {
+            if !TableMenuState.open
+                || !root.menu-visible
+                || TableMenuState.owner-id != root.menu-instance-id {
                 return reject;
             }
             if event.text == Key.UpArrow {
-                TableMenuState.key-requested(0);
+                TableMenuState.key-requested(root.menu-instance-id, 0);
                 return accept;
             }
             if event.text == Key.DownArrow {
-                TableMenuState.key-requested(1);
+                TableMenuState.key-requested(root.menu-instance-id, 1);
                 return accept;
             }
             if event.text == Key.Return || event.text == Key.Space {
-                TableMenuState.key-requested(2);
+                TableMenuState.key-requested(root.menu-instance-id, 2);
                 return accept;
             }
             if event.text == Key.Escape {
-                TableMenuState.key-requested(3);
+                TableMenuState.key-requested(root.menu-instance-id, 3);
                 return accept;
             }
             return reject;
         }
     }
 
-    // 菜单打开后延迟 10ms 聚焦菜单键盘域，确保晚于 PopupMenu 初始化时的自动聚焦。
-    Timer {
-        interval: 10ms;
-        running: root.menu-focus-pending;
-        triggered => {
-            root.menu-focus-pending = false;
-            if TableMenuState.open && root.menu-visible {
-                menu-keys.focus();
-            }
-        }
-    }
-
-    // 根内右键菜单浮层：坐标沿组件根，菜单项与选中项由 Rust ContextMenuState 驱动。
-    if root.menu-visible && root.menu-open : PopupMenu {
+    // 根内右键菜单浮层：仅拥有者实例渲染，坐标沿组件根，菜单项与选中项由 Rust ContextMenuState 驱动。
+    if root.menu-visible
+        && root.menu-open
+        && TableMenuState.owner-id == root.menu-instance-id : PopupMenu {
+        auto-focus: false;
         x: TableMenuState.x;
         y: TableMenuState.y;
         items: TableMenuState.items;
         selected: TableMenuState.selected;
         select(index) => {
-            TableMenuState.select-requested(index);
+            TableMenuState.select-requested(root.menu-instance-id, index);
         }
         close => {
-            TableMenuState.close-requested();
+            TableMenuState.close-requested(root.menu-instance-id);
         }
     }
 }

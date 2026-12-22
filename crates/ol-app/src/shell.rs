@@ -30,6 +30,7 @@ use crate::nav::{self, PageId};
 use crate::pages::{StartupController, license, login};
 use crate::session::Session;
 use crate::slint_ids::toast_id_to_slint;
+use crate::table;
 use crate::theme::{self, AccentColor};
 use crate::toast::ToastKind;
 
@@ -302,6 +303,8 @@ pub fn reset_dialogs(controller: &StartupController) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    // 会话切换/结束时复位表格右键菜单，避免跨会话残留菜单状态。
+    table::reset_menu(&window);
     let state = window.global::<DialogState>();
     state.set_kind(0);
     // 释放已加载图片并复位缩放/偏移，避免下一次会话短暂显示旧预览。
@@ -658,6 +661,8 @@ fn select_page(controller: &Rc<StartupController>, page: i32) {
             return;
         }
     }
+    // 页面切换前关闭表格右键菜单，避免浮层跨页残留。
+    table::close_menu(&window);
     window.set_shell_current_page(page.index());
     window.set_shell_page_title(page.title().into());
 }
