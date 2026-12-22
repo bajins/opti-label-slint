@@ -1,0 +1,323 @@
+// 供应商物料表单弹窗：新增/编辑/复制/查看四态，使用 FormDialogFrame（宽 480）。
+// 供应商使用可搜索下拉：编辑器显示供应商编码，下拉项显示「名称 (编码)」；仅查看态禁用，
+// 新增/复制/编辑均可选择并提交，提交时由 Rust 校验编辑器文本与选中编码精确一致。
+// 查看态字段只读并追加审计 4 行；点击「编辑」由 Rust 切换为编辑态（隐藏审计行、标题切为编辑）。
+// 单行输入 Enter 走框架默认动作，Tab/Shift+Tab 在字段与框架按钮间循环，初始焦点落在主按钮。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { SupMtrlFormState } from "../pages/sup_mtrl.slint";
+
+export component SupMtrlFormDialog inherits Rectangle {
+    // 查看态本地镜像：切换为编辑态时复位焦点循环下标。
+    property <bool> view-mode: SupMtrlFormState.view-mode;
+    // 备注变更监听镜像：TextArea 无独立 edited 回调，借全局属性变化转发备注回调。
+    property <string> remark-mirror: SupMtrlFormState.remark;
+    // Tab 焦点循环当前下标（按字段与按钮声明顺序）。
+    property <int> focus-index: 0;
+
+    // 当前可聚焦控件数量：查看态供应商下拉禁用、跳过其焦点位。
+    function focus-count() -> int {
+        if root.view-mode {
+            return SupMtrlFormState.edit-allowed ? 5 : 4;
+        }
+        return 6;
+    }
+
+    // 把焦点移到焦点循环中的第 index 个控件。
+    function focus-item(index: int) {
+        if root.view-mode {
+            if index == 0 {
+                sup-mtrl-code-input.take-focus();
+                return;
+            }
+            if index == 1 {
+                mtrl-code-input.take-focus();
+                return;
+            }
+            if index == 2 {
+                remark-input.take-focus();
+                return;
+            }
+            if index == 3 {
+                frame.focus-item(0);
+                return;
+            }
+            if index == 4 {
+                frame.focus-item(1);
+                return;
+            }
+            return;
+        }
+        if index == 0 {
+            sup-combo.take-focus();
+            return;
+        }
+        if index == 1 {
+            sup-mtrl-code-input.take-focus();
+            return;
+        }
+        if index == 2 {
+            mtrl-code-input.take-focus();
+            return;
+        }
+        if index == 3 {
+            remark-input.take-focus();
+            return;
+        }
+        if index == 4 {
+            frame.focus-item(0);
+            return;
+        }
+        if index == 5 {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // Tab 前进 / Shift+Tab 后退并首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        if backwards {
+            root.focus-index = Math.mod(root.focus-index + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(root.focus-index + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 备注镜像变化时转发给 Rust 草稿。
+    changed remark-mirror => {
+        SupMtrlFormState.remark-changed(root.remark-mirror);
+    }
+
+    // 查看态切到编辑态后焦点下标回到主按钮（编辑态第 5 个可聚焦项）。
+    changed view-mode => {
+        root.focus-index = root.view-mode ? 3 : 4;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: SupMtrlFormState.title;
+
+        // 捕获阶段拦截 Tab/Backtab，避免焦点逃出弹窗。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            title: SupMtrlFormState.title;
+            view-mode: root.view-mode;
+            edit-allowed: SupMtrlFormState.edit-allowed;
+            error-text: "";
+
+            confirm => {
+                SupMtrlFormState.confirm();
+            }
+            cancel => {
+                SupMtrlFormState.cancel();
+            }
+            edit-requested => {
+                SupMtrlFormState.edit-requested();
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "供应商";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    sup-combo := SearchableComboBox {
+                        items: SupMtrlFormState.sup-items;
+                        text <=> SupMtrlFormState.sup-editor-text;
+                        placeholder: "输入名称或编码搜索";
+                        label: "供应商";
+                        enabled: !root.view-mode;
+                        editor-read-only: root.view-mode;
+                        query-changed(query) => {
+                            SupMtrlFormState.sup-query-changed(query);
+                        }
+                        selected(index) => {
+                            SupMtrlFormState.sup-selected(index);
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "供应商物料编码";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    sup-mtrl-code-input := Input {
+                        text <=> SupMtrlFormState.sup-mtrl-code;
+                        read-only: root.view-mode;
+                        placeholder: SupMtrlFormState.mode == 2 ? "请输入新编码" : "";
+                        label: "供应商物料编码";
+                        edited(text) => {
+                            SupMtrlFormState.sup-mtrl-code-changed(text);
+                        }
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "物料编码";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    mtrl-code-input := Input {
+                        text <=> SupMtrlFormState.mtrl-code;
+                        read-only: root.view-mode;
+                        label: "物料编码";
+                        edited(text) => {
+                            SupMtrlFormState.mtrl-code-changed(text);
+                        }
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "备注";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    remark-input := TextArea {
+                        text <=> SupMtrlFormState.remark;
+                        read-only: root.view-mode;
+                        rows: 2;
+                        placeholder: "选填，最多 500 字符";
+                        label: "备注";
+                    }
+                }
+
+                // 查看态追加审计 4 行；切换到编辑态后隐藏。
+                if root.view-mode : VerticalLayout {
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+                        Input {
+                            text: SupMtrlFormState.audit-created-by;
+                            read-only: true;
+                            label: "创建人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+                        Input {
+                            text: SupMtrlFormState.audit-created-at;
+                            read-only: true;
+                            label: "创建时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+                        Input {
+                            text: SupMtrlFormState.audit-updated-by;
+                            read-only: true;
+                            label: "更新人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+                        Input {
+                            text: SupMtrlFormState.audit-updated-at;
+                            read-only: true;
+                            label: "更新时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+                }
+
+                // 校验错误列表：逐条展示，随下一次提交刷新。
+                for error in SupMtrlFormState.errors : Text {
+                    text: error;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // 初始焦点落在主按钮，并同步初始焦点循环下标。
+    init => {
+        root.focus-index = root.view-mode ? 3 : 4;
+        frame.take-focus();
+    }
+}

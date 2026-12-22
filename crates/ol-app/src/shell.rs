@@ -27,7 +27,7 @@ use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSp
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
-use crate::pages::{StartupController, factory, license, login, sup};
+use crate::pages::{StartupController, factory, license, login, sup, sup_mtrl};
 use crate::session::Session;
 use crate::table;
 use crate::theme::{self, AccentColor};
@@ -301,6 +301,7 @@ fn hover_pause_toast(controller: &StartupController, id: i32, hovered: bool) {
 /// 形参 `controller`：启动流控制器。
 pub fn bind_pages(controller: &Rc<StartupController>) {
     sup::bind(controller);
+    sup_mtrl::bind(controller);
 }
 
 /// 重置全部业务页面的 Slint 全局状态，避免重新登录时短暂显示旧会话数据。
@@ -310,6 +311,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
 /// 逐页复位列表、详情、编辑草稿、表单、错误、loading、选中与弹窗 flag 到默认值。
 pub fn reset_page_globals(window: &AppWindow) {
     sup::reset_page_globals(window);
+    sup_mtrl::reset_page_globals(window);
 }
 
 /// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。

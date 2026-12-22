@@ -1,5 +1,5 @@
 //! 页面模块：启动流页面（许可证激活、数据库初始化、登录与开发者信息页）、
-//! 主界面业务页（供应商管理等）以及跨页面复用的 Excel 导入任务编排。
+//! 主界面业务页（供应商管理、供应商物料等）以及跨页面复用的 Excel 导入任务编排。
 //!
 //! [`StartupController`] 持有应用上下文与窗口弱引用，负责启动判定、页面路由以及
 //! 登录会话写入。页面回调只通过控制器访问共享状态，避免各页重复持有上下文副本。
@@ -11,6 +11,7 @@ pub mod import_flow;
 pub mod license;
 pub mod login;
 pub mod sup;
+pub mod sup_mtrl;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
