@@ -532,11 +532,12 @@ impl SupPage {
         true
     }
 
-    /// 校验行操作结果令牌：匹配时解除在途标记并返回 `true`，过期令牌直接丢弃。
+    /// 校验行操作结果：仅在途标记仍为 `true` 且令牌匹配时解除在途并返回 `true`，
+    /// 过期令牌或重复投递直接丢弃。
     ///
     /// 形参 `token`：发起行操作时的请求令牌。
     fn finish_row_action(&self, token: u64) -> bool {
-        if self.row_action_token.get() != token {
+        if !self.row_action_pending.get() || self.row_action_token.get() != token {
             return false;
         }
         self.row_action_pending.set(false);
@@ -1798,8 +1799,14 @@ mod tests {
         // 匹配令牌解除在途标记，可开始下一次行操作。
         assert!(page.finish_row_action(10));
         assert!(!page.row_action_pending.get());
+        // 同一令牌的重复投递不再生效，避免重复打开弹窗或重复提示。
+        assert!(!page.finish_row_action(10));
         assert!(page.begin_row_action(12));
         assert!(page.finish_row_action(12));
+        assert!(!page.finish_row_action(12));
+
+        // 未发起行操作时即使令牌为初始值 0 也不得通过校验。
+        assert!(!test_page().finish_row_action(0));
 
         // 已有表单会话时拒绝新行操作。
         *page.form.borrow_mut() = Some(FormSession {

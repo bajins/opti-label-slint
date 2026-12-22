@@ -329,6 +329,9 @@ pub struct DialogUiState {
     pub pending_confirm: Option<DialogConfirmCallback>,
     /// 已有消息层打开时新请求的消息队列（按请求顺序展示，保留各自确认回调）。
     pub queued_messages: VecDeque<QueuedMessage>,
+    /// 消息弹窗代际：每次展示新消息（首次展示或队列推进到下一条）时递增，
+    /// 供界面层在复用同一 MessageDialog 实例时识别消息切换并重置默认焦点。
+    pub message_generation: i32,
 }
 
 impl Default for DialogUiState {
@@ -344,7 +347,16 @@ impl DialogUiState {
             stack: DialogStack::new(),
             pending_confirm: None,
             queued_messages: VecDeque::new(),
+            message_generation: 0,
         }
+    }
+
+    /// 递增消息弹窗代际。
+    ///
+    /// 代际仅用于识别「展示的消息发生变化」，因此在会话清理时保持单调不归零，
+    /// 避免与复用组件上残留的旧代际碰撞。
+    fn bump_message_generation(&mut self) {
+        self.message_generation = self.message_generation.wrapping_add(1);
     }
 
     /// 清空弹窗栈、丢弃挂起的确认回调与排队消息（会话结束或授权到期时调用）。
@@ -372,6 +384,8 @@ impl DialogUiState {
             true
         } else {
             self.pending_confirm = on_confirm;
+            // 首次展示消息同样推进代际，保证任何展示路径都有新的代际值。
+            self.bump_message_generation();
             false
         }
     }
@@ -393,6 +407,8 @@ impl DialogUiState {
             Some(next) => {
                 self.pending_confirm = next.on_confirm;
                 self.stack.push(DialogLayer::Message);
+                // 复用已挂载的 MessageDialog 展示下一条消息：推进代际以触发界面侧重置焦点。
+                self.bump_message_generation();
                 CloseTopOutcome::NextMessage(next.spec)
             }
             None => CloseTopOutcome::MessageClosed,
@@ -623,6 +639,36 @@ mod tests {
         assert_eq!(Rc::strong_count(&second_intent), 1);
         assert!(!first_intent.get());
         assert!(!second_intent.get());
+    }
+
+    #[test]
+    fn should_advance_message_generation_on_display_and_queue_progress() {
+        let mut state = DialogUiState::new();
+        assert_eq!(state.message_generation, 0);
+
+        // 首次展示消息：代际递增；排队消息不改变当前展示，代际保持不变。
+        assert!(!state.stage_or_queue_message(
+            MessageSpec::danger_confirm("删除", "确定?", "删除", ""),
+            None
+        ));
+        assert_eq!(state.message_generation, 1);
+        state.stack.push(DialogLayer::Message);
+        assert!(state.stage_or_queue_message(MessageSpec::error("失败", "摘要"), None));
+        assert_eq!(state.message_generation, 1);
+
+        // 关闭当前消息推进到下一条：代际递增，界面侧据此重置默认焦点。
+        assert!(matches!(state.close_top(), CloseTopOutcome::NextMessage(_)));
+        assert_eq!(state.message_generation, 2);
+
+        // 队列为空时关闭消息不推进代际；重置清理弹窗但代际保持单调不归零。
+        assert!(matches!(state.close_top(), CloseTopOutcome::MessageClosed));
+        assert_eq!(state.message_generation, 2);
+        state.reset();
+        assert_eq!(state.message_generation, 2);
+
+        // 会话重置后的首次展示继续递增，避免与复用组件残留代际相同。
+        assert!(!state.stage_or_queue_message(MessageSpec::confirm("确认", "继续?"), None));
+        assert_eq!(state.message_generation, 3);
     }
 
     #[test]

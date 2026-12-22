@@ -19,6 +19,8 @@ export component MessageDialog inherits Rectangle {
     property <bool> has-detail-toggle: DialogState.message.detail-toggle-visible;
     // Tab 焦点循环下标，按声明顺序（详情按钮、主按钮、取消按钮）循环。
     property <int> focus-index: 0;
+    // 消息代际镜像：队列推进到新消息时递增，触发默认焦点与循环下标复位。
+    property <int> message-generation: DialogState.message-generation;
 
     // 执行 Enter 默认动作：危险确认默认取消，其余默认主按钮。
     function default-action() {
@@ -26,6 +28,18 @@ export component MessageDialog inherits Rectangle {
             DialogState.message-cancel();
         } else {
             DialogState.message-confirm();
+        }
+    }
+
+    // 按当前消息类型重置焦点循环下标并把焦点落到默认按钮：
+    // 危险确认落取消按钮，其余落主按钮（详情按钮不抢初始焦点）。
+    function focus-default() {
+        if root.danger {
+            root.focus-index = root.has-detail-toggle ? 2 : 1;
+            cancel-button.take-focus();
+        } else {
+            root.focus-index = root.has-detail-toggle ? 1 : 0;
+            confirm-button.take-focus();
         }
     }
 
@@ -245,14 +259,14 @@ export component MessageDialog inherits Rectangle {
         }
     }
 
+    // 消息切换（含队列推进到下一条消息）时，组件实例被复用不会重跑 init，
+    // 需按新消息类型重新计算 focus-index 并把焦点移到新的默认按钮。
+    changed message-generation => {
+        root.focus-default();
+    }
+
     // 初始焦点：危险确认落在取消按钮，其余落在主按钮（详情按钮不抢初始焦点）。
     init => {
-        if root.danger {
-            root.focus-index = root.has-detail-toggle ? 2 : 1;
-            cancel-button.take-focus();
-        } else {
-            root.focus-index = root.has-detail-toggle ? 1 : 0;
-            confirm-button.take-focus();
-        }
+        root.focus-default();
     }
 }

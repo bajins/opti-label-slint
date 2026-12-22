@@ -455,7 +455,7 @@ pub fn open_layer(controller: &Rc<StartupController>, layer: DialogLayer) {
 /// 若弹出的是消息层且队列中存在后续消息，则立即写入该消息数据并重新压入消息层，
 /// 保留其确认回调；关闭非消息层不会清空下方消息层的挂起回调。
 pub fn close_top_dialog(controller: &Rc<StartupController>) {
-    let (kind, next_message) = {
+    let (kind, next_message, generation) = {
         let mut dialogs = controller.dialogs.borrow_mut();
         let next_message = match dialogs.close_top() {
             CloseTopOutcome::NextMessage(spec) => Some(spec),
@@ -466,6 +466,7 @@ pub fn close_top_dialog(controller: &Rc<StartupController>) {
         (
             dialogs.stack.top().map_or(0, DialogLayer::kind),
             next_message,
+            dialogs.message_generation,
         )
     };
     let Some(window) = controller.window.upgrade() else {
@@ -473,7 +474,9 @@ pub fn close_top_dialog(controller: &Rc<StartupController>) {
     };
     let state = window.global::<DialogState>();
     if let Some(spec) = next_message {
+        // 先写新消息数据再推进代际，MessageDialog 收到代际变化时可按新类型重置默认焦点。
         state.set_message(build_message_data(&spec));
+        state.set_message_generation(generation);
     }
     state.set_kind(kind);
 }
@@ -555,14 +558,17 @@ pub fn open_message(
         return;
     };
     let data = build_message_data(&spec);
-    let queued = controller
-        .dialogs
-        .borrow_mut()
-        .stage_or_queue_message(spec, on_confirm);
+    let (queued, generation) = {
+        let mut dialogs = controller.dialogs.borrow_mut();
+        let queued = dialogs.stage_or_queue_message(spec, on_confirm);
+        (queued, dialogs.message_generation)
+    };
     if queued {
         return;
     }
-    window.global::<DialogState>().set_message(data);
+    let state = window.global::<DialogState>();
+    state.set_message(data);
+    state.set_message_generation(generation);
     open_layer(controller, DialogLayer::Message);
 }
 

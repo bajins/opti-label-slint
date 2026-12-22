@@ -7,6 +7,9 @@ import { MessageData, AboutData } from "types.slint";
 export global DialogState {
     // 当前顶层弹窗类型：0 无弹窗，1..10 对应 Rust 的 DialogLayer 层级编号。
     in-out property <int> kind: 0;
+    // 消息弹窗代际：每次展示新消息（首次展示或队列推进到下一条）递增，
+    // 供 MessageDialog 在复用同一组件实例时重置焦点循环下标与默认按钮焦点。
+    in-out property <int> message-generation: 0;
     // 消息弹窗数据（kind == 1）。
     in-out property <MessageData> message;
     // 图片预览：已加载图片、路径、标题、缩放与偏移（kind == 8）。

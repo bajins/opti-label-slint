@@ -97,7 +97,8 @@ component SearchDialog inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        // 捕获阶段统一处理导航键，保证焦点在搜索框时 Up/Down 也能移动结果高亮。
+        // 捕获阶段统一处理 Esc 与上下导航键，保证焦点在搜索框时 Up/Down 也能移动结果高亮；
+        // Return 不再在此拦截：搜索框经 accepted 打开当前高亮结果，按钮保留原生 Enter 激活。
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.close();
@@ -109,10 +110,6 @@ component SearchDialog inherits Rectangle {
             }
             if (event.text == Key.UpArrow) {
                 root.move-selection(-1);
-                return accept;
-            }
-            if (event.text == Key.Return) {
-                root.open-selected();
                 return accept;
             }
             return reject;
