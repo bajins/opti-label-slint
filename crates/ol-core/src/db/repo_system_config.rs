@@ -32,6 +32,14 @@ impl SystemConfigRepo<'_> {
     /// 形参 `key`：配置键名；
     /// 形参 `value`：配置值文本。
     pub fn set(&self, key: &str, value: &str) -> Result<(), DbError> {
+        self.set_optional(key, Some(value))
+    }
+
+    /// 写入可空配置键值：不存在时新增，已存在时更新值与审计时间；`None` 写入 SQL NULL。
+    ///
+    /// 形参 `key`：配置键名；
+    /// 形参 `value`：配置值文本，`None` 时将该行的 `config_value` 置为 NULL。
+    pub fn set_optional(&self, key: &str, value: Option<&str>) -> Result<(), DbError> {
         let now = now_timestamp();
         self.0
             .execute(
