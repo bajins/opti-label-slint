@@ -13,6 +13,8 @@ import { MessageDialog } from "../dialogs/message_dialog.slint";
 import { SupFormDialog } from "../dialogs/sup_form_dialog.slint";
 import { SupMtrlFormDialog } from "../dialogs/sup_mtrl_form_dialog.slint";
 import { FieldFormDialog } from "../dialogs/field_form_dialog.slint";
+import { TplSupRelDialog } from "../dialogs/tpl_sup_rel_dialog.slint";
+import { TplRuleViewDialog } from "../dialogs/tpl_rule_view_dialog.slint";
 import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
@@ -1017,6 +1019,12 @@ export component Shell inherits Rectangle {
             }
             // kind == 4 目标字段表单弹窗。
             if DialogState.kind == 4 : FieldFormDialog {
+            }
+            // kind == 6 标签模板关联供应商弹窗。
+            if DialogState.kind == 6 : TplSupRelDialog {
+            }
+            // kind == 7 标签模板规则查看弹窗。
+            if DialogState.kind == 7 : TplRuleViewDialog {
             }
             // kind == 8 图片预览弹窗。
             if DialogState.kind == 8 : ImagePreviewDialog {

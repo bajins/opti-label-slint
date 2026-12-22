@@ -1,0 +1,84 @@
+// 标签模板规则只读查看弹窗（Task 16 占位）：Task 17 替换为 FormDialogFrame 只读规则详情。
+// 当前提供最小可关闭卡片，保证 DialogHost kind == 7 分支可编译渲染；关闭复用现有顶层关闭回调。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { DialogState } from "../widgets/dialog_host.slint";
+
+export component TplRuleViewDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "查看规则";
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close-button.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.Escape || event.text == Key.Return {
+                DialogState.rulegen-close();
+                return accept;
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: 480px;
+            height: body-layout.preferred-height + 40px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            body-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
+                spacing: 12px;
+
+                Text {
+                    text: "查看规则";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "规则详情将在后续版本提供";
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    close-button := Button {
+                        text: "关闭";
+                        clicked => {
+                            DialogState.rulegen-close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        close-button.take-focus();
+    }
+}

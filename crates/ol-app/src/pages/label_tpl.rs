@@ -1,0 +1,3068 @@
+//! 标签模板管理页：列表与详情状态机（VIEW/ADD/COPY/EDIT）、参考图与纯逻辑。
+//!
+//! 核心逻辑：纯函数负责工具栏可用态、模式切换与深拷贝、基本字段校验、确认弹窗规格、
+//! 从图生成入口边界、二维码净化策略解析、可空文本归一、审计占位、参考图来源判定与
+//! 待选/清除置脏；[`DetailDraft`] 作为详情表单草稿与界面输入一一对应，保存前转换为
+//! 待持久化模板实体。列表查询、按主键回查、模板图落盘、保存、重载与删除均经后台任务
+//! 执行，所有异步结果使用进程级递增令牌校验，避免旧结果误投递到新会话或新页面实例。
+//!
+//! 交互约定：详情页内嵌于 [`LabelTplPage`]，通过 `list-visible`/`detail-visible` 切换；
+//! VIEW 只读且可直接进入新增/复制/编辑，非 VIEW 的返回/新增/复制需经离开确认，放弃
+//! 需经放弃确认；参考图选择仅暂存 `pending_image`，保存时先落盘再保存模板；模板保存
+//! 后总是把净化策略固化为显式布尔覆盖。字段回调先与草稿比较，仅在值变化时置脏，
+//! 预填期间不会误置脏。
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ol_core::error::AppError;
+use ol_core::javacompat::str::{java_is_blank, java_trim};
+use ol_core::model::{
+    OcrLabelTpl, OcrLabelTplListItem, OcrLabelTplRule, OcrLabelTplSup, SYSTEM_ACTOR,
+    normalize_empty_text, normalize_trimmed_text,
+};
+use ol_core::paging::PageResult;
+use ol_core::service::ocr_label_tpl::OcrLabelTplService;
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+
+use crate::app::{AppWindow, LabelTplPageState, TableCell, TableColumn, TableRow};
+use crate::dialog::MessageSpec;
+use crate::page_host::PageController;
+use crate::pages::StartupController;
+use crate::shell::{open_image_preview, open_message, open_rulegen_placeholder, with_current_page};
+use crate::slint_ids::{from_slint_id, to_slint_id};
+use crate::table::{CellAlign, CellKind, PagedTableState, SelectionState, format_enabled};
+use crate::toast::ToastKind;
+
+/// 保存成功通知文案。
+pub const TPL_SAVED_TOAST: &str = "标签模板保存成功";
+/// 详情删除成功通知文案。
+pub const TPL_DELETED_TOAST: &str = "已删除标签模板";
+/// 模板参考图文件加载失败提示前缀。
+pub const TPL_IMAGE_MISSING_WARNING_PREFIX: &str = "模板参考图文件加载失败: ";
+/// 列表参考图文件不存在提示前缀。
+pub const TPL_LIST_IMAGE_MISSING_PREFIX: &str = "参考图文件不存在: ";
+/// 模板图落盘失败提示前缀。
+pub const TPL_IMAGE_SAVE_ERROR_PREFIX: &str = "模板图保存失败: ";
+/// 图片预览加载失败提示前缀。
+pub const TPL_IMAGE_PREVIEW_ERROR_PREFIX: &str = "图片预览加载失败: ";
+/// 从图生成无可用参考图时的警告文案。
+pub const RULEGEN_NO_IMAGE_WARNING: &str = "请先选择一张标签图片，再从图生成";
+/// 从图生成占位弹窗标题；与 Slint 弹窗标题保持一致，Task 17 接入标题状态后由页面使用。
+#[allow(dead_code)] // 与 RuleGenPlaceholderDialog 标题对齐的契约常量，Task 17 接入标题状态后移除。
+pub const RULEGEN_DIALOG_TITLE: &str = "从图生成 · 规则配置";
+/// 从图生成占位弹窗正文。
+pub const RULEGEN_PLACEHOLDER_TEXT: &str = "从图生成工作台将在后续版本提供";
+
+/// 列表参考图列下标（不含表格内置勾选列）。
+const LIST_IMAGE_COLUMN: usize = 2;
+/// 规则子表空态文案。
+const RULE_EMPTY_TEXT: &str = "暂无规则，选择图片后点击「从图生成」一键配置";
+/// 关联供应商子表空态文案。
+const SUP_EMPTY_TEXT: &str = "未关联供应商，点击「关联」添加";
+/// 参考图选择对话框过滤扩展名。
+const IMAGE_FILTER_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
+
+/// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
+static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 分配下一个非零请求令牌。
+fn next_request_token() -> u64 {
+    REQUEST_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+/// 详情视图模式：查看、新增、复制与编辑四态互斥。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailMode {
+    /// 查看：字段只读，可新增/复制/编辑/删除/返回。
+    View,
+    /// 新增：空白表单，主键为 0，保存走插入。
+    Add,
+    /// 复制：以源模板预填，编码清空、主键归零。
+    Copy,
+    /// 编辑：直接修改源模板并保留主键。
+    Edit,
+}
+
+/// 详情工具栏按钮可用态快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolbarState {
+    /// 新增按钮是否可用。
+    pub add: bool,
+    /// 复制按钮是否可用。
+    pub copy: bool,
+    /// 编辑按钮是否可用。
+    pub edit: bool,
+    /// 保存按钮是否可用。
+    pub save: bool,
+    /// 放弃按钮是否可用。
+    pub revert: bool,
+    /// 删除按钮是否可用。
+    pub delete: bool,
+    /// 返回按钮是否可用。
+    pub back: bool,
+    /// 从图生成按钮是否可用。
+    pub rulegen: bool,
+}
+
+/// 按模式、是否存在持久化源与是否已有参考图计算工具栏可用态。
+///
+/// 形参 `mode`：当前详情模式；
+/// 形参 `has_persisted_source`：是否存在已持久化的源模板（主键大于 0）；
+/// 形参 `has_image`：当前是否持有可用参考图。
+pub fn toolbar_state(
+    mode: DetailMode,
+    has_persisted_source: bool,
+    has_image: bool,
+) -> ToolbarState {
+    let is_view = mode == DetailMode::View;
+    let persisted = is_view && has_persisted_source;
+    ToolbarState {
+        add: is_view,
+        copy: persisted,
+        edit: persisted,
+        save: !is_view,
+        revert: !is_view,
+        delete: persisted,
+        back: true,
+        rulegen: has_image,
+    }
+}
+
+/// 构造空白默认模板实体：主键 0、编码与名称为空、默认启用、优先级 0、无子表。
+fn default_template() -> OcrLabelTpl {
+    OcrLabelTpl {
+        id: 0,
+        code: String::new(),
+        name: String::new(),
+        image_path: None,
+        priority: 0,
+        enabled: true,
+        ocr_match_rule: None,
+        qrcode_match_rule: None,
+        qrcode_content_sanitize: None,
+        remark: None,
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+        rules: Vec::new(),
+        sups: Vec::new(),
+    }
+}
+
+/// 复制单条模板规则：保留业务配置，主键、反向引用与审计列归零。
+///
+/// 形参 `rule`：源规则。
+fn copy_rule(rule: &OcrLabelTplRule) -> OcrLabelTplRule {
+    OcrLabelTplRule {
+        id: 0,
+        template_id: 0,
+        target_field: rule.target_field.clone(),
+        ocr_expression: rule.ocr_expression.clone(),
+        escape_expression: rule.escape_expression.clone(),
+        qrcode_expression: rule.qrcode_expression.clone(),
+        enabled: rule.enabled,
+        remark: rule.remark.clone(),
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// 复制单条模板-供应商关联：保留供应商实体与关联配置，主键、反向引用与审计列归零。
+///
+/// 形参 `link`：源关联记录。
+fn copy_sup_link(link: &OcrLabelTplSup) -> OcrLabelTplSup {
+    OcrLabelTplSup {
+        id: 0,
+        template_id: 0,
+        sup_id: link.sup_id,
+        priority: link.priority,
+        identifier: link.identifier.clone(),
+        feature_rule: link.feature_rule.clone(),
+        sup: link.sup.clone(),
+        remark: link.remark.clone(),
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// 深拷贝模板用于复制模式：编码清空、主键归零，保留参考图、主规则、净化策略、备注、
+/// 优先级、启用与规则/关联配置，并清空子表主键与反向引用。
+///
+/// 形参 `source`：待复制的源模板。
+fn copy_template(source: &OcrLabelTpl) -> OcrLabelTpl {
+    OcrLabelTpl {
+        id: 0,
+        code: String::new(),
+        name: source.name.clone(),
+        image_path: source.image_path.clone(),
+        priority: source.priority,
+        enabled: source.enabled,
+        ocr_match_rule: source.ocr_match_rule.clone(),
+        qrcode_match_rule: source.qrcode_match_rule.clone(),
+        qrcode_content_sanitize: source.qrcode_content_sanitize,
+        remark: source.remark.clone(),
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+        rules: source.rules.iter().map(copy_rule).collect(),
+        sups: source.sups.iter().map(copy_sup_link).collect(),
+    }
+}
+
+/// 按模式从源实体生成工作模板。
+///
+/// 形参 `mode`：目标模式；
+/// 形参 `source`：源模板，新增为 `None`，查看/编辑/复制提供。
+///
+/// 查看/编辑克隆源（缺失视为默认）；新增恒为默认实体（忽略源）；复制深拷贝源并清空
+/// 编码与主键（缺失视为默认）。
+pub fn apply_mode(mode: DetailMode, source: Option<&OcrLabelTpl>) -> OcrLabelTpl {
+    match mode {
+        DetailMode::View | DetailMode::Edit => source.cloned().unwrap_or_else(default_template),
+        DetailMode::Add => default_template(),
+        DetailMode::Copy => source.map(copy_template).unwrap_or_else(default_template),
+    }
+}
+
+/// 校验模板基本字段并按顺序收集错误，通过时返回解析后的优先级整数。
+///
+/// 形参 `code`：模板编码原始输入；
+/// 形参 `name`：模板名称原始输入；
+/// 形参 `priority`：优先级原始文本。
+///
+/// 编码/名称/优先级按 Java 空白语义判空；优先级非空白时按 Java trim 语义裁剪后解析
+/// 为 32 位整数，失败仅报「优先级必须为整数」，空值不重复报整数错误。
+pub fn validate_basic(code: &str, name: &str, priority: &str) -> Result<i32, Vec<String>> {
+    let mut errors = Vec::new();
+    if java_is_blank(code) {
+        errors.push("编码不能为空".to_owned());
+    }
+    if java_is_blank(name) {
+        errors.push("名称不能为空".to_owned());
+    }
+    let parsed = if java_is_blank(priority) {
+        errors.push("优先级不能为空".to_owned());
+        None
+    } else {
+        match java_trim(priority).parse::<i32>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                errors.push("优先级必须为整数".to_owned());
+                None
+            }
+        }
+    };
+    match (errors.is_empty(), parsed) {
+        (true, Some(value)) => Ok(value),
+        _ => Err(errors),
+    }
+}
+
+/// 放弃确认弹窗规格：危险确认，「放弃」在左，「取消」在右。
+pub fn revert_confirm() -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "放弃确认",
+        "确认放弃当前所有改动?",
+        "放弃",
+        "放弃后未保存的改动将丢失",
+    )
+}
+
+/// 离开当前详情前的确认弹窗规格：按是否脏区分提示，动作名拼接在句尾。
+///
+/// 形参 `dirty`：当前详情是否存在未保存改动；
+/// 形参 `action`：即将执行的动作名（如「返回列表」「新增」「复制」）。
+pub fn leave_confirm(dirty: bool, action: &str) -> MessageSpec {
+    let message = if dirty {
+        format!("当前有未保存的改动,确认放弃并{action}?")
+    } else {
+        format!("确认放弃当前内容并{action}?")
+    };
+    MessageSpec::danger_confirm("操作确认", message, "继续", "当前未保存的内容将丢失")
+}
+
+/// 详情删除确认弹窗规格：正文插值模板名称。
+///
+/// 形参 `name`：待删除模板名称。
+pub fn detail_delete_confirm(name: &str) -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "删除确认",
+        format!("确认删除标签模板「{name}」?关联的规则也会一并删除。"),
+        "删除",
+        "此操作不可恢复",
+    )
+}
+
+/// 列表批量删除确认弹窗规格：正文插值待删除数量。
+///
+/// 形参 `count`：待删除模板数量。
+pub fn list_delete_confirm(count: usize) -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "删除确认",
+        format!("确定要删除选中的 {count} 个标签模板吗?"),
+        "删除",
+        "此操作不可恢复",
+    )
+}
+
+/// 从图生成入口判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleGenAction {
+    /// 无可用参考图，提示警告。
+    WarnNoImage,
+    /// 有参考图，打开占位弹窗（查看态只读）。
+    OpenPlaceholder,
+}
+
+/// 按是否有图与模式判定「从图生成」入口动作；查看态也允许只读打开占位弹窗。
+///
+/// 形参 `has_image`：当前是否持有可用参考图；
+/// 形参 `_mode`：当前详情模式（保留以表达查看态亦可只读打开）。
+pub fn rulegen_action(has_image: bool, _mode: DetailMode) -> RuleGenAction {
+    if has_image {
+        RuleGenAction::OpenPlaceholder
+    } else {
+        RuleGenAction::WarnNoImage
+    }
+}
+
+/// 详情表单草稿：与详情页输入控件一一对应，保存时转换为模板实体。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailDraft {
+    /// 模板主键；新增与复制为 0，编辑与查看保留源主键。
+    pub id: i64,
+    /// 模板编码原始输入。
+    pub code: String,
+    /// 模板名称原始输入。
+    pub name: String,
+    /// 优先级原始输入文本。
+    pub priority: String,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 识别匹配规则（恒只读，原始文本）。
+    pub ocr_match_rule: String,
+    /// 二维码匹配规则（恒只读，原始文本）。
+    pub qrcode_match_rule: String,
+    /// 净化码内容开关（保存时固化为显式覆盖）。
+    pub qr_sanitize: bool,
+    /// 备注原始输入。
+    pub remark: String,
+    /// 模板参考图已持久化路径。
+    pub image_path: Option<String>,
+    /// 用户新选但尚未落盘的参考图文件。
+    pub pending_image: Option<PathBuf>,
+    /// 规则集合。
+    pub rules: Vec<OcrLabelTplRule>,
+    /// 关联供应商集合。
+    pub sups: Vec<OcrLabelTplSup>,
+    /// 是否存在未保存改动。
+    pub dirty: bool,
+}
+
+impl DetailDraft {
+    /// 按模式与源实体构造详情草稿。
+    ///
+    /// 形参 `mode`：详情模式；
+    /// 形参 `source`：源模板，新增为 `None`；
+    /// 形参 `system_sanitize`：系统配置的净化码内容默认值。
+    ///
+    /// 净化初值 = 模板覆盖 `qrcode_content_sanitize` 优先、缺失时跟随系统配置；优先级
+    /// 取源值字符串；参考图取源路径；待选图片为空；脏标记复位为 `false`。
+    pub fn new(mode: DetailMode, source: Option<&OcrLabelTpl>, system_sanitize: bool) -> Self {
+        let template = apply_mode(mode, source);
+        Self {
+            id: template.id,
+            code: template.code,
+            name: template.name,
+            priority: template.priority.to_string(),
+            enabled: template.enabled,
+            ocr_match_rule: template.ocr_match_rule.unwrap_or_default(),
+            qrcode_match_rule: template.qrcode_match_rule.unwrap_or_default(),
+            qr_sanitize: template.qrcode_content_sanitize.unwrap_or(system_sanitize),
+            remark: template.remark.unwrap_or_default(),
+            image_path: template.image_path,
+            pending_image: None,
+            rules: template.rules,
+            sups: template.sups,
+            dirty: false,
+        }
+    }
+
+    /// 标记草稿存在未保存改动。
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 校验基本字段并转换为待持久化模板实体。
+    ///
+    /// 基本字段校验失败返回按顺序收集的错误列表（不产出实体）；通过时写回基本字段与
+    /// 子表：主规则与规则表达式、关联标识与特征规则、参考图路径经 `normalize_empty_text`
+    /// 归一（仅零长度空串转 `None`，不 trim）；备注经 `normalize_trimmed_text` 裁剪；
+    /// 净化策略总是写入 `Some(draft.qr_sanitize)`；审计列留空由服务层写入。
+    pub fn to_template(&self) -> Result<OcrLabelTpl, Vec<String>> {
+        let priority = validate_basic(&self.code, &self.name, &self.priority)?;
+        let mut rules = self.rules.clone();
+        for rule in &mut rules {
+            rule.ocr_expression = rule
+                .ocr_expression
+                .as_deref()
+                .and_then(normalize_empty_text);
+            rule.escape_expression = rule
+                .escape_expression
+                .as_deref()
+                .and_then(normalize_empty_text);
+            rule.qrcode_expression = rule
+                .qrcode_expression
+                .as_deref()
+                .and_then(normalize_empty_text);
+        }
+        let mut sups = self.sups.clone();
+        for link in &mut sups {
+            link.identifier = link.identifier.as_deref().and_then(normalize_empty_text);
+            link.feature_rule = link.feature_rule.as_deref().and_then(normalize_empty_text);
+        }
+        Ok(OcrLabelTpl {
+            id: self.id,
+            code: self.code.clone(),
+            name: self.name.clone(),
+            image_path: self.image_path.as_deref().and_then(normalize_empty_text),
+            priority,
+            enabled: self.enabled,
+            ocr_match_rule: normalize_empty_text(&self.ocr_match_rule),
+            qrcode_match_rule: normalize_empty_text(&self.qrcode_match_rule),
+            qrcode_content_sanitize: Some(self.qr_sanitize),
+            remark: normalize_trimmed_text(&self.remark),
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+            rules,
+            sups,
+        })
+    }
+
+    /// 返回详情页审计两行四格的「标签, 取值」列表。
+    ///
+    /// 形参 `source`：源模板（查看/编辑模式提供）；
+    /// 形参 `mode`：当前详情模式。
+    ///
+    /// 查看/编辑返回源的创建人、创建时间、更新人、更新时间；新增/复制四项均返回 `--`，
+    /// 源缺失时同样回落 `--`。
+    pub fn audit_rows(
+        &self,
+        source: Option<&OcrLabelTpl>,
+        mode: DetailMode,
+    ) -> [(String, String); 4] {
+        match (mode, source) {
+            (DetailMode::View | DetailMode::Edit, Some(source)) => [
+                ("创建人".to_owned(), source.created_by.clone()),
+                ("创建时间".to_owned(), source.created_at.clone()),
+                ("更新人".to_owned(), source.updated_by.clone()),
+                ("更新时间".to_owned(), source.updated_at.clone()),
+            ],
+            _ => [
+                ("创建人".to_owned(), "--".to_owned()),
+                ("创建时间".to_owned(), "--".to_owned()),
+                ("更新人".to_owned(), "--".to_owned()),
+                ("更新时间".to_owned(), "--".to_owned()),
+            ],
+        }
+    }
+}
+
+/// 参考图展示来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageSource {
+    /// 无可用参考图。
+    None,
+    /// 尚未落盘的待选文件，界面显示文件名 Label。
+    PendingFile(String),
+    /// 已持久化且文件存在，界面显示完整路径 Hyperlink。
+    PersistedLink(String),
+}
+
+/// 判断当前是否持有可用参考图：待选图片优先，否则持久化路径非空白且文件存在。
+///
+/// 形参 `pending`：待落盘的参考图路径；
+/// 形参 `image_path`：已持久化的参考图路径。
+pub fn has_image(pending: Option<&Path>, image_path: Option<&str>) -> bool {
+    pending.is_some()
+        || image_path.is_some_and(|path| !java_is_blank(path) && Path::new(path).is_file())
+}
+
+/// 按待选与持久化路径判定参考图展示来源。
+///
+/// 形参 `pending`：待落盘的参考图路径；
+/// 形参 `image_path`：已持久化的参考图路径。
+///
+/// 待选文件优先并取文件名；否则持久化路径非空白且文件存在时返回完整路径链接；
+/// 其余情况返回 `None`。
+pub fn image_source(pending: Option<&Path>, image_path: Option<&str>) -> ImageSource {
+    if let Some(path) = pending {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        return ImageSource::PendingFile(name);
+    }
+    match image_path {
+        Some(path) if !java_is_blank(path) && Path::new(path).is_file() => {
+            ImageSource::PersistedLink(path.to_owned())
+        }
+        _ => ImageSource::None,
+    }
+}
+
+/// 当无待选图片且持久化路径非空白但文件缺失时返回加载失败提示，否则返回 `None`。
+///
+/// 形参 `pending`：待落盘的参考图路径；
+/// 形参 `image_path`：已持久化的参考图路径。
+pub fn missing_image_warning(pending: Option<&Path>, image_path: Option<&str>) -> Option<String> {
+    if pending.is_some() {
+        return None;
+    }
+    match image_path {
+        Some(path) if !java_is_blank(path) && !Path::new(path).is_file() => {
+            Some(format!("{TPL_IMAGE_MISSING_WARNING_PREFIX}{path}"))
+        }
+        _ => None,
+    }
+}
+
+/// 选择参考图：暂存待落盘路径并标记脏。
+///
+/// 形参 `draft`：详情草稿；
+/// 形参 `path`：用户选定的源图片路径。
+pub fn select_image(draft: &mut DetailDraft, path: PathBuf) {
+    draft.pending_image = Some(path);
+    draft.mark_dirty();
+}
+
+/// 清除参考图：清空待选与持久化路径并标记脏。
+///
+/// 形参 `draft`：详情草稿。
+pub fn clear_image(draft: &mut DetailDraft) {
+    draft.pending_image = None;
+    draft.image_path = None;
+    draft.mark_dirty();
+}
+
+/// 构造单元格模型。
+///
+/// 形参 `text`：单元格文本；
+/// 形参 `kind`：单元格渲染类型。
+fn table_cell(text: String, kind: CellKind) -> TableCell {
+    TableCell {
+        text: text.into(),
+        kind: kind.index(),
+    }
+}
+
+/// 把无符号计数饱和转换为 Slint `int`。
+///
+/// 形参 `value`：页索引、页大小或总页数等计数。
+fn count_to_slint(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+/// 把校验错误列表转换为 Slint 字符串模型。
+///
+/// 形参 `errors`：校验错误文本列表。
+fn errors_model(errors: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        errors
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// 构造空的错误列表模型。
+fn empty_errors() -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(Vec::<SharedString>::new()))
+}
+
+/// 删除成功通知文案：`已删除 N 个标签模板`。
+///
+/// 形参 `count`：已删除数量。
+fn list_deleted_toast(count: usize) -> String {
+    format!("已删除 {count} 个标签模板")
+}
+
+/// 取路径文件名（无文件名时回落完整路径文本）。
+///
+/// 形参 `path`：参考图路径。
+fn image_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// 构造列表参考图单元格：非空白路径显示文件名链接，空白显示空文本。
+///
+/// 形参 `path`：模板参考图路径。
+fn image_cell(path: Option<&str>) -> TableCell {
+    match path.filter(|value| !java_is_blank(value)) {
+        Some(path) => table_cell(image_file_name(path), CellKind::Link),
+        None => table_cell(String::new(), CellKind::Text),
+    }
+}
+
+/// 构建标签模板列表列定义（不含表格内置勾选列）。
+///
+/// 列顺序为编码、名称、参考图、规则数、供应商数、启用、备注与四列审计；参考图与两个
+/// 计数列不可排序，其余列排序键与仓储白名单一致。
+fn table_columns() -> Vec<TableColumn> {
+    let column = |key: &str,
+                  title: &str,
+                  min_width: i32,
+                  align: CellAlign,
+                  kind: CellKind,
+                  sortable: bool| TableColumn {
+        key: key.into(),
+        title: title.into(),
+        min_width,
+        align: align.index(),
+        kind: kind.index(),
+        sortable,
+    };
+    vec![
+        column("code", "编码", 2, CellAlign::Left, CellKind::Text, true),
+        column("name", "名称", 4, CellAlign::Left, CellKind::Text, true),
+        column(
+            "image_path",
+            "参考图",
+            6,
+            CellAlign::Left,
+            CellKind::Link,
+            false,
+        ),
+        column("", "规则数", 3, CellAlign::Center, CellKind::Number, false),
+        column(
+            "",
+            "供应商数",
+            4,
+            CellAlign::Center,
+            CellKind::Number,
+            false,
+        ),
+        column(
+            "enabled",
+            "启用",
+            3,
+            CellAlign::Center,
+            CellKind::Enabled,
+            true,
+        ),
+        column("remark", "备注", 2, CellAlign::Left, CellKind::Text, true),
+        column(
+            "created_by",
+            "创建人",
+            3,
+            CellAlign::Center,
+            CellKind::Text,
+            true,
+        ),
+        column(
+            "created_at",
+            "创建时间",
+            3,
+            CellAlign::Center,
+            CellKind::DateTime,
+            true,
+        ),
+        column(
+            "updated_by",
+            "更新人",
+            3,
+            CellAlign::Center,
+            CellKind::Text,
+            true,
+        ),
+        column(
+            "updated_at",
+            "更新时间",
+            3,
+            CellAlign::Center,
+            CellKind::DateTime,
+            true,
+        ),
+    ]
+}
+
+/// 把标签模板列表项转换为表格行模型。
+///
+/// 形参 `item`：列表项（模板基础字段与规则/供应商计数）；
+/// 形参 `selected`：该行是否已勾选。
+fn table_row(item: &OcrLabelTplListItem, selected: bool) -> TableRow {
+    let tpl = &item.tpl;
+    let cells = vec![
+        table_cell(tpl.code.clone(), CellKind::Text),
+        table_cell(tpl.name.clone(), CellKind::Text),
+        image_cell(tpl.image_path.as_deref()),
+        table_cell(item.rule_count.to_string(), CellKind::Number),
+        table_cell(item.sup_count.to_string(), CellKind::Number),
+        table_cell(format_enabled(tpl.enabled).to_owned(), CellKind::Enabled),
+        table_cell(tpl.remark.clone().unwrap_or_default(), CellKind::Text),
+        table_cell(tpl.created_by.clone(), CellKind::Text),
+        table_cell(tpl.created_at.clone(), CellKind::DateTime),
+        table_cell(tpl.updated_by.clone(), CellKind::Text),
+        table_cell(tpl.updated_at.clone(), CellKind::DateTime),
+    ];
+    TableRow {
+        id: to_slint_id(tpl.id),
+        selected,
+        cells: ModelRc::new(VecModel::from(cells)),
+    }
+}
+
+/// 把当前页列表项与勾选集合转换为行模型列表。
+///
+/// 形参 `items`：当前页列表项；
+/// 形参 `table`：分页表格状态（提供当前页勾选行编号）。
+fn rows_from_items(items: &[OcrLabelTplListItem], table: &PagedTableState) -> Vec<TableRow> {
+    let selected = table.selected_ids();
+    items
+        .iter()
+        .map(|item| table_row(item, selected.contains(&item.tpl.id)))
+        .collect()
+}
+
+/// 构建规则子表列定义：目标字段、识别提取规则、替换规则、二维码提取规则、启用、备注与审计。
+fn rule_columns() -> Vec<TableColumn> {
+    let column = |title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
+        key: "".into(),
+        title: title.into(),
+        min_width,
+        align: align.index(),
+        kind: kind.index(),
+        sortable: false,
+    };
+    vec![
+        column("目标字段", 12, CellAlign::Left, CellKind::Text),
+        column("识别提取规则", 8, CellAlign::Left, CellKind::Text),
+        column("替换规则", 6, CellAlign::Left, CellKind::Text),
+        column("二维码提取规则", 7, CellAlign::Left, CellKind::Text),
+        column("启用", 3, CellAlign::Center, CellKind::Enabled),
+        column("备注", 2, CellAlign::Left, CellKind::Text),
+        column("创建人", 3, CellAlign::Center, CellKind::Text),
+        column("创建时间", 3, CellAlign::Center, CellKind::DateTime),
+        column("更新人", 3, CellAlign::Center, CellKind::Text),
+        column("更新时间", 3, CellAlign::Center, CellKind::DateTime),
+    ]
+}
+
+/// 把规则集合转换为子表行模型（行编号取下标，兼容未持久化规则主键为 0）。
+///
+/// 形参 `rules`：规则集合。
+fn rule_rows(rules: &[OcrLabelTplRule]) -> Vec<TableRow> {
+    rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| {
+            let cells = vec![
+                table_cell(rule.target_field.clone(), CellKind::Text),
+                table_cell(
+                    rule.ocr_expression.clone().unwrap_or_default(),
+                    CellKind::Text,
+                ),
+                table_cell(
+                    rule.escape_expression.clone().unwrap_or_default(),
+                    CellKind::Text,
+                ),
+                table_cell(
+                    rule.qrcode_expression.clone().unwrap_or_default(),
+                    CellKind::Text,
+                ),
+                table_cell(format_enabled(rule.enabled).to_owned(), CellKind::Enabled),
+                table_cell(rule.remark.clone().unwrap_or_default(), CellKind::Text),
+                table_cell(rule.created_by.clone(), CellKind::Text),
+                table_cell(rule.created_at.clone(), CellKind::DateTime),
+                table_cell(rule.updated_by.clone(), CellKind::Text),
+                table_cell(rule.updated_at.clone(), CellKind::DateTime),
+            ];
+            TableRow {
+                id: to_slint_id(i64::try_from(index).unwrap_or(i64::MAX)),
+                selected: false,
+                cells: ModelRc::new(VecModel::from(cells)),
+            }
+        })
+        .collect()
+}
+
+/// 构建关联供应商子表列定义：编码、名称、标识字段、特征规则、优先级、备注与审计。
+fn sup_columns() -> Vec<TableColumn> {
+    let column = |title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
+        key: "".into(),
+        title: title.into(),
+        min_width,
+        align: align.index(),
+        kind: kind.index(),
+        sortable: false,
+    };
+    vec![
+        column("编码", 3, CellAlign::Left, CellKind::Text),
+        column("名称", 5, CellAlign::Left, CellKind::Text),
+        column("标识字段", 4, CellAlign::Left, CellKind::Text),
+        column("特征规则", 5, CellAlign::Left, CellKind::Text),
+        column("优先级", 2, CellAlign::Center, CellKind::Number),
+        column("备注", 2, CellAlign::Left, CellKind::Text),
+        column("创建人", 3, CellAlign::Center, CellKind::Text),
+        column("创建时间", 3, CellAlign::Center, CellKind::DateTime),
+        column("更新人", 3, CellAlign::Center, CellKind::Text),
+        column("更新时间", 3, CellAlign::Center, CellKind::DateTime),
+    ]
+}
+
+/// 把关联供应商集合转换为子表行模型（行编号取下标，兼容未持久化关联主键为 0）。
+///
+/// 形参 `sups`：模板-供应商关联集合。
+fn sup_rows(sups: &[OcrLabelTplSup]) -> Vec<TableRow> {
+    sups.iter()
+        .enumerate()
+        .map(|(index, link)| {
+            let (code, name) = match link.sup.as_ref() {
+                Some(sup) => (sup.code.clone(), sup.name.clone()),
+                None => (String::new(), String::new()),
+            };
+            let priority = match link.priority {
+                Some(priority) => table_cell(priority.to_string(), CellKind::Number),
+                None => table_cell(String::new(), CellKind::Text),
+            };
+            let cells = vec![
+                table_cell(code, CellKind::Text),
+                table_cell(name, CellKind::Text),
+                table_cell(link.identifier.clone().unwrap_or_default(), CellKind::Text),
+                table_cell(
+                    link.feature_rule.clone().unwrap_or_default(),
+                    CellKind::Text,
+                ),
+                priority,
+                table_cell(link.remark.clone().unwrap_or_default(), CellKind::Text),
+                table_cell(link.created_by.clone(), CellKind::Text),
+                table_cell(link.created_at.clone(), CellKind::DateTime),
+                table_cell(link.updated_by.clone(), CellKind::Text),
+                table_cell(link.updated_at.clone(), CellKind::DateTime),
+            ];
+            TableRow {
+                id: to_slint_id(i64::try_from(index).unwrap_or(i64::MAX)),
+                selected: false,
+                cells: ModelRc::new(VecModel::from(cells)),
+            }
+        })
+        .collect()
+}
+
+/// 详情会话：当前模式、源模板、草稿、保存态与会话令牌。
+struct DetailSession {
+    /// 会话令牌：用于丢弃被替换/取消会话的旧保存回调。
+    token: u64,
+    /// 当前详情模式。
+    mode: DetailMode,
+    /// 已持久化源模板（查看/编辑/复制的母本）；新增为 `None`。
+    source: Option<OcrLabelTpl>,
+    /// 详情表单草稿，与界面输入同步。
+    draft: DetailDraft,
+    /// 是否有保存任务在途。
+    saving: bool,
+}
+
+/// 保存任务结果：成功重载、模板图落盘失败或保存失败（携带已落盘的新图路径）。
+enum SaveTaskOutcome {
+    /// 保存并重载成功。
+    Saved {
+        /// 按主键重载后的完整详情（装箱避免撑大枚举）。
+        reloaded: Box<OcrLabelTpl>,
+    },
+    /// 模板图落盘失败，保存中止。
+    ImageFailed {
+        /// 服务错误消息。
+        message: String,
+    },
+    /// 模板保存或重载失败；若新图已落盘则携带其路径供草稿复用。
+    SaveFailed {
+        /// 服务错误消息。
+        message: String,
+        /// 本次成功落盘的模板图路径。
+        stored_image: Option<String>,
+    },
+}
+
+/// 标签模板管理页控制器：持有分页表格、当前页列表项与详情会话。
+pub struct LabelTplPage {
+    /// 启动流控制器弱引用，避免控制器与页面缓存形成引用环。
+    controller: Weak<StartupController>,
+    /// 分页表格状态（页码、页大小、排序、筛选与选中集合）。
+    table: RefCell<PagedTableState>,
+    /// 当前页列表项，用于勾选变化时重建行模型与链接点击回查路径。
+    items: RefCell<Vec<OcrLabelTplListItem>>,
+    /// 当前详情会话；显示列表时为 `None`。
+    detail: RefCell<Option<DetailSession>>,
+    /// 是否已在本次页面实例内触发过首次加载。
+    loaded: Cell<bool>,
+    /// 列表查询请求令牌，用于丢弃乱序或跨实例的旧结果。
+    load_token: Cell<u64>,
+    /// 是否已有行操作（查看/编辑/复制）在途，防止重复进入详情。
+    row_action_pending: Cell<bool>,
+    /// 最近一次行操作请求令牌。
+    row_action_token: Cell<u64>,
+}
+
+impl LabelTplPage {
+    /// 发起一次分页查询：在后台线程调用服务，结果回界面线程路由。
+    ///
+    /// 形参 `controller`：启动流控制器，提供配置服务与后台任务入口。
+    fn reload(&self, controller: &Rc<StartupController>) {
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let Some(service) = tpl_service(controller) else {
+            window.global::<LabelTplPageState>().set_loading(false);
+            return;
+        };
+        let query = self.table.borrow().query();
+        let token = next_request_token();
+        self.load_token.set(token);
+        window.global::<LabelTplPageState>().set_loading(true);
+        controller.spawn_task(
+            move || service.page(query),
+            move |controller, result| deliver_page_result(controller, token, result),
+        );
+    }
+
+    /// 处理列表查询结果：应用分页状态、必要时自动回退重查，并同步全局模型。
+    ///
+    /// 形参 `controller`：启动流控制器；
+    /// 形参 `result`：服务返回的当前页结果或错误。
+    fn handle_page_result(
+        &self,
+        controller: &Rc<StartupController>,
+        result: Result<PageResult<OcrLabelTplListItem>, AppError>,
+    ) {
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        match result {
+            Ok(page) => {
+                let ids: Vec<i64> = page.content.iter().map(|item| item.tpl.id).collect();
+                let fallback = self
+                    .table
+                    .borrow_mut()
+                    .apply_result(ids, page.total_elements);
+                self.items.replace(page.content);
+                if fallback.is_some() {
+                    // 当前页已空且非首页：表格状态已回退一页，保持加载态并按新页码重查。
+                    self.reload(controller);
+                    return;
+                }
+                window.global::<LabelTplPageState>().set_loading(false);
+                self.sync_table(&window);
+            }
+            Err(error) => {
+                window.global::<LabelTplPageState>().set_loading(false);
+                self.sync_table(&window);
+                controller.toast(ToastKind::Error, error.to_string());
+            }
+        }
+    }
+
+    /// 把分页表格状态与当前页行模型同步到 Slint 全局 `LabelTplPageState`。
+    ///
+    /// 形参 `window`：主窗口实例，用于访问 `LabelTplPageState` 全局。
+    fn sync_table(&self, window: &AppWindow) {
+        let global = window.global::<LabelTplPageState>();
+        let table = self.table.borrow();
+        let items = self.items.borrow();
+        let rows = rows_from_items(&items, &table);
+        global.set_rows(ModelRc::new(VecModel::from(rows)));
+        global.set_total_elements(to_slint_id(table.total_elements()));
+        global.set_page_index(count_to_slint(table.page_index()));
+        global.set_page_size(count_to_slint(table.page_size()));
+        global.set_total_pages(count_to_slint(table.total_pages()));
+        global.set_selection_text(table.selection_text().into());
+        let selection_state = table.selection_state();
+        global.set_select_all_state(selection_state.index());
+        global.set_can_delete(selection_state != SelectionState::None);
+        match table.sort() {
+            Some(sort) => {
+                global.set_sort_key(sort.key.clone().into());
+                global.set_sort_asc(sort.ascending);
+            }
+            None => {
+                global.set_sort_key("".into());
+                global.set_sort_asc(true);
+            }
+        }
+    }
+
+    /// 回到列表视图：结束详情会话、复位详情展示状态并重载列表。
+    ///
+    /// 形参 `controller`：启动流控制器。
+    fn show_list(&self, controller: &Rc<StartupController>) {
+        *self.detail.borrow_mut() = None;
+        if let Some(window) = controller.window.upgrade() {
+            let global = window.global::<LabelTplPageState>();
+            global.set_list_visible(true);
+            global.set_detail_visible(false);
+            global.set_dirty(false);
+            global.set_errors(empty_errors());
+            global.set_has_image(false);
+            global.set_image_label("未选择图片".into());
+            global.set_image_label_visible(true);
+            global.set_image_link("".into());
+            global.set_image_link_visible(false);
+            global.set_image_thumbnail(Image::default());
+            global.set_image_thumbnail_visible(false);
+            global.set_image_clear_enabled(false);
+            global.set_rulegen_enabled(false);
+            global.set_rule_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+            global.set_sup_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+            global.set_tab_index(0);
+        }
+        self.reload(controller);
+    }
+
+    /// 以指定模式与源模板进入详情视图，并重置页签到首个 Tab。
+    ///
+    /// 形参 `controller`：启动流控制器；
+    /// 形参 `mode`：目标详情模式；
+    /// 形参 `source`：源模板（新增为 `None`）。
+    fn open_detail(
+        &self,
+        controller: &Rc<StartupController>,
+        mode: DetailMode,
+        source: Option<OcrLabelTpl>,
+    ) {
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let system = system_sanitize(controller);
+        let draft = DetailDraft::new(mode, source.as_ref(), system);
+        *self.detail.borrow_mut() = Some(DetailSession {
+            token: next_request_token(),
+            mode,
+            source,
+            draft,
+            saving: false,
+        });
+        window.global::<LabelTplPageState>().set_tab_index(0);
+        render_detail(controller, self, &window);
+    }
+}
+
+impl PageController for LabelTplPage {
+    /// 首次激活时写入列定义并加载列表；再次激活复用已加载状态（保留详情编辑会话）。
+    fn activate(&self) {
+        let Some(controller) = self.controller.upgrade() else {
+            return;
+        };
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let global = window.global::<LabelTplPageState>();
+        global.set_columns(ModelRc::new(VecModel::from(table_columns())));
+        if self.loaded.replace(true) {
+            return;
+        }
+        global.set_list_visible(true);
+        global.set_detail_visible(false);
+        self.reload(&controller);
+    }
+
+    /// 以 `&dyn Any` 暴露自身，供当前页下转型访问。
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// 创建标签模板管理页控制器。
+///
+/// 形参 `controller`：启动流控制器，提供上下文与窗口弱引用。
+pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
+    Rc::new(LabelTplPage {
+        controller: Rc::downgrade(controller),
+        table: RefCell::new(PagedTableState::new()),
+        items: RefCell::new(Vec::new()),
+        detail: RefCell::new(None),
+        loaded: Cell::new(false),
+        load_token: Cell::new(0),
+        row_action_pending: Cell::new(false),
+        row_action_token: Cell::new(0),
+    })
+}
+
+/// 取得标签模板服务；配置服务尚未就绪时提示错误通知并返回 `None`。
+///
+/// 形参 `controller`：启动流控制器。
+fn tpl_service(controller: &Rc<StartupController>) -> Option<Arc<OcrLabelTplService>> {
+    let service = controller
+        .context
+        .config_services
+        .get()
+        .map(|services| Arc::clone(&services.tpl));
+    if service.is_none() {
+        controller.toast(ToastKind::Error, "配置服务尚未就绪");
+    }
+    service
+}
+
+/// 读取系统配置的净化码内容默认值；服务缺失时回落 `false`。
+///
+/// 形参 `controller`：启动流控制器。
+fn system_sanitize(controller: &Rc<StartupController>) -> bool {
+    controller
+        .context
+        .system_config
+        .get()
+        .is_some_and(|service| service.resolve_qr_content_sanitize(None))
+}
+
+/// 读取当前登录用户名作为审计操作人；无会话时回落系统操作人。
+///
+/// 形参 `controller`：启动流控制器。
+fn current_actor(controller: &Rc<StartupController>) -> String {
+    controller
+        .context
+        .session
+        .read()
+        .ok()
+        .and_then(|session| {
+            session
+                .as_ref()
+                .map(|session| session.user.username.clone())
+        })
+        .unwrap_or_else(|| SYSTEM_ACTOR.to_owned())
+}
+
+/// 把分页列表查询结果投递到当前标签模板页实例；令牌不匹配或页面已切换时丢弃。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起查询时的请求令牌；
+/// 形参 `result`：后台查询结果。
+fn deliver_page_result(
+    controller: &Rc<StartupController>,
+    token: u64,
+    result: Result<PageResult<OcrLabelTplListItem>, AppError>,
+) {
+    let _ = with_current_page(controller, move |page: &LabelTplPage| {
+        // 仅接受最新一次请求的结果，避免连续翻页或重建页面后旧响应覆盖新数据。
+        if page.load_token.get() != token {
+            return;
+        }
+        page.handle_page_result(controller, result);
+    });
+}
+
+/// 把分页或选中状态变化同步到表格全局并检查窗口可用性。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `f`：拿到当前页后执行的状态变更。
+fn with_table_page(controller: &Rc<StartupController>, f: impl FnOnce(&LabelTplPage, &AppWindow)) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_current_page(controller, move |page: &LabelTplPage| f(page, &window));
+}
+
+/// 切换指定行勾选并刷新表格全局。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号。
+fn toggle_row(controller: &Rc<StartupController>, row_id: i32) {
+    let Some(id) = from_slint_id(row_id) else {
+        return;
+    };
+    with_table_page(controller, move |page, window| {
+        page.table.borrow_mut().toggle_row(id);
+        page.sync_table(window);
+    });
+}
+
+/// 切换当前页全选并刷新表格全局。
+///
+/// 形参 `controller`：启动流控制器。
+fn toggle_all(controller: &Rc<StartupController>) {
+    with_table_page(controller, |page, window| {
+        page.table.borrow_mut().toggle_all();
+        page.sync_table(window);
+    });
+}
+
+/// 点击列头切换排序；排序变化后回到首页重查。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `key`：列排序键。
+fn request_sort(controller: &Rc<StartupController>, key: &str) {
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let changed = page.table.borrow_mut().cycle_sort(key);
+        if changed {
+            page.reload(controller);
+        }
+    });
+}
+
+/// 请求翻页；页码变化后重查。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page_index`：目标页索引（0 起始）。
+fn request_page(controller: &Rc<StartupController>, page_index: i32) {
+    let Ok(page_index) = u32::try_from(page_index) else {
+        return;
+    };
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let changed = page.table.borrow_mut().request_page(page_index);
+        if changed {
+            page.reload(controller);
+        }
+    });
+}
+
+/// 请求修改每页条数；变化后重查。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page_size`：目标每页条数。
+fn request_page_size(controller: &Rc<StartupController>, page_size: i32) {
+    let Ok(page_size) = u32::try_from(page_size) else {
+        return;
+    };
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let changed = page.table.borrow_mut().request_page_size(page_size);
+        if changed {
+            page.reload(controller);
+        }
+    });
+}
+
+/// 按页码输入框文本跳页；跳转成功时重查。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `text`：界面回传的页码原始文本。
+fn request_jump(controller: &Rc<StartupController>, text: &str) {
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let changed = page.table.borrow_mut().jump_to_page(text);
+        if changed {
+            page.reload(controller);
+        }
+    });
+}
+
+/// 在后台按主键回查最新详情，成功后以目标模式打开详情视图。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号；
+/// 形参 `mode`：目标详情模式（查看/编辑/复制）。
+///
+/// 已有详情或行操作在途时忽略重复触发；结果回投前校验请求令牌，页面重建后旧结果不会
+/// 误开详情。
+fn open_row_action(controller: &Rc<StartupController>, row_id: i32, mode: DetailMode) {
+    let Some(id) = from_slint_id(row_id) else {
+        return;
+    };
+    let Some(service) = tpl_service(controller) else {
+        return;
+    };
+    let token = next_request_token();
+    let accepted = with_current_page(controller, |page: &LabelTplPage| {
+        if page.detail.borrow().is_some() || page.row_action_pending.replace(true) {
+            return false;
+        }
+        page.row_action_token.set(token);
+        true
+    });
+    if accepted != Some(true) {
+        return;
+    }
+    controller.spawn_task(
+        move || service.find_detail_by_id(id),
+        move |controller, result| {
+            let deliver = with_current_page(controller, |page: &LabelTplPage| {
+                if page.row_action_token.get() != token {
+                    return false;
+                }
+                page.row_action_pending.set(false);
+                true
+            });
+            if deliver != Some(true) {
+                return;
+            }
+            match result {
+                Ok(source) => {
+                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                        page.open_detail(controller, mode, Some(source));
+                    });
+                }
+                Err(error) => {
+                    controller.toast(ToastKind::Error, error.to_string());
+                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                        page.reload(controller);
+                    });
+                }
+            }
+        },
+    );
+}
+
+/// 点击列表参考图链接：文件不存在时提示警告，否则打开图片预览。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `row_id`：界面回传的行编号；
+/// 形参 `column`：界面回传的列下标。
+fn click_cell_link(controller: &Rc<StartupController>, row_id: i32, column: i32) {
+    let Ok(column_index) = usize::try_from(column) else {
+        return;
+    };
+    if column_index != LIST_IMAGE_COLUMN {
+        return;
+    }
+    let Some(id) = from_slint_id(row_id) else {
+        return;
+    };
+    let path = with_current_page(controller, |page: &LabelTplPage| {
+        page.items
+            .borrow()
+            .iter()
+            .find(|item| item.tpl.id == id)
+            .and_then(|item| item.tpl.image_path.clone())
+    })
+    .flatten();
+    let Some(path) = path else {
+        return;
+    };
+    if java_is_blank(&path) {
+        return;
+    }
+    if !Path::new(&path).is_file() {
+        controller.toast(
+            ToastKind::Warning,
+            format!("{TPL_LIST_IMAGE_MISSING_PREFIX}{path}"),
+        );
+        return;
+    }
+    open_image_preview(controller, Path::new(&path));
+}
+
+/// 弹出列表批量删除确认；确认后在后台批量删除并提示结果。
+///
+/// 形参 `controller`：启动流控制器。
+fn request_delete(controller: &Rc<StartupController>) {
+    let Some(ids) = with_current_page(controller, |page: &LabelTplPage| {
+        page.table.borrow().selected_ids()
+    }) else {
+        return;
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let count = ids.len();
+    open_message(
+        controller,
+        list_delete_confirm(count),
+        Some(Box::new(move |controller| {
+            delete_templates(controller, &ids, count);
+        })),
+    );
+}
+
+/// 执行列表批量删除：成功后清空选中、提示并重载（删空回退由表格状态驱动）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `ids`：待删除的模板主键列表；
+/// 形参 `count`：待删除数量（用于成功通知）。
+fn delete_templates(controller: &Rc<StartupController>, ids: &[i64], count: usize) {
+    let Some(service) = tpl_service(controller) else {
+        return;
+    };
+    let ids = ids.to_vec();
+    controller.spawn_task(
+        move || service.delete(&ids),
+        move |controller, result| match result {
+            Ok(()) => {
+                controller.toast(ToastKind::Success, list_deleted_toast(count));
+                let _ = with_current_page(controller, |page: &LabelTplPage| {
+                    page.table.borrow_mut().clear_selection();
+                    if let Some(window) = controller.window.upgrade() {
+                        page.sync_table(&window);
+                    }
+                    page.reload(controller);
+                });
+            }
+            Err(error) => controller.toast(ToastKind::Error, error.to_string()),
+        },
+    );
+}
+
+/// 离开当前详情的目标动作，用于确认弹窗确认后执行。
+#[derive(Clone, Copy)]
+enum LeaveIntent {
+    /// 返回列表。
+    Back,
+    /// 切换到新增模式。
+    Add,
+    /// 切换到复制模式。
+    Copy,
+}
+
+/// 非查看态切换或返回前的统一确认；查看态直接执行。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `action`：动作名（「返回列表」「新增」「复制」）；
+/// 形参 `intent`：确认后执行的动作。
+fn run_leave_guard(controller: &Rc<StartupController>, action: &str, intent: LeaveIntent) {
+    let info = with_current_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        Some((session.mode, session.draft.dirty, session.saving))
+    })
+    .flatten();
+    let Some((mode, dirty, saving)) = info else {
+        return;
+    };
+    if saving {
+        return;
+    }
+    if mode == DetailMode::View {
+        execute_leave_intent(controller, intent);
+        return;
+    }
+    open_message(
+        controller,
+        leave_confirm(dirty, action),
+        Some(Box::new(move |controller| {
+            execute_leave_intent(controller, intent);
+        })),
+    );
+}
+
+/// 执行离开动作：返回列表、打开新增或无确认应用复制模式。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `intent`：离开动作。
+fn execute_leave_intent(controller: &Rc<StartupController>, intent: LeaveIntent) {
+    match intent {
+        LeaveIntent::Back => {
+            let _ = with_current_page(controller, |page: &LabelTplPage| {
+                page.show_list(controller);
+            });
+        }
+        LeaveIntent::Add => apply_detail_mode(controller, DetailMode::Add, None),
+        LeaveIntent::Copy => {
+            let source = with_current_page(controller, |page: &LabelTplPage| {
+                page.detail
+                    .borrow()
+                    .as_ref()
+                    .and_then(|session| session.source.clone())
+            })
+            .flatten();
+            if let Some(source) = source
+                && source.id > 0
+            {
+                apply_detail_mode(controller, DetailMode::Copy, Some(source));
+            }
+        }
+    }
+}
+
+/// 在详情内应用新模式与源模板，替换会话并重绘详情（保留当前 Tab）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `mode`：目标模式；
+/// 形参 `source`：源模板（新增为 `None`）。
+fn apply_detail_mode(
+    controller: &Rc<StartupController>,
+    mode: DetailMode,
+    source: Option<OcrLabelTpl>,
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let system = system_sanitize(controller);
+    let _ = with_current_page(controller, move |page: &LabelTplPage| {
+        let draft = DetailDraft::new(mode, source.as_ref(), system);
+        *page.detail.borrow_mut() = Some(DetailSession {
+            token: next_request_token(),
+            mode,
+            source,
+            draft,
+            saving: false,
+        });
+        render_detail(controller, page, &window);
+    });
+}
+
+/// 详情工具栏「新增」：查看态直接进入新增，非查看态先确认放弃当前内容。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_add(controller: &Rc<StartupController>) {
+    let blocked = with_current_page(controller, |page: &LabelTplPage| {
+        page.detail
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.saving)
+    });
+    if blocked != Some(false) {
+        return;
+    }
+    run_leave_guard(controller, "新增", LeaveIntent::Add);
+}
+
+/// 详情工具栏「复制」：仅查看态且存在持久化源时可用，经离开守卫进入复制模式。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_copy(controller: &Rc<StartupController>) {
+    let eligible = with_current_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let Some(session) = detail.as_ref() else {
+            return false;
+        };
+        session.mode == DetailMode::View
+            && !session.saving
+            && session.source.as_ref().is_some_and(|source| source.id > 0)
+    });
+    if eligible != Some(true) {
+        return;
+    }
+    run_leave_guard(controller, "复制", LeaveIntent::Copy);
+}
+
+/// 详情工具栏「编辑」：查看态且存在持久化源时切换到编辑模式。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_edit(controller: &Rc<StartupController>) {
+    let source = with_current_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode != DetailMode::View || session.saving {
+            return None;
+        }
+        let source = session.source.as_ref()?;
+        if source.id <= 0 {
+            return None;
+        }
+        Some(source.clone())
+    })
+    .flatten();
+    let Some(source) = source else {
+        return;
+    };
+    apply_detail_mode(controller, DetailMode::Edit, Some(source));
+}
+
+/// 详情工具栏「返回」：经离开守卫回到列表并重载。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_back(controller: &Rc<StartupController>) {
+    run_leave_guard(controller, "返回列表", LeaveIntent::Back);
+}
+
+/// 详情工具栏「放弃」：确认后新增返回列表，复制/编辑回到查看态源实体。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_revert(controller: &Rc<StartupController>) {
+    let info = with_current_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode == DetailMode::View || session.saving {
+            return None;
+        }
+        Some((session.mode, session.token))
+    })
+    .flatten();
+    let Some((mode, token)) = info else {
+        return;
+    };
+    open_message(
+        controller,
+        revert_confirm(),
+        Some(Box::new(move |controller| {
+            let current = with_current_page(controller, |page: &LabelTplPage| {
+                let detail = page.detail.borrow();
+                let session = detail.as_ref()?;
+                if session.token != token {
+                    return None;
+                }
+                Some(session.mode)
+            })
+            .flatten();
+            if current != Some(mode) {
+                return;
+            }
+            match mode {
+                DetailMode::Add => {
+                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                        page.show_list(controller);
+                    });
+                }
+                DetailMode::Copy | DetailMode::Edit => {
+                    let source = with_current_page(controller, |page: &LabelTplPage| {
+                        page.detail
+                            .borrow()
+                            .as_ref()
+                            .and_then(|session| session.source.clone())
+                    })
+                    .flatten();
+                    match source {
+                        Some(source) => {
+                            apply_detail_mode(controller, DetailMode::View, Some(source));
+                        }
+                        None => {
+                            let _ = with_current_page(controller, |page: &LabelTplPage| {
+                                page.show_list(controller);
+                            });
+                        }
+                    }
+                }
+                DetailMode::View => {}
+            }
+        })),
+    );
+}
+
+/// 详情工具栏「删除」：查看态且存在持久化源时弹出删除确认。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_delete(controller: &Rc<StartupController>) {
+    let info = with_current_page(controller, |page: &LabelTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode != DetailMode::View || session.saving {
+            return None;
+        }
+        let source = session.source.as_ref()?;
+        if source.id <= 0 {
+            return None;
+        }
+        Some((session.token, source.id, source.name.clone()))
+    })
+    .flatten();
+    let Some((token, id, name)) = info else {
+        return;
+    };
+    open_message(
+        controller,
+        detail_delete_confirm(&name),
+        Some(Box::new(move |controller| {
+            delete_detail_template(controller, token, id);
+        })),
+    );
+}
+
+/// 在后台删除当前详情模板；成功后提示并回到列表，会话已切换时只刷新列表。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起删除时的详情会话令牌；
+/// 形参 `id`：待删除模板主键。
+fn delete_detail_template(controller: &Rc<StartupController>, token: u64, id: i64) {
+    let Some(service) = tpl_service(controller) else {
+        return;
+    };
+    controller.spawn_task(
+        move || service.delete(&[id]),
+        move |controller, result| match result {
+            Ok(()) => {
+                controller.toast(ToastKind::Success, TPL_DELETED_TOAST);
+                let mut still_detail = false;
+                let _ = with_current_page(controller, |page: &LabelTplPage| {
+                    let mut detail = page.detail.borrow_mut();
+                    if detail
+                        .as_ref()
+                        .is_some_and(|session| session.token == token)
+                    {
+                        *detail = None;
+                        still_detail = true;
+                    }
+                });
+                if still_detail {
+                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                        page.show_list(controller);
+                    });
+                } else {
+                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                        page.reload(controller);
+                    });
+                }
+            }
+            Err(error) => controller.toast(ToastKind::Error, error.to_string()),
+        },
+    );
+}
+
+/// 详情工具栏「保存」：校验、模板图落盘并在后台保存，成功后重载回到查看态。
+///
+/// 形参 `controller`：启动流控制器。
+///
+/// 先从界面同步当前字段到草稿再校验；校验失败把错误写入全局并中止；保存在途时忽略
+/// 重复点击；保存期间禁用保存按钮，结束后恢复。
+fn detail_save(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let prepared = with_current_page(controller, |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let session = detail.as_mut()?;
+        if session.mode == DetailMode::View || session.saving {
+            return None;
+        }
+        // 以界面当前值为准同步文本字段：输入框双向绑定与回调可能跨帧到达。
+        let global = window.global::<LabelTplPageState>();
+        session.draft.code = global.get_code().to_string();
+        session.draft.name = global.get_name().to_string();
+        session.draft.priority = global.get_priority().to_string();
+        session.draft.remark = global.get_remark().to_string();
+        session.draft.ocr_match_rule = global.get_ocr_match_rule().to_string();
+        session.draft.qrcode_match_rule = global.get_qrcode_match_rule().to_string();
+        session.draft.enabled = global.get_enabled();
+        session.draft.qr_sanitize = global.get_qr_sanitize();
+        let template = match session.draft.to_template() {
+            Ok(template) => template,
+            Err(errors) => {
+                global.set_errors(errors_model(errors));
+                return None;
+            }
+        };
+        global.set_errors(empty_errors());
+        session.saving = true;
+        global.set_save_enabled(false);
+        let token = session.token;
+        let pending = session.draft.pending_image.clone();
+        let code = template.code.clone();
+        Some((token, template, pending, code))
+    })
+    .flatten();
+    let Some((token, template, pending, code)) = prepared else {
+        return;
+    };
+    let Some(service) = tpl_service(controller) else {
+        finish_save_failure(controller, token, |session| {
+            session.saving = false;
+        });
+        return;
+    };
+    let actor = current_actor(controller);
+    controller.spawn_task(
+        move || -> Result<SaveTaskOutcome, AppError> {
+            let stored_image = match pending {
+                Some(path) => match service.store_template_image(&code, &path) {
+                    Ok(stored) => Some(stored),
+                    Err(error) => {
+                        return Ok(SaveTaskOutcome::ImageFailed {
+                            message: error.to_string(),
+                        });
+                    }
+                },
+                None => None,
+            };
+            let mut template = template;
+            if let Some(stored) = stored_image.as_ref() {
+                template.image_path = Some(stored.clone());
+            }
+            let saved = match service.save(&template, &actor) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    return Ok(SaveTaskOutcome::SaveFailed {
+                        message: error.to_string(),
+                        stored_image,
+                    });
+                }
+            };
+            match service.find_detail_by_id(saved.id) {
+                Ok(reloaded) => Ok(SaveTaskOutcome::Saved {
+                    reloaded: Box::new(reloaded),
+                }),
+                Err(error) => Ok(SaveTaskOutcome::SaveFailed {
+                    message: error.to_string(),
+                    stored_image,
+                }),
+            }
+        },
+        move |controller, result| deliver_save_result(controller, token, result),
+    );
+}
+
+/// 保存失败或中止后清理会话保存态并重绘详情，仅当会话令牌仍匹配时执行。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起保存时的会话令牌；
+/// 形参 `apply`：在会话上执行的清理/回写操作。
+///
+/// 返回 `true` 表示令牌匹配且已执行并重绘。
+fn finish_save_failure(
+    controller: &Rc<StartupController>,
+    token: u64,
+    apply: impl FnOnce(&mut DetailSession),
+) -> bool {
+    let Some(window) = controller.window.upgrade() else {
+        return false;
+    };
+    let done = with_current_page(controller, |page: &LabelTplPage| {
+        let applied = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.token == token => {
+                    apply(session);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if applied {
+            render_detail(controller, page, &window);
+        }
+        applied
+    });
+    done == Some(true)
+}
+
+/// 投递保存任务结果：成功切换到查看态并重载，失败按类别提示错误。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起保存时的会话令牌；
+/// 形参 `result`：后台保存任务结果。
+fn deliver_save_result(
+    controller: &Rc<StartupController>,
+    token: u64,
+    result: Result<SaveTaskOutcome, AppError>,
+) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let system = system_sanitize(controller);
+    match result {
+        Ok(SaveTaskOutcome::Saved { reloaded }) => {
+            let matched = with_current_page(controller, move |page: &LabelTplPage| {
+                let replaced = {
+                    let mut detail = page.detail.borrow_mut();
+                    let same = detail
+                        .as_ref()
+                        .is_some_and(|session| session.token == token);
+                    if !same {
+                        return false;
+                    }
+                    let reloaded = *reloaded;
+                    let draft = DetailDraft::new(DetailMode::View, Some(&reloaded), system);
+                    *detail = Some(DetailSession {
+                        token: next_request_token(),
+                        mode: DetailMode::View,
+                        source: Some(reloaded),
+                        draft,
+                        saving: false,
+                    });
+                    true
+                };
+                if replaced {
+                    render_detail(controller, page, &window);
+                }
+                replaced
+            });
+            if matched == Some(true) {
+                controller.toast(ToastKind::Success, TPL_SAVED_TOAST);
+            }
+        }
+        Ok(SaveTaskOutcome::ImageFailed { message }) => {
+            if finish_save_failure(controller, token, |session| {
+                session.saving = false;
+            }) {
+                controller.toast(
+                    ToastKind::Error,
+                    format!("{TPL_IMAGE_SAVE_ERROR_PREFIX}{message}"),
+                );
+            }
+        }
+        Ok(SaveTaskOutcome::SaveFailed {
+            message,
+            stored_image,
+        }) => {
+            if finish_save_failure(controller, token, |session| {
+                session.saving = false;
+                // 新图已落盘但模板保存失败：回写路径并清空待选，重试时不再重复复制。
+                if let Some(stored) = stored_image {
+                    session.draft.image_path = Some(stored);
+                    session.draft.pending_image = None;
+                }
+            }) {
+                controller.toast(ToastKind::Error, message);
+            }
+        }
+        Err(error) => {
+            if finish_save_failure(controller, token, |session| {
+                session.saving = false;
+            }) {
+                controller.toast(ToastKind::Error, error.to_string());
+            }
+        }
+    }
+}
+
+/// 选择参考图（仅非查看态且空闲）：经系统文件对话框选图后暂存为待选图片并重绘。
+///
+/// 形参 `controller`：启动流控制器。
+fn choose_image(controller: &Rc<StartupController>) {
+    let eligible = with_current_page(controller, |page: &LabelTplPage| {
+        page.detail
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.mode != DetailMode::View && !session.saving)
+    });
+    if eligible != Some(true) {
+        return;
+    }
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("图片", &IMAGE_FILTER_EXTENSIONS)
+        .pick_file()
+    else {
+        return;
+    };
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let accepted = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.mode != DetailMode::View && !session.saving => {
+                    select_image(&mut session.draft, path);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if accepted && let Some(window) = controller.window.upgrade() {
+            render_detail(controller, page, &window);
+        }
+    });
+}
+
+/// 清除参考图（仅非查看态且空闲）：清空持久化与待选路径并重绘。
+///
+/// 形参 `controller`：启动流控制器。
+fn clear_detail_image(controller: &Rc<StartupController>) {
+    let _ = with_current_page(controller, |page: &LabelTplPage| {
+        let accepted = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.mode != DetailMode::View && !session.saving => {
+                    clear_image(&mut session.draft);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if accepted && let Some(window) = controller.window.upgrade() {
+            render_detail(controller, page, &window);
+        }
+    });
+}
+
+/// 点击详情参考图完整路径链接：文件不存在时提示警告，否则打开图片预览。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_image_link_clicked(controller: &Rc<StartupController>) {
+    let path = with_current_page(controller, |page: &LabelTplPage| {
+        page.detail
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.draft.image_path.clone())
+    })
+    .flatten();
+    let Some(path) = path else {
+        return;
+    };
+    if java_is_blank(&path) {
+        return;
+    }
+    if !Path::new(&path).is_file() {
+        controller.toast(
+            ToastKind::Warning,
+            format!("{TPL_LIST_IMAGE_MISSING_PREFIX}{path}"),
+        );
+        return;
+    }
+    open_image_preview(controller, Path::new(&path));
+}
+
+/// 点击规则 Tab「从图生成」：无图警告提示，有图打开占位弹窗，不修改任何数据。
+///
+/// 形参 `controller`：启动流控制器。
+fn rulegen_clicked(controller: &Rc<StartupController>) {
+    let action = with_current_page(controller, |page: &LabelTplPage| {
+        page.detail.borrow().as_ref().map(|session| {
+            let available = has_image(
+                session.draft.pending_image.as_deref(),
+                session.draft.image_path.as_deref(),
+            );
+            rulegen_action(available, session.mode)
+        })
+    })
+    .flatten();
+    match action {
+        Some(RuleGenAction::WarnNoImage) => {
+            controller.toast(ToastKind::Warning, RULEGEN_NO_IMAGE_WARNING);
+        }
+        Some(RuleGenAction::OpenPlaceholder) => {
+            open_rulegen_placeholder(controller, RULEGEN_PLACEHOLDER_TEXT);
+        }
+        None => {}
+    }
+}
+
+/// 规则/关联供应商 Tab 切换回调：仅接受 0/1 并回写全局页签下标。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `index`：界面回传的页签下标。
+fn tab_changed(controller: &Rc<StartupController>, index: i32) {
+    if (index == 0 || index == 1)
+        && let Some(window) = controller.window.upgrade()
+    {
+        window.global::<LabelTplPageState>().set_tab_index(index);
+    }
+}
+
+/// 供输入回调修改详情草稿字段；仅当字段值实际变化时置脏并清除旧校验错误。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `mutate`：修改草稿并返回是否发生变化的闭包。
+///
+/// 预填期间界面回填触发的回调携带相同值，不会误置脏。
+fn change_field(controller: &Rc<StartupController>, mutate: impl FnOnce(&mut DetailDraft) -> bool) {
+    let changed = with_current_page(controller, move |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let Some(session) = detail.as_mut() else {
+            return false;
+        };
+        if session.mode == DetailMode::View {
+            return false;
+        }
+        mutate(&mut session.draft)
+    });
+    if changed == Some(true)
+        && let Some(window) = controller.window.upgrade()
+    {
+        let global = window.global::<LabelTplPageState>();
+        global.set_dirty(true);
+        global.set_errors(empty_errors());
+    }
+}
+
+/// 渲染参考图展示区：按来源写入文件名/完整路径、缩略图与错误提示。
+///
+/// 形参 `controller`：启动流控制器（错误提示）；
+/// 形参 `window`：主窗口实例；
+/// 形参 `draft`：详情草稿（提供待选与持久化路径）。
+///
+/// 持久化路径文件缺失或无法解码时按同一文案提示并回显「未选择图片」；待选图片加载
+/// 失败提示图片预览加载失败并保留文件名。
+fn render_image(controller: &Rc<StartupController>, window: &AppWindow, draft: &DetailDraft) {
+    let global = window.global::<LabelTplPageState>();
+    let pending = draft.pending_image.as_deref();
+    let image_path = draft.image_path.as_deref();
+    global.set_has_image(has_image(pending, image_path));
+    if let Some(warning) = missing_image_warning(pending, image_path) {
+        controller.toast(ToastKind::Warning, warning);
+    }
+    match image_source(pending, image_path) {
+        ImageSource::None => {
+            global.set_image_label("未选择图片".into());
+            global.set_image_label_visible(true);
+            global.set_image_link("".into());
+            global.set_image_link_visible(false);
+            global.set_image_thumbnail(Image::default());
+            global.set_image_thumbnail_visible(false);
+        }
+        ImageSource::PendingFile(name) => {
+            global.set_image_label(name.into());
+            global.set_image_label_visible(true);
+            global.set_image_link("".into());
+            global.set_image_link_visible(false);
+            let loaded = pending.map(Image::load_from_path);
+            match loaded {
+                Some(Ok(image)) => {
+                    global.set_image_thumbnail(image);
+                    global.set_image_thumbnail_visible(true);
+                }
+                Some(Err(error)) => {
+                    global.set_image_thumbnail(Image::default());
+                    global.set_image_thumbnail_visible(false);
+                    controller.toast(
+                        ToastKind::Error,
+                        format!("{TPL_IMAGE_PREVIEW_ERROR_PREFIX}{error}"),
+                    );
+                }
+                None => {
+                    global.set_image_thumbnail(Image::default());
+                    global.set_image_thumbnail_visible(false);
+                }
+            }
+        }
+        ImageSource::PersistedLink(path) => match Image::load_from_path(Path::new(&path)) {
+            Ok(image) => {
+                global.set_image_label_visible(false);
+                global.set_image_link(path.into());
+                global.set_image_link_visible(true);
+                global.set_image_thumbnail(image);
+                global.set_image_thumbnail_visible(true);
+            }
+            Err(_) => {
+                // 文件存在但无法解码：按同一文案提示并回显未选择图片。
+                controller.toast(
+                    ToastKind::Warning,
+                    format!("{TPL_IMAGE_MISSING_WARNING_PREFIX}{path}"),
+                );
+                global.set_image_label("未选择图片".into());
+                global.set_image_label_visible(true);
+                global.set_image_link("".into());
+                global.set_image_link_visible(false);
+                global.set_image_thumbnail(Image::default());
+                global.set_image_thumbnail_visible(false);
+            }
+        },
+    }
+}
+
+/// 把详情会话的字段、审计、工具栏、子表行与参考图状态渲染到 `LabelTplPageState`。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：标签模板页实例；
+/// 形参 `window`：主窗口实例。
+fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window: &AppWindow) {
+    let detail = page.detail.borrow();
+    let Some(session) = detail.as_ref() else {
+        return;
+    };
+    let global = window.global::<LabelTplPageState>();
+    let mode = session.mode;
+    let draft = &session.draft;
+    let view_mode = mode == DetailMode::View;
+    global.set_list_visible(false);
+    global.set_detail_visible(true);
+    global.set_view_mode(view_mode);
+    global.set_copy_mode(mode == DetailMode::Copy);
+    global.set_code(draft.code.clone().into());
+    global.set_name(draft.name.clone().into());
+    global.set_priority(draft.priority.clone().into());
+    global.set_enabled(draft.enabled);
+    global.set_ocr_match_rule(draft.ocr_match_rule.clone().into());
+    global.set_qrcode_match_rule(draft.qrcode_match_rule.clone().into());
+    global.set_qr_sanitize(draft.qr_sanitize);
+    global.set_remark(draft.remark.clone().into());
+    global.set_errors(empty_errors());
+    let audit = draft.audit_rows(session.source.as_ref(), mode);
+    global.set_audit_created_by(audit[0].1.clone().into());
+    global.set_audit_created_at(audit[1].1.clone().into());
+    global.set_audit_updated_by(audit[2].1.clone().into());
+    global.set_audit_updated_at(audit[3].1.clone().into());
+    global.set_dirty(draft.dirty);
+    global.set_rule_columns(ModelRc::new(VecModel::from(rule_columns())));
+    global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(&draft.rules))));
+    global.set_rule_empty_text(RULE_EMPTY_TEXT.into());
+    global.set_sup_columns(ModelRc::new(VecModel::from(sup_columns())));
+    global.set_sup_rows(ModelRc::new(VecModel::from(sup_rows(&draft.sups))));
+    global.set_sup_empty_text(SUP_EMPTY_TEXT.into());
+
+    render_image(controller, window, draft);
+
+    let has_persisted_source = session.source.as_ref().is_some_and(|source| source.id > 0);
+    let has_available_image =
+        has_image(draft.pending_image.as_deref(), draft.image_path.as_deref());
+    let toolbar = toolbar_state(mode, has_persisted_source, has_available_image);
+    global.set_add_enabled(toolbar.add);
+    global.set_copy_enabled(toolbar.copy);
+    global.set_edit_enabled(toolbar.edit);
+    global.set_save_enabled(toolbar.save && !session.saving);
+    global.set_revert_enabled(toolbar.revert && !session.saving);
+    global.set_delete_enabled(toolbar.delete);
+    global.set_back_enabled(toolbar.back);
+    global.set_rulegen_enabled(toolbar.rulegen);
+    let can_clear = !view_mode
+        && !session.saving
+        && (draft.pending_image.is_some()
+            || draft
+                .image_path
+                .as_deref()
+                .is_some_and(|path| !java_is_blank(path)));
+    global.set_image_clear_enabled(can_clear);
+}
+
+/// 绑定标签模板页全部 Slint 全局回调。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn bind(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let page = window.global::<LabelTplPageState>();
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_add_clicked(move || {
+            let _ = with_current_page(&controller, |page: &LabelTplPage| {
+                if page.detail.borrow().is_some() || page.row_action_pending.get() {
+                    return;
+                }
+                page.open_detail(&controller, DetailMode::Add, None);
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_delete_clicked(move || request_delete(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_select_row(move |row_id| toggle_row(&controller, row_id));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_select_all(move || toggle_all(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sort_requested(move |key| request_sort(&controller, &key));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_page_requested(move |page_index| request_page(&controller, page_index));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_page_size_changed(move |page_size| request_page_size(&controller, page_size));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_jump_requested(move |text| request_jump(&controller, &text));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_cell_link_clicked(move |row_id, column| {
+            click_cell_link(&controller, row_id, column);
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_row_view(move |row_id| open_row_action(&controller, row_id, DetailMode::View));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_row_edit(move |row_id| open_row_action(&controller, row_id, DetailMode::Edit));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_row_copy(move |row_id| open_row_action(&controller, row_id, DetailMode::Copy));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_add_clicked(move || detail_add(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_copy_clicked(move || detail_copy(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_edit_clicked(move || detail_edit(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_save_clicked(move || detail_save(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_revert_clicked(move || detail_revert(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_delete_clicked(move || detail_delete(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_back_clicked(move || detail_back(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_code_changed(move |text| {
+            let text = text.to_string();
+            change_field(&controller, move |draft| {
+                if draft.code == text {
+                    return false;
+                }
+                draft.code = text;
+                draft.mark_dirty();
+                true
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_name_changed(move |text| {
+            let text = text.to_string();
+            change_field(&controller, move |draft| {
+                if draft.name == text {
+                    return false;
+                }
+                draft.name = text;
+                draft.mark_dirty();
+                true
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_priority_changed(move |text| {
+            let text = text.to_string();
+            change_field(&controller, move |draft| {
+                if draft.priority == text {
+                    return false;
+                }
+                draft.priority = text;
+                draft.mark_dirty();
+                true
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_enabled_changed(move |value| {
+            change_field(&controller, move |draft| {
+                if draft.enabled == value {
+                    return false;
+                }
+                draft.enabled = value;
+                draft.mark_dirty();
+                true
+            });
+            if let Some(window) = controller.window.upgrade() {
+                window.global::<LabelTplPageState>().set_enabled(value);
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_qr_sanitize_changed(move |value| {
+            change_field(&controller, move |draft| {
+                if draft.qr_sanitize == value {
+                    return false;
+                }
+                draft.qr_sanitize = value;
+                draft.mark_dirty();
+                true
+            });
+            if let Some(window) = controller.window.upgrade() {
+                window.global::<LabelTplPageState>().set_qr_sanitize(value);
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_remark_changed(move |text| {
+            let text = text.to_string();
+            change_field(&controller, move |draft| {
+                if draft.remark == text {
+                    return false;
+                }
+                draft.remark = text;
+                draft.mark_dirty();
+                true
+            });
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_image_select_requested(move || choose_image(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_image_clear_requested(move || clear_detail_image(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_image_link_clicked(move || detail_image_link_clicked(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_rulegen_clicked(move || rulegen_clicked(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_tpl_tab_changed(move |index| tab_changed(&controller, index));
+    }
+}
+
+/// 重置标签模板页全部 Slint 全局状态，供会话结束/切换时清理旧会话数据。
+///
+/// 形参 `window`：主窗口实例，用于同步 `LabelTplPageState`。
+///
+/// 回到列表态并复位分页、详情草稿、工具栏、错误、参考图、页签与子表行模型。
+pub fn reset_page_globals(window: &AppWindow) {
+    let page = window.global::<LabelTplPageState>();
+    page.set_list_visible(true);
+    page.set_detail_visible(false);
+    page.set_columns(ModelRc::new(VecModel::from(Vec::<TableColumn>::new())));
+    page.set_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+    page.set_total_elements(0);
+    page.set_page_index(0);
+    page.set_page_size(20);
+    page.set_total_pages(1);
+    page.set_selection_text("未选中".into());
+    page.set_select_all_state(0);
+    page.set_sort_key("".into());
+    page.set_sort_asc(true);
+    page.set_loading(false);
+    page.set_can_delete(false);
+    page.set_add_enabled(false);
+    page.set_copy_enabled(false);
+    page.set_edit_enabled(false);
+    page.set_save_enabled(false);
+    page.set_revert_enabled(false);
+    page.set_delete_enabled(false);
+    page.set_back_enabled(true);
+    page.set_rulegen_enabled(false);
+    page.set_view_mode(true);
+    page.set_copy_mode(false);
+    page.set_code("".into());
+    page.set_name("".into());
+    page.set_priority("".into());
+    page.set_enabled(true);
+    page.set_ocr_match_rule("".into());
+    page.set_qrcode_match_rule("".into());
+    page.set_qr_sanitize(false);
+    page.set_remark("".into());
+    page.set_errors(empty_errors());
+    page.set_audit_created_by("".into());
+    page.set_audit_created_at("".into());
+    page.set_audit_updated_by("".into());
+    page.set_audit_updated_at("".into());
+    page.set_has_image(false);
+    page.set_image_label("未选择图片".into());
+    page.set_image_label_visible(true);
+    page.set_image_link("".into());
+    page.set_image_link_visible(false);
+    page.set_image_thumbnail(Image::default());
+    page.set_image_thumbnail_visible(false);
+    page.set_image_clear_enabled(false);
+    page.set_dirty(false);
+    page.set_tab_index(0);
+    page.set_rule_columns(ModelRc::new(VecModel::from(Vec::<TableColumn>::new())));
+    page.set_rule_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+    page.set_rule_empty_text(RULE_EMPTY_TEXT.into());
+    page.set_sup_columns(ModelRc::new(VecModel::from(Vec::<TableColumn>::new())));
+    page.set_sup_rows(ModelRc::new(VecModel::from(Vec::<TableRow>::new())));
+    page.set_sup_empty_text(SUP_EMPTY_TEXT.into());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
+
+    use super::{
+        DetailDraft, DetailMode, ImageSource, RULEGEN_DIALOG_TITLE, RULEGEN_NO_IMAGE_WARNING,
+        RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, TPL_DELETED_TOAST,
+        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
+        TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
+        apply_mode, clear_image, detail_delete_confirm, has_image, image_source, leave_confirm,
+        list_delete_confirm, missing_image_warning, revert_confirm, rulegen_action, select_image,
+        toolbar_state, validate_basic,
+    };
+    use crate::dialog::MessageVariant;
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录。
+    fn temp_dir() -> PathBuf {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ol-label-tpl-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 删除临时目录；Windows 句柄延迟释放时有限重试。
+    fn cleanup(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 构造含规则、供应商关联与审计列的完整模板实体。
+    fn sample_template() -> OcrLabelTpl {
+        let sup = OcrLabelSup {
+            id: 5,
+            code: "SUP-1".to_owned(),
+            name: "供应商一".to_owned(),
+            enabled: true,
+            remark: Some("供应备注".to_owned()),
+            created_by: "sys".to_owned(),
+            created_at: "2025-12-01 00:00:00".to_owned(),
+            updated_by: "sys".to_owned(),
+            updated_at: "2025-12-01 00:00:00".to_owned(),
+        };
+        OcrLabelTpl {
+            id: 9,
+            code: "TPL-1".to_owned(),
+            name: "模板一".to_owned(),
+            image_path: Some("C:/refs/a.png".to_owned()),
+            priority: 3,
+            enabled: false,
+            ocr_match_rule: Some("M".to_owned()),
+            qrcode_match_rule: Some("Q".to_owned()),
+            qrcode_content_sanitize: Some(true),
+            remark: Some("备注".to_owned()),
+            created_by: "alice".to_owned(),
+            created_at: "2026-01-01 00:00:00".to_owned(),
+            updated_by: "bob".to_owned(),
+            updated_at: "2026-01-02 00:00:00".to_owned(),
+            rules: vec![OcrLabelTplRule {
+                id: 11,
+                template_id: 9,
+                target_field: "lotno".to_owned(),
+                ocr_expression: Some("lot-$1".to_owned()),
+                escape_expression: Some("O=>0".to_owned()),
+                qrcode_expression: Some("$1".to_owned()),
+                enabled: true,
+                remark: Some("规则备注".to_owned()),
+                created_by: "alice".to_owned(),
+                created_at: "2026-01-01 00:00:00".to_owned(),
+                updated_by: "alice".to_owned(),
+                updated_at: "2026-01-01 00:00:00".to_owned(),
+            }],
+            sups: vec![OcrLabelTplSup {
+                id: 21,
+                template_id: 9,
+                sup_id: 5,
+                priority: Some(2),
+                identifier: Some("ID-1".to_owned()),
+                feature_rule: Some("F".to_owned()),
+                sup: Some(sup),
+                remark: Some("关联备注".to_owned()),
+                created_by: "alice".to_owned(),
+                created_at: "2026-01-01 00:00:00".to_owned(),
+                updated_by: "alice".to_owned(),
+                updated_at: "2026-01-01 00:00:00".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn should_compute_toolbar_state_for_each_mode() {
+        let view = toolbar_state(DetailMode::View, true, true);
+        assert_eq!(
+            view,
+            ToolbarState {
+                add: true,
+                copy: true,
+                edit: true,
+                save: false,
+                revert: false,
+                delete: true,
+                back: true,
+                rulegen: true,
+            }
+        );
+        let view_no_src = toolbar_state(DetailMode::View, false, true);
+        assert_eq!(
+            view_no_src,
+            ToolbarState {
+                add: true,
+                copy: false,
+                edit: false,
+                save: false,
+                revert: false,
+                delete: false,
+                back: true,
+                rulegen: true,
+            }
+        );
+        let view_no_img = toolbar_state(DetailMode::View, true, false);
+        assert!(!view_no_img.rulegen);
+        assert!(
+            view_no_img.add
+                && view_no_img.copy
+                && view_no_img.edit
+                && view_no_img.delete
+                && view_no_img.back
+        );
+        for mode in [DetailMode::Add, DetailMode::Copy, DetailMode::Edit] {
+            for has in [false, true] {
+                for has_src in [false, true] {
+                    let state = toolbar_state(mode, has_src, has);
+                    assert_eq!(
+                        state,
+                        ToolbarState {
+                            add: false,
+                            copy: false,
+                            edit: false,
+                            save: true,
+                            revert: true,
+                            delete: false,
+                            back: true,
+                            rulegen: has,
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_apply_detail_mode_with_deep_copy() {
+        let source = sample_template();
+        let original = source.clone();
+
+        let add = apply_mode(DetailMode::Add, Some(&source));
+        assert_eq!(add.id, 0);
+        assert_eq!(add.code, "");
+        assert_eq!(add.name, "");
+        assert_eq!(add.priority, 0);
+        assert!(add.enabled);
+        assert_eq!(add.image_path, None);
+        assert_eq!(add.ocr_match_rule, None);
+        assert_eq!(add.qrcode_match_rule, None);
+        assert_eq!(add.qrcode_content_sanitize, None);
+        assert_eq!(add.remark, None);
+        assert!(add.rules.is_empty());
+        assert!(add.sups.is_empty());
+
+        assert_eq!(apply_mode(DetailMode::Edit, Some(&source)), source);
+        assert_eq!(apply_mode(DetailMode::View, Some(&source)), source);
+        assert_eq!(
+            apply_mode(DetailMode::View, None),
+            apply_mode(DetailMode::Add, None)
+        );
+        assert_eq!(
+            apply_mode(DetailMode::Edit, None),
+            apply_mode(DetailMode::Add, None)
+        );
+        assert_eq!(
+            apply_mode(DetailMode::Copy, None),
+            apply_mode(DetailMode::Add, None)
+        );
+
+        let copy = apply_mode(DetailMode::Copy, Some(&source));
+        assert_eq!(copy.id, 0);
+        assert_eq!(copy.code, "");
+        assert_eq!(copy.name, source.name);
+        assert_eq!(copy.image_path, source.image_path);
+        assert_eq!(copy.priority, source.priority);
+        assert_eq!(copy.enabled, source.enabled);
+        assert_eq!(copy.ocr_match_rule, source.ocr_match_rule);
+        assert_eq!(copy.qrcode_match_rule, source.qrcode_match_rule);
+        assert_eq!(copy.qrcode_content_sanitize, source.qrcode_content_sanitize);
+        assert_eq!(copy.remark, source.remark);
+        assert_eq!(copy.rules.len(), 1);
+        assert_eq!(copy.rules[0].id, 0);
+        assert_eq!(copy.rules[0].template_id, 0);
+        assert_eq!(copy.rules[0].target_field, "lotno");
+        assert_eq!(copy.rules[0].ocr_expression.as_deref(), Some("lot-$1"));
+        assert_eq!(copy.rules[0].escape_expression.as_deref(), Some("O=>0"));
+        assert_eq!(copy.rules[0].qrcode_expression.as_deref(), Some("$1"));
+        assert_eq!(copy.rules[0].remark.as_deref(), Some("规则备注"));
+        assert!(copy.rules[0].enabled);
+        assert_eq!(copy.sups.len(), 1);
+        assert_eq!(copy.sups[0].id, 0);
+        assert_eq!(copy.sups[0].template_id, 0);
+        assert_eq!(copy.sups[0].sup_id, 5);
+        assert_eq!(copy.sups[0].priority, Some(2));
+        assert_eq!(copy.sups[0].identifier.as_deref(), Some("ID-1"));
+        assert_eq!(copy.sups[0].feature_rule.as_deref(), Some("F"));
+        assert_eq!(copy.sups[0].remark.as_deref(), Some("关联备注"));
+        assert_eq!(
+            copy.sups[0].sup.as_ref().map(|sup| sup.code.as_str()),
+            Some("SUP-1")
+        );
+        assert_eq!(source, original, "复制不得修改源实体");
+    }
+
+    #[test]
+    fn should_validate_template_basic_fields() {
+        assert_eq!(
+            validate_basic("", "n", "1"),
+            Err(vec!["编码不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic(" \t\u{3000}", "n", "1"),
+            Err(vec!["编码不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("c", "", "1"),
+            Err(vec!["名称不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("c", "\u{3000}", "1"),
+            Err(vec!["名称不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("c", "n", ""),
+            Err(vec!["优先级不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("c", "n", " \t\u{3000}"),
+            Err(vec!["优先级不能为空".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("", "", ""),
+            Err(vec![
+                "编码不能为空".to_owned(),
+                "名称不能为空".to_owned(),
+                "优先级不能为空".to_owned(),
+            ])
+        );
+        assert_eq!(
+            validate_basic("c", "n", "abc"),
+            Err(vec!["优先级必须为整数".to_owned()])
+        );
+        assert_eq!(
+            validate_basic("c", "n", "1.5"),
+            Err(vec!["优先级必须为整数".to_owned()])
+        );
+        assert_eq!(validate_basic("c", "n", " 10 "), Ok(10));
+        assert_eq!(validate_basic("c", "n", "-2"), Ok(-2));
+    }
+
+    #[test]
+    fn should_build_template_confirm_specs() {
+        let revert = revert_confirm();
+        assert_eq!(revert.variant, MessageVariant::DangerConfirm);
+        assert_eq!(revert.variant.index(), 3);
+        assert_eq!(revert.title, "放弃确认");
+        assert_eq!(revert.message, "确认放弃当前所有改动?");
+        assert_eq!(revert.confirm_button_text(), "放弃");
+        assert_eq!(revert.cancel_button_text(), Some("取消"));
+        assert_eq!(
+            revert.banner_text(),
+            Some("放弃后未保存的改动将丢失".to_owned())
+        );
+        assert!(revert.is_danger());
+
+        let dirty = leave_confirm(true, "返回列表");
+        assert_eq!(dirty.variant, MessageVariant::DangerConfirm);
+        assert_eq!(dirty.title, "操作确认");
+        assert_eq!(dirty.message, "当前有未保存的改动,确认放弃并返回列表?");
+        assert_eq!(dirty.confirm_button_text(), "继续");
+        assert_eq!(dirty.cancel_button_text(), Some("取消"));
+        assert_eq!(
+            dirty.banner_text(),
+            Some("当前未保存的内容将丢失".to_owned())
+        );
+
+        let clean_add = leave_confirm(false, "新增");
+        assert_eq!(clean_add.title, "操作确认");
+        assert_eq!(clean_add.message, "确认放弃当前内容并新增?");
+        assert_eq!(clean_add.confirm_button_text(), "继续");
+        assert_eq!(
+            clean_add.banner_text(),
+            Some("当前未保存的内容将丢失".to_owned())
+        );
+
+        let clean_copy = leave_confirm(false, "复制");
+        assert_eq!(clean_copy.message, "确认放弃当前内容并复制?");
+        assert_eq!(clean_copy.confirm_button_text(), "继续");
+
+        let detail = detail_delete_confirm("模板一");
+        assert_eq!(detail.variant, MessageVariant::DangerConfirm);
+        assert_eq!(detail.title, "删除确认");
+        assert_eq!(
+            detail.message,
+            "确认删除标签模板「模板一」?关联的规则也会一并删除。"
+        );
+        assert_eq!(detail.confirm_button_text(), "删除");
+        assert_eq!(detail.cancel_button_text(), Some("取消"));
+        assert_eq!(detail.banner_text(), Some("此操作不可恢复".to_owned()));
+
+        let list = list_delete_confirm(3);
+        assert_eq!(list.variant, MessageVariant::DangerConfirm);
+        assert_eq!(list.title, "删除确认");
+        assert_eq!(list.message, "确定要删除选中的 3 个标签模板吗?");
+        assert_eq!(list.confirm_button_text(), "删除");
+        assert_eq!(list.cancel_button_text(), Some("取消"));
+        assert_eq!(list.banner_text(), Some("此操作不可恢复".to_owned()));
+    }
+
+    #[test]
+    fn should_rulegen_entry_boundary() {
+        for mode in [
+            DetailMode::View,
+            DetailMode::Add,
+            DetailMode::Copy,
+            DetailMode::Edit,
+        ] {
+            assert_eq!(rulegen_action(false, mode), RuleGenAction::WarnNoImage);
+            assert_eq!(rulegen_action(true, mode), RuleGenAction::OpenPlaceholder);
+        }
+        assert_eq!(RULEGEN_NO_IMAGE_WARNING, "请先选择一张标签图片，再从图生成");
+        assert_eq!(RULEGEN_DIALOG_TITLE, "从图生成 · 规则配置");
+        assert_eq!(RULEGEN_PLACEHOLDER_TEXT, "从图生成工作台将在后续版本提供");
+    }
+
+    #[test]
+    fn should_resolve_qr_sanitize_initial_and_persist_bool() {
+        let mut source = sample_template();
+        source.qrcode_content_sanitize = Some(true);
+        let draft = DetailDraft::new(DetailMode::View, Some(&source), false);
+        assert!(draft.qr_sanitize);
+        assert_eq!(
+            draft.to_template().unwrap().qrcode_content_sanitize,
+            Some(true)
+        );
+
+        source.qrcode_content_sanitize = None;
+        assert!(DetailDraft::new(DetailMode::View, Some(&source), true).qr_sanitize);
+        assert!(!DetailDraft::new(DetailMode::View, Some(&source), false).qr_sanitize);
+
+        source.qrcode_content_sanitize = Some(false);
+        assert!(!DetailDraft::new(DetailMode::View, Some(&source), true).qr_sanitize);
+
+        let mut add = DetailDraft::new(DetailMode::Add, None, false);
+        add.code = "TPL-X".to_owned();
+        add.name = "名称".to_owned();
+        add.qr_sanitize = true;
+        assert_eq!(
+            add.to_template().unwrap().qrcode_content_sanitize,
+            Some(true)
+        );
+        add.qr_sanitize = false;
+        assert_eq!(
+            add.to_template().unwrap().qrcode_content_sanitize,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn should_normalize_empty_text_on_save_and_keep_whitespace() {
+        let mut draft = DetailDraft::new(DetailMode::Add, None, false);
+        draft.code = "TPL-N".to_owned();
+        draft.name = "N".to_owned();
+        draft.priority = "0".to_owned();
+        draft.ocr_match_rule = String::new();
+        draft.qrcode_match_rule = String::new();
+        draft.remark = "  备注  ".to_owned();
+        draft.image_path = Some(String::new());
+        draft.rules = vec![OcrLabelTplRule {
+            id: 3,
+            template_id: 5,
+            target_field: "lotno".to_owned(),
+            ocr_expression: Some(String::new()),
+            escape_expression: Some(" ".to_owned()),
+            qrcode_expression: Some(String::new()),
+            enabled: true,
+            remark: Some("规则备注".to_owned()),
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+        }];
+        draft.sups = vec![OcrLabelTplSup {
+            id: 4,
+            template_id: 5,
+            sup_id: 2,
+            priority: Some(1),
+            identifier: Some(String::new()),
+            feature_rule: Some(" ".to_owned()),
+            sup: None,
+            remark: None,
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+        }];
+
+        let tpl = draft.to_template().unwrap();
+        assert_eq!(tpl.ocr_match_rule, None);
+        assert_eq!(tpl.qrcode_match_rule, None);
+        assert_eq!(tpl.remark.as_deref(), Some("备注"));
+        assert_eq!(tpl.image_path, None);
+        assert_eq!(tpl.rules.len(), 1);
+        assert_eq!(tpl.rules[0].ocr_expression, None);
+        assert_eq!(tpl.rules[0].escape_expression.as_deref(), Some(" "));
+        assert_eq!(tpl.rules[0].qrcode_expression, None);
+        assert_eq!(tpl.sups.len(), 1);
+        assert_eq!(tpl.sups[0].identifier, None);
+        assert_eq!(tpl.sups[0].feature_rule.as_deref(), Some(" "));
+
+        draft.remark = "   ".to_owned();
+        assert_eq!(draft.to_template().unwrap().remark, None);
+        draft.qrcode_match_rule = " ".to_owned();
+        assert_eq!(
+            draft.to_template().unwrap().qrcode_match_rule.as_deref(),
+            Some(" ")
+        );
+
+        let reloaded = DetailDraft::new(DetailMode::View, Some(&tpl), false);
+        assert_eq!(reloaded.ocr_match_rule, "");
+        assert_eq!(reloaded.qrcode_match_rule, "");
+        assert_eq!(reloaded.image_path, None);
+        let again = reloaded.to_template().unwrap();
+        assert_eq!(again.ocr_match_rule, None);
+        assert_eq!(again.qrcode_match_rule, None);
+        assert_eq!(again.image_path, None);
+    }
+
+    #[test]
+    fn should_show_double_dash_audit_for_add_and_copy() {
+        let source = sample_template();
+        let labels = ["创建人", "创建时间", "更新人", "更新时间"];
+
+        let add = DetailDraft::new(DetailMode::Add, None, false);
+        for (index, (label, value)) in add.audit_rows(None, DetailMode::Add).iter().enumerate() {
+            assert_eq!(label, labels[index]);
+            assert_eq!(value, "--");
+        }
+        let copy = DetailDraft::new(DetailMode::Copy, Some(&source), false);
+        for (label, value) in copy.audit_rows(Some(&source), DetailMode::Copy) {
+            assert!(labels.contains(&label.as_str()));
+            assert_eq!(value, "--");
+        }
+        for mode in [DetailMode::View, DetailMode::Edit] {
+            let draft = DetailDraft::new(mode, Some(&source), false);
+            let rows = draft.audit_rows(Some(&source), mode);
+            assert_eq!(rows[0], ("创建人".to_owned(), "alice".to_owned()));
+            assert_eq!(
+                rows[1],
+                ("创建时间".to_owned(), "2026-01-01 00:00:00".to_owned())
+            );
+            assert_eq!(rows[2], ("更新人".to_owned(), "bob".to_owned()));
+            assert_eq!(
+                rows[3],
+                ("更新时间".to_owned(), "2026-01-02 00:00:00".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn should_determine_has_image_and_describe_image_source() {
+        let dir = temp_dir();
+        let source = dir.join("source.png");
+        fs::write(&source, b"img").unwrap();
+        let missing = dir.join("missing.png");
+        let missing_str = missing.to_string_lossy().into_owned();
+        let source_str = source.to_string_lossy().into_owned();
+
+        assert!(has_image(Some(&source), None));
+        assert!(has_image(Some(&missing), None));
+        assert_eq!(
+            image_source(Some(&source), Some(&missing_str)),
+            ImageSource::PendingFile("source.png".to_owned())
+        );
+        assert_eq!(
+            missing_image_warning(Some(&source), Some(&missing_str)),
+            None
+        );
+
+        assert!(has_image(None, Some(&source_str)));
+        assert_eq!(
+            image_source(None, Some(&source_str)),
+            ImageSource::PersistedLink(source_str.clone())
+        );
+        assert_eq!(missing_image_warning(None, Some(&source_str)), None);
+        assert_eq!(image_source(None, None), ImageSource::None);
+
+        assert!(!has_image(None, Some(&missing_str)));
+        assert_eq!(image_source(None, Some(&missing_str)), ImageSource::None);
+        assert_eq!(
+            missing_image_warning(None, Some(&missing_str)),
+            Some(format!("模板参考图文件加载失败: {missing_str}"))
+        );
+
+        for blank in ["", "   ", "\t\u{3000}"] {
+            assert!(!has_image(None, Some(blank)));
+            assert_eq!(image_source(None, Some(blank)), ImageSource::None);
+            assert_eq!(missing_image_warning(None, Some(blank)), None);
+        }
+        assert!(!has_image(None, None));
+        assert_eq!(missing_image_warning(None, None), None);
+
+        let mut draft = DetailDraft::new(DetailMode::Add, None, false);
+        assert!(!draft.dirty);
+        select_image(&mut draft, source.clone());
+        assert!(draft.dirty);
+        assert_eq!(draft.pending_image.as_deref(), Some(source.as_path()));
+        assert_eq!(
+            image_source(draft.pending_image.as_deref(), draft.image_path.as_deref()),
+            ImageSource::PendingFile("source.png".to_owned())
+        );
+        assert!(has_image(
+            draft.pending_image.as_deref(),
+            draft.image_path.as_deref()
+        ));
+
+        draft.pending_image = None;
+        draft.image_path = Some(source_str.clone());
+        assert_eq!(
+            image_source(draft.pending_image.as_deref(), draft.image_path.as_deref()),
+            ImageSource::PersistedLink(source_str.clone())
+        );
+
+        let mut edited = DetailDraft::new(DetailMode::Edit, Some(&sample_template()), false);
+        edited.pending_image = Some(source.clone());
+        edited.image_path = Some(source_str.clone());
+        edited.dirty = false;
+        clear_image(&mut edited);
+        assert!(edited.dirty);
+        assert_eq!(edited.pending_image, None);
+        assert_eq!(edited.image_path, None);
+        assert!(!has_image(
+            edited.pending_image.as_deref(),
+            edited.image_path.as_deref()
+        ));
+        assert_eq!(
+            image_source(
+                edited.pending_image.as_deref(),
+                edited.image_path.as_deref()
+            ),
+            ImageSource::None
+        );
+
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_use_exact_image_error_prefixes() {
+        assert_eq!(TPL_IMAGE_MISSING_WARNING_PREFIX, "模板参考图文件加载失败: ");
+        assert_eq!(TPL_LIST_IMAGE_MISSING_PREFIX, "参考图文件不存在: ");
+        assert_eq!(TPL_IMAGE_SAVE_ERROR_PREFIX, "模板图保存失败: ");
+        assert_eq!(TPL_IMAGE_PREVIEW_ERROR_PREFIX, "图片预览加载失败: ");
+        assert_eq!(TPL_SAVED_TOAST, "标签模板保存成功");
+        assert_eq!(TPL_DELETED_TOAST, "已删除标签模板");
+    }
+}

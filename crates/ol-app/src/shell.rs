@@ -27,7 +27,7 @@ use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSp
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
-use crate::pages::{StartupController, factory, field, license, login, sup, sup_mtrl};
+use crate::pages::{StartupController, factory, field, label_tpl, license, login, sup, sup_mtrl};
 use crate::session::Session;
 use crate::table;
 use crate::theme::{self, AccentColor};
@@ -303,6 +303,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
     sup::bind(controller);
     sup_mtrl::bind(controller);
     field::bind(controller);
+    label_tpl::bind(controller);
 }
 
 /// 重置全部业务页面的 Slint 全局状态，避免重新登录时短暂显示旧会话数据。
@@ -314,6 +315,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     sup::reset_page_globals(window);
     sup_mtrl::reset_page_globals(window);
     field::reset_page_globals(window);
+    label_tpl::reset_page_globals(window);
 }
 
 /// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。
@@ -509,7 +511,6 @@ pub fn open_message(
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `path`：图片文件路径。
-#[allow(dead_code)] // 由任务 16 的标签模板图片预览调用，接入完成后移除本临时 allow。
 pub fn open_image_preview(controller: &Rc<StartupController>, path: &Path) {
     let Some(window) = controller.window.upgrade() else {
         return;
@@ -568,7 +569,6 @@ pub fn open_about(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `body`：占位正文。
-#[allow(dead_code)] // 由任务 16 的从图生成入口调用，接入完成后移除本临时 allow。
 pub fn open_rulegen_placeholder(controller: &Rc<StartupController>, body: &str) {
     let Some(window) = controller.window.upgrade() else {
         return;

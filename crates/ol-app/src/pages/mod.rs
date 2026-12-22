@@ -9,6 +9,7 @@ pub mod developer;
 pub mod factory;
 pub mod field;
 pub mod import_flow;
+pub mod label_tpl;
 pub mod license;
 pub mod login;
 pub mod sup;
