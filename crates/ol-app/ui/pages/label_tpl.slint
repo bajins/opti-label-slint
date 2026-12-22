@@ -59,6 +59,8 @@ export global LabelTplPageState {
 
     // 详情是否处于查看（只读）模式。
     in-out property <bool> view-mode: true;
+    // 详情是否正在保存（表单只读、工具栏禁用，避免交互在保存中被静默丢弃）。
+    in-out property <bool> busy: false;
     // 详情是否处于复制模式（编码留空并提示请输入新编码）。
     in-out property <bool> copy-mode: false;
     // 模板编码输入。
@@ -587,6 +589,13 @@ export component LabelTplPage inherits Rectangle {
                         height: parent.height - 24px;
                         spacing: 10px;
 
+                        Text {
+                            text: "基本信息";
+                            color: Theme.text;
+                            font-size: Theme.font-size-md;
+                            font-weight: 600;
+                        }
+
                         // 第一行：编码 / 名称。
                         HorizontalLayout {
                             spacing: 12px;
@@ -603,7 +612,7 @@ export component LabelTplPage inherits Rectangle {
 
                                 Input {
                                     text <=> LabelTplPageState.code;
-                                    read-only: LabelTplPageState.view-mode;
+                                    read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     placeholder: LabelTplPageState.copy-mode ? "请输入新编码" : "";
                                     label: "编码";
                                     edited(text) => {
@@ -624,7 +633,7 @@ export component LabelTplPage inherits Rectangle {
 
                                 Input {
                                     text <=> LabelTplPageState.name;
-                                    read-only: LabelTplPageState.view-mode;
+                                    read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     label: "名称";
                                     edited(text) => {
                                         LabelTplPageState.name-changed(text);
@@ -649,7 +658,7 @@ export component LabelTplPage inherits Rectangle {
 
                                 Input {
                                     text <=> LabelTplPageState.priority;
-                                    read-only: LabelTplPageState.view-mode;
+                                    read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     label: "优先级";
                                     edited(text) => {
                                         LabelTplPageState.priority-changed(text);
@@ -671,7 +680,7 @@ export component LabelTplPage inherits Rectangle {
                                     items: root.enabled-items;
                                     selected-index: LabelTplPageState.enabled ? 0 : 1;
                                     label: "启用";
-                                    enabled: !LabelTplPageState.view-mode;
+                                    enabled: !LabelTplPageState.view-mode && !LabelTplPageState.busy;
                                     selected(index) => {
                                         LabelTplPageState.enabled-changed(index == 0);
                                     }
@@ -735,7 +744,7 @@ export component LabelTplPage inherits Rectangle {
                                     items: root.enabled-items;
                                     selected-index: LabelTplPageState.qr-sanitize ? 0 : 1;
                                     label: "净化码内容";
-                                    enabled: !LabelTplPageState.view-mode;
+                                    enabled: !LabelTplPageState.view-mode && !LabelTplPageState.busy;
                                     selected(index) => {
                                         LabelTplPageState.qr-sanitize-changed(index == 0);
                                     }
@@ -759,7 +768,7 @@ export component LabelTplPage inherits Rectangle {
 
                             TextArea {
                                 text <=> LabelTplPageState.remark;
-                                read-only: LabelTplPageState.view-mode;
+                                read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                 rows: 2;
                                 placeholder: "选填，最多 500 字符";
                                 label: "备注";
@@ -897,7 +906,7 @@ export component LabelTplPage inherits Rectangle {
                                 text: "选择图片";
                                 small: true;
                                 variant: 2;
-                                enabled: !LabelTplPageState.view-mode;
+                                enabled: !LabelTplPageState.view-mode && !LabelTplPageState.busy;
                                 clicked => {
                                     LabelTplPageState.image-select-requested();
                                 }

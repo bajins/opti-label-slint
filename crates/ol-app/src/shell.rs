@@ -112,6 +112,33 @@ pub fn with_current_page<T: PageController + 'static, R>(
     with_page(&controller.shell.borrow(), f)
 }
 
+/// 从页面缓存中按页面标识与控制器具体类型取引用，不要求该页面为当前页。
+///
+/// 形参 `state`：主界面会话状态；
+/// 形参 `page`：缓存页面标识；
+///
+/// 页面未缓存或控制器类型不匹配时返回 `None`。
+pub fn cached_page<T: PageController + 'static>(state: &ShellState, page: PageId) -> Option<&T> {
+    state.cache.get(page)?.as_any().downcast_ref::<T>()
+}
+
+/// 在页面缓存中按类型下转型访问指定页面的控制器（不要求其为当前页）。
+///
+/// 形参 `controller`：启动流控制器，提供会话状态与页面缓存；
+/// 形参 `page`：缓存页面标识；
+/// 形参 `f`：拿到具体页面控制器引用后执行的闭包；闭包内不得再借用会话状态。
+///
+/// 页面未缓存或控制器类型不匹配时返回 `None`。
+pub fn with_cached_page<T: PageController + 'static, R>(
+    controller: &StartupController,
+    page: PageId,
+    f: impl FnOnce(&T) -> R,
+) -> Option<R> {
+    let state = controller.shell.borrow();
+    let page_controller = cached_page::<T>(&state, page)?;
+    Some(f(page_controller))
+}
+
 /// 清空会话并重置界面状态，供登出与授权到期共用。
 ///
 /// 形参 `session`：应用上下文中的当前会话单元格；
@@ -1013,7 +1040,7 @@ mod tests {
 
     use ol_core::model::{Role, User};
 
-    use super::{ShellState, reset_dialog_state, reset_session};
+    use super::{ShellState, cached_page, reset_dialog_state, reset_session, with_page};
     use crate::dialog::{DialogLayer, DialogUiState};
     use crate::image_preview::PreviewState;
     use crate::nav::PageId;
@@ -1143,6 +1170,32 @@ mod tests {
         assert!(dialogs.pending_confirm.is_none());
         assert!(!confirm_executed.get(), "挂起的确认回调应被丢弃而不是执行");
         assert_eq!(preview, PreviewState::new());
+    }
+
+    #[test]
+    fn should_access_cached_page_when_not_current_page() {
+        let mut state = ShellState::for_role(Role::Admin);
+        assert!(state.set_current_page(PageId::OcrMatch));
+        state.cache.insert(
+            PageId::OcrLabelTpl,
+            Rc::new(DummyPage) as Rc<dyn PageController>,
+        );
+
+        // 当前页 OcrMatch 未缓存：当前页下转型查不到；缓存中的非当前页仍可访问。
+        assert!(with_page(&state, |_page: &DummyPage| ()).is_none());
+        assert!(cached_page::<DummyPage>(&state, PageId::OcrMatch).is_none());
+        assert_eq!(
+            cached_page::<DummyPage>(&state, PageId::OcrLabelTpl).map(|_| 1),
+            Some(1)
+        );
+
+        // 切换当前页后既有缓存仍可访问，且与当前页 helper 指向同一实例。
+        assert!(state.set_current_page(PageId::OcrLabelTpl));
+        assert_eq!(
+            cached_page::<DummyPage>(&state, PageId::OcrLabelTpl).map(|_| 2),
+            Some(2)
+        );
+        assert_eq!(with_page(&state, |_page: &DummyPage| 3), Some(3));
     }
 
     #[test]

@@ -30,10 +30,11 @@ use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::app::{AppWindow, LabelTplPageState, TableCell, TableColumn, TableRow};
-use crate::dialog::MessageSpec;
+use crate::dialog::{DialogLayer, MessageSpec};
+use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
-use crate::shell::{open_image_preview, open_message, open_rulegen_placeholder, with_current_page};
+use crate::shell::{open_image_preview, open_message, open_rulegen_placeholder, with_cached_page};
 use crate::slint_ids::{from_slint_id, to_slint_id};
 use crate::table::{CellAlign, CellKind, PagedTableState, SelectionState, format_enabled};
 use crate::toast::ToastKind;
@@ -877,6 +878,8 @@ struct DetailSession {
     draft: DetailDraft,
     /// 是否有保存任务在途。
     saving: bool,
+    /// 是否有详情删除任务在途。
+    deleting: bool,
 }
 
 /// 保存任务结果：成功重载、模板图落盘失败或保存失败（携带已落盘的新图路径）。
@@ -1016,6 +1019,7 @@ impl LabelTplPage {
             let global = window.global::<LabelTplPageState>();
             global.set_list_visible(true);
             global.set_detail_visible(false);
+            global.set_busy(false);
             global.set_dirty(false);
             global.set_errors(empty_errors());
             global.set_has_image(false);
@@ -1056,6 +1060,7 @@ impl LabelTplPage {
             source,
             draft,
             saving: false,
+            deleting: false,
         });
         window.global::<LabelTplPageState>().set_tab_index(0);
         render_detail(controller, self, &window);
@@ -1101,6 +1106,74 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
         row_action_pending: Cell::new(false),
         row_action_token: Cell::new(0),
     })
+}
+
+/// 在页面缓存中访问标签模板页控制器（不要求其为当前页）。
+///
+/// 形参 `controller`：启动流控制器，提供页面缓存；
+/// 形参 `f`：拿到标签模板页控制器后执行的闭包；闭包内不得再借用会话状态。
+///
+/// 标签模板页属于常驻缓存页，离开页面后异步结果仍经此投递；页面未缓存或类型不匹配时
+/// 返回 `None`。
+fn with_tpl_page<R>(
+    controller: &Rc<StartupController>,
+    f: impl FnOnce(&LabelTplPage) -> R,
+) -> Option<R> {
+    with_cached_page::<LabelTplPage, R>(controller, PageId::OcrLabelTpl, f)
+}
+
+/// 判断给定当前页标识是否指向标签模板页。
+///
+/// 形参 `current_page`：主界面会话的当前页标识。
+fn is_tpl_page(current_page: Option<PageId>) -> bool {
+    current_page == Some(PageId::OcrLabelTpl)
+}
+
+/// 判断标签模板页当前是否为主界面当前页。
+///
+/// 形参 `controller`：启动流控制器。
+fn is_tpl_page_current(controller: &StartupController) -> bool {
+    is_tpl_page(controller.shell.borrow().current_page)
+}
+
+/// 行操作结果回投：令牌匹配时复位在途标记并返回 `true`，旧令牌忽略。
+///
+/// 形参 `page`：标签模板页控制器；
+/// 形参 `token`：发起行操作时的请求令牌。
+fn complete_row_action(page: &LabelTplPage, token: u64) -> bool {
+    if page.row_action_token.get() != token {
+        return false;
+    }
+    page.row_action_pending.set(false);
+    true
+}
+
+/// 保存失败后的会话状态清理：解除保存在途标记，并在新图已落盘时回写路径、清空待选。
+///
+/// 形参 `session`：当前详情会话；
+/// 形参 `stored_image`：本次成功落盘的模板图路径。
+fn mark_save_failed(session: &mut DetailSession, stored_image: Option<String>) {
+    session.saving = false;
+    if let Some(stored) = stored_image {
+        session.draft.image_path = Some(stored);
+        session.draft.pending_image = None;
+    }
+}
+
+/// 保存成功后构造查看态会话：按重载详情重建草稿并复位在途标记。
+///
+/// 形参 `reloaded`：按主键重载后的完整详情；
+/// 形参 `system_sanitize`：系统配置的净化码内容默认值。
+fn view_session_after_save(reloaded: OcrLabelTpl, system_sanitize: bool) -> DetailSession {
+    let draft = DetailDraft::new(DetailMode::View, Some(&reloaded), system_sanitize);
+    DetailSession {
+        token: next_request_token(),
+        mode: DetailMode::View,
+        source: Some(reloaded),
+        draft,
+        saving: false,
+        deleting: false,
+    }
 }
 
 /// 取得标签模板服务；配置服务尚未就绪时提示错误通知并返回 `None`。
@@ -1156,7 +1229,7 @@ fn deliver_page_result(
     token: u64,
     result: Result<PageResult<OcrLabelTplListItem>, AppError>,
 ) {
-    let _ = with_current_page(controller, move |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
         // 仅接受最新一次请求的结果，避免连续翻页或重建页面后旧响应覆盖新数据。
         if page.load_token.get() != token {
             return;
@@ -1173,7 +1246,7 @@ fn with_table_page(controller: &Rc<StartupController>, f: impl FnOnce(&LabelTplP
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    let _ = with_current_page(controller, move |page: &LabelTplPage| f(page, &window));
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| f(page, &window));
 }
 
 /// 切换指定行勾选并刷新表格全局。
@@ -1205,7 +1278,7 @@ fn toggle_all(controller: &Rc<StartupController>) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `key`：列排序键。
 fn request_sort(controller: &Rc<StartupController>, key: &str) {
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let changed = page.table.borrow_mut().cycle_sort(key);
         if changed {
             page.reload(controller);
@@ -1221,7 +1294,7 @@ fn request_page(controller: &Rc<StartupController>, page_index: i32) {
     let Ok(page_index) = u32::try_from(page_index) else {
         return;
     };
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let changed = page.table.borrow_mut().request_page(page_index);
         if changed {
             page.reload(controller);
@@ -1237,7 +1310,7 @@ fn request_page_size(controller: &Rc<StartupController>, page_size: i32) {
     let Ok(page_size) = u32::try_from(page_size) else {
         return;
     };
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let changed = page.table.borrow_mut().request_page_size(page_size);
         if changed {
             page.reload(controller);
@@ -1250,7 +1323,7 @@ fn request_page_size(controller: &Rc<StartupController>, page_size: i32) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `text`：界面回传的页码原始文本。
 fn request_jump(controller: &Rc<StartupController>, text: &str) {
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let changed = page.table.borrow_mut().jump_to_page(text);
         if changed {
             page.reload(controller);
@@ -1274,7 +1347,7 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, mode: Detail
         return;
     };
     let token = next_request_token();
-    let accepted = with_current_page(controller, |page: &LabelTplPage| {
+    let accepted = with_tpl_page(controller, |page: &LabelTplPage| {
         if page.detail.borrow().is_some() || page.row_action_pending.replace(true) {
             return false;
         }
@@ -1287,25 +1360,26 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, mode: Detail
     controller.spawn_task(
         move || service.find_detail_by_id(id),
         move |controller, result| {
-            let deliver = with_current_page(controller, |page: &LabelTplPage| {
-                if page.row_action_token.get() != token {
-                    return false;
-                }
-                page.row_action_pending.set(false);
-                true
+            let deliver = with_tpl_page(controller, |page: &LabelTplPage| {
+                complete_row_action(page, token)
             });
             if deliver != Some(true) {
                 return;
             }
             match result {
                 Ok(source) => {
-                    let _ = with_current_page(controller, |page: &LabelTplPage| {
-                        page.open_detail(controller, mode, Some(source));
-                    });
+                    // 仅在用户仍停留在标签模板页时自动进入详情；离页期间复位在途标记后
+                    // 丢弃结果，返回列表后可重新触发。
+                    if is_tpl_page_current(controller) {
+                        let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+                            page.open_detail(controller, mode, Some(source));
+                        });
+                    }
                 }
                 Err(error) => {
                     controller.toast(ToastKind::Error, error.to_string());
-                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                    // 无论当前页在何处都刷新缓存页列表与 loading 态，返回后即可看到结果。
+                    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                         page.reload(controller);
                     });
                 }
@@ -1329,7 +1403,7 @@ fn click_cell_link(controller: &Rc<StartupController>, row_id: i32, column: i32)
     let Some(id) = from_slint_id(row_id) else {
         return;
     };
-    let path = with_current_page(controller, |page: &LabelTplPage| {
+    let path = with_tpl_page(controller, |page: &LabelTplPage| {
         page.items
             .borrow()
             .iter()
@@ -1357,7 +1431,7 @@ fn click_cell_link(controller: &Rc<StartupController>, row_id: i32, column: i32)
 ///
 /// 形参 `controller`：启动流控制器。
 fn request_delete(controller: &Rc<StartupController>) {
-    let Some(ids) = with_current_page(controller, |page: &LabelTplPage| {
+    let Some(ids) = with_tpl_page(controller, |page: &LabelTplPage| {
         page.table.borrow().selected_ids()
     }) else {
         return;
@@ -1390,7 +1464,7 @@ fn delete_templates(controller: &Rc<StartupController>, ids: &[i64], count: usiz
         move |controller, result| match result {
             Ok(()) => {
                 controller.toast(ToastKind::Success, list_deleted_toast(count));
-                let _ = with_current_page(controller, |page: &LabelTplPage| {
+                let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                     page.table.borrow_mut().clear_selection();
                     if let Some(window) = controller.window.upgrade() {
                         page.sync_table(&window);
@@ -1420,7 +1494,7 @@ enum LeaveIntent {
 /// 形参 `action`：动作名（「返回列表」「新增」「复制」）；
 /// 形参 `intent`：确认后执行的动作。
 fn run_leave_guard(controller: &Rc<StartupController>, action: &str, intent: LeaveIntent) {
-    let info = with_current_page(controller, |page: &LabelTplPage| {
+    let info = with_tpl_page(controller, |page: &LabelTplPage| {
         let detail = page.detail.borrow();
         let session = detail.as_ref()?;
         Some((session.mode, session.draft.dirty, session.saving))
@@ -1452,13 +1526,13 @@ fn run_leave_guard(controller: &Rc<StartupController>, action: &str, intent: Lea
 fn execute_leave_intent(controller: &Rc<StartupController>, intent: LeaveIntent) {
     match intent {
         LeaveIntent::Back => {
-            let _ = with_current_page(controller, |page: &LabelTplPage| {
+            let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                 page.show_list(controller);
             });
         }
         LeaveIntent::Add => apply_detail_mode(controller, DetailMode::Add, None),
         LeaveIntent::Copy => {
-            let source = with_current_page(controller, |page: &LabelTplPage| {
+            let source = with_tpl_page(controller, |page: &LabelTplPage| {
                 page.detail
                     .borrow()
                     .as_ref()
@@ -1488,7 +1562,7 @@ fn apply_detail_mode(
         return;
     };
     let system = system_sanitize(controller);
-    let _ = with_current_page(controller, move |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, move |page: &LabelTplPage| {
         let draft = DetailDraft::new(mode, source.as_ref(), system);
         *page.detail.borrow_mut() = Some(DetailSession {
             token: next_request_token(),
@@ -1496,6 +1570,7 @@ fn apply_detail_mode(
             source,
             draft,
             saving: false,
+            deleting: false,
         });
         render_detail(controller, page, &window);
     });
@@ -1505,7 +1580,7 @@ fn apply_detail_mode(
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_add(controller: &Rc<StartupController>) {
-    let blocked = with_current_page(controller, |page: &LabelTplPage| {
+    let blocked = with_tpl_page(controller, |page: &LabelTplPage| {
         page.detail
             .borrow()
             .as_ref()
@@ -1521,7 +1596,7 @@ fn detail_add(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_copy(controller: &Rc<StartupController>) {
-    let eligible = with_current_page(controller, |page: &LabelTplPage| {
+    let eligible = with_tpl_page(controller, |page: &LabelTplPage| {
         let detail = page.detail.borrow();
         let Some(session) = detail.as_ref() else {
             return false;
@@ -1540,7 +1615,7 @@ fn detail_copy(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_edit(controller: &Rc<StartupController>) {
-    let source = with_current_page(controller, |page: &LabelTplPage| {
+    let source = with_tpl_page(controller, |page: &LabelTplPage| {
         let detail = page.detail.borrow();
         let session = detail.as_ref()?;
         if session.mode != DetailMode::View || session.saving {
@@ -1570,7 +1645,7 @@ fn detail_back(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_revert(controller: &Rc<StartupController>) {
-    let info = with_current_page(controller, |page: &LabelTplPage| {
+    let info = with_tpl_page(controller, |page: &LabelTplPage| {
         let detail = page.detail.borrow();
         let session = detail.as_ref()?;
         if session.mode == DetailMode::View || session.saving {
@@ -1586,7 +1661,7 @@ fn detail_revert(controller: &Rc<StartupController>) {
         controller,
         revert_confirm(),
         Some(Box::new(move |controller| {
-            let current = with_current_page(controller, |page: &LabelTplPage| {
+            let current = with_tpl_page(controller, |page: &LabelTplPage| {
                 let detail = page.detail.borrow();
                 let session = detail.as_ref()?;
                 if session.token != token {
@@ -1600,12 +1675,12 @@ fn detail_revert(controller: &Rc<StartupController>) {
             }
             match mode {
                 DetailMode::Add => {
-                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                         page.show_list(controller);
                     });
                 }
                 DetailMode::Copy | DetailMode::Edit => {
-                    let source = with_current_page(controller, |page: &LabelTplPage| {
+                    let source = with_tpl_page(controller, |page: &LabelTplPage| {
                         page.detail
                             .borrow()
                             .as_ref()
@@ -1617,7 +1692,7 @@ fn detail_revert(controller: &Rc<StartupController>) {
                             apply_detail_mode(controller, DetailMode::View, Some(source));
                         }
                         None => {
-                            let _ = with_current_page(controller, |page: &LabelTplPage| {
+                            let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                                 page.show_list(controller);
                             });
                         }
@@ -1633,10 +1708,10 @@ fn detail_revert(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_delete(controller: &Rc<StartupController>) {
-    let info = with_current_page(controller, |page: &LabelTplPage| {
+    let info = with_tpl_page(controller, |page: &LabelTplPage| {
         let detail = page.detail.borrow();
         let session = detail.as_ref()?;
-        if session.mode != DetailMode::View || session.saving {
+        if session.mode != DetailMode::View || session.saving || session.deleting {
             return None;
         }
         let source = session.source.as_ref()?;
@@ -1663,8 +1738,34 @@ fn detail_delete(controller: &Rc<StartupController>) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起删除时的详情会话令牌；
 /// 形参 `id`：待删除模板主键。
+///
+/// 启动任务前先在会话上置 `deleting` 并重绘禁用删除按钮，防止任务在途重复确认或重复
+/// 提示；失败时解除标记并恢复按钮，成功时清空详情并切回列表。
 fn delete_detail_template(controller: &Rc<StartupController>, token: u64, id: i64) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let started = with_tpl_page(controller, |page: &LabelTplPage| {
+        let marked = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.token == token && !session.deleting && !session.saving => {
+                    session.deleting = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if marked {
+            render_detail(controller, page, &window);
+        }
+        marked
+    });
+    if started != Some(true) {
+        return;
+    }
     let Some(service) = tpl_service(controller) else {
+        reset_deleting_flag(controller, token);
         return;
     };
     controller.spawn_task(
@@ -1672,30 +1773,59 @@ fn delete_detail_template(controller: &Rc<StartupController>, token: u64, id: i6
         move |controller, result| match result {
             Ok(()) => {
                 controller.toast(ToastKind::Success, TPL_DELETED_TOAST);
-                let mut still_detail = false;
-                let _ = with_current_page(controller, |page: &LabelTplPage| {
-                    let mut detail = page.detail.borrow_mut();
-                    if detail
-                        .as_ref()
-                        .is_some_and(|session| session.token == token)
-                    {
-                        *detail = None;
-                        still_detail = true;
-                    }
-                });
-                if still_detail {
-                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                let switched = with_tpl_page(controller, |page: &LabelTplPage| {
+                    let matched = {
+                        let mut detail = page.detail.borrow_mut();
+                        match detail.as_mut() {
+                            Some(session) if session.token == token => {
+                                *detail = None;
+                                true
+                            }
+                            _ => false,
+                        }
+                    };
+                    if matched {
                         page.show_list(controller);
-                    });
-                } else {
-                    let _ = with_current_page(controller, |page: &LabelTplPage| {
+                    }
+                    matched
+                });
+                if switched != Some(true) {
+                    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
                         page.reload(controller);
                     });
                 }
             }
-            Err(error) => controller.toast(ToastKind::Error, error.to_string()),
+            Err(error) => {
+                controller.toast(ToastKind::Error, error.to_string());
+                reset_deleting_flag(controller, token);
+            }
         },
     );
+}
+
+/// 解除详情会话的删除在途标记并重绘详情（仅会话令牌仍匹配时生效）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起删除时的详情会话令牌。
+fn reset_deleting_flag(controller: &Rc<StartupController>, token: u64) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let reset = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.token == token => {
+                    session.deleting = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if reset {
+            render_detail(controller, page, &window);
+        }
+    });
 }
 
 /// 详情工具栏「保存」：校验、模板图落盘并在后台保存，成功后重载回到查看态。
@@ -1708,45 +1838,59 @@ fn detail_save(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    let prepared = with_current_page(controller, |page: &LabelTplPage| {
-        let mut detail = page.detail.borrow_mut();
-        let session = detail.as_mut()?;
-        if session.mode == DetailMode::View || session.saving {
-            return None;
-        }
-        // 以界面当前值为准同步文本字段：输入框双向绑定与回调可能跨帧到达。
-        let global = window.global::<LabelTplPageState>();
-        session.draft.code = global.get_code().to_string();
-        session.draft.name = global.get_name().to_string();
-        session.draft.priority = global.get_priority().to_string();
-        session.draft.remark = global.get_remark().to_string();
-        session.draft.ocr_match_rule = global.get_ocr_match_rule().to_string();
-        session.draft.qrcode_match_rule = global.get_qrcode_match_rule().to_string();
-        session.draft.enabled = global.get_enabled();
-        session.draft.qr_sanitize = global.get_qr_sanitize();
-        let template = match session.draft.to_template() {
-            Ok(template) => template,
-            Err(errors) => {
-                global.set_errors(errors_model(errors));
+    let prepared = with_tpl_page(controller, |page: &LabelTplPage| {
+        let prepared = {
+            let mut detail = page.detail.borrow_mut();
+            let session = detail.as_mut()?;
+            if session.mode == DetailMode::View || session.saving {
                 return None;
             }
+            // 以界面当前值为准同步文本字段：输入框双向绑定与回调可能跨帧到达。
+            let global = window.global::<LabelTplPageState>();
+            session.draft.code = global.get_code().to_string();
+            session.draft.name = global.get_name().to_string();
+            session.draft.priority = global.get_priority().to_string();
+            session.draft.remark = global.get_remark().to_string();
+            session.draft.ocr_match_rule = global.get_ocr_match_rule().to_string();
+            session.draft.qrcode_match_rule = global.get_qrcode_match_rule().to_string();
+            session.draft.enabled = global.get_enabled();
+            session.draft.qr_sanitize = global.get_qr_sanitize();
+            let template = match session.draft.to_template() {
+                Ok(template) => template,
+                Err(errors) => {
+                    global.set_errors(errors_model(errors));
+                    return None;
+                }
+            };
+            global.set_errors(empty_errors());
+            session.saving = true;
+            let token = session.token;
+            let pending = session.draft.pending_image.clone();
+            let code = template.code.clone();
+            Some((token, template, pending, code))
         };
-        global.set_errors(empty_errors());
-        session.saving = true;
-        global.set_save_enabled(false);
-        let token = session.token;
-        let pending = session.draft.pending_image.clone();
-        let code = template.code.clone();
-        Some((token, template, pending, code))
+        if prepared.is_some() {
+            // 进入保存在途态：置 busy 使表单控件只读/禁用，并禁用全部详情工具栏按钮。
+            let global = window.global::<LabelTplPageState>();
+            global.set_busy(true);
+            global.set_add_enabled(false);
+            global.set_copy_enabled(false);
+            global.set_edit_enabled(false);
+            global.set_save_enabled(false);
+            global.set_revert_enabled(false);
+            global.set_delete_enabled(false);
+            global.set_back_enabled(false);
+            global.set_rulegen_enabled(false);
+            global.set_image_clear_enabled(false);
+        }
+        prepared
     })
     .flatten();
     let Some((token, template, pending, code)) = prepared else {
         return;
     };
     let Some(service) = tpl_service(controller) else {
-        finish_save_failure(controller, token, |session| {
-            session.saving = false;
-        });
+        finish_save_failure(controller, token, |session| mark_save_failed(session, None));
         return;
     };
     let actor = current_actor(controller);
@@ -1805,7 +1949,7 @@ fn finish_save_failure(
     let Some(window) = controller.window.upgrade() else {
         return false;
     };
-    let done = with_current_page(controller, |page: &LabelTplPage| {
+    let done = with_tpl_page(controller, |page: &LabelTplPage| {
         let applied = {
             let mut detail = page.detail.borrow_mut();
             match detail.as_mut() {
@@ -1840,7 +1984,7 @@ fn deliver_save_result(
     let system = system_sanitize(controller);
     match result {
         Ok(SaveTaskOutcome::Saved { reloaded }) => {
-            let matched = with_current_page(controller, move |page: &LabelTplPage| {
+            let matched = with_tpl_page(controller, move |page: &LabelTplPage| {
                 let replaced = {
                     let mut detail = page.detail.borrow_mut();
                     let same = detail
@@ -1849,15 +1993,7 @@ fn deliver_save_result(
                     if !same {
                         return false;
                     }
-                    let reloaded = *reloaded;
-                    let draft = DetailDraft::new(DetailMode::View, Some(&reloaded), system);
-                    *detail = Some(DetailSession {
-                        token: next_request_token(),
-                        mode: DetailMode::View,
-                        source: Some(reloaded),
-                        draft,
-                        saving: false,
-                    });
+                    *detail = Some(view_session_after_save(*reloaded, system));
                     true
                 };
                 if replaced {
@@ -1871,7 +2007,7 @@ fn deliver_save_result(
         }
         Ok(SaveTaskOutcome::ImageFailed { message }) => {
             if finish_save_failure(controller, token, |session| {
-                session.saving = false;
+                mark_save_failed(session, None);
             }) {
                 controller.toast(
                     ToastKind::Error,
@@ -1884,19 +2020,15 @@ fn deliver_save_result(
             stored_image,
         }) => {
             if finish_save_failure(controller, token, |session| {
-                session.saving = false;
                 // 新图已落盘但模板保存失败：回写路径并清空待选，重试时不再重复复制。
-                if let Some(stored) = stored_image {
-                    session.draft.image_path = Some(stored);
-                    session.draft.pending_image = None;
-                }
+                mark_save_failed(session, stored_image);
             }) {
                 controller.toast(ToastKind::Error, message);
             }
         }
         Err(error) => {
             if finish_save_failure(controller, token, |session| {
-                session.saving = false;
+                mark_save_failed(session, None);
             }) {
                 controller.toast(ToastKind::Error, error.to_string());
             }
@@ -1908,7 +2040,7 @@ fn deliver_save_result(
 ///
 /// 形参 `controller`：启动流控制器。
 fn choose_image(controller: &Rc<StartupController>) {
-    let eligible = with_current_page(controller, |page: &LabelTplPage| {
+    let eligible = with_tpl_page(controller, |page: &LabelTplPage| {
         page.detail
             .borrow()
             .as_ref()
@@ -1923,7 +2055,7 @@ fn choose_image(controller: &Rc<StartupController>) {
     else {
         return;
     };
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let accepted = {
             let mut detail = page.detail.borrow_mut();
             match detail.as_mut() {
@@ -1944,7 +2076,7 @@ fn choose_image(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn clear_detail_image(controller: &Rc<StartupController>) {
-    let _ = with_current_page(controller, |page: &LabelTplPage| {
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         let accepted = {
             let mut detail = page.detail.borrow_mut();
             match detail.as_mut() {
@@ -1965,7 +2097,7 @@ fn clear_detail_image(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn detail_image_link_clicked(controller: &Rc<StartupController>) {
-    let path = with_current_page(controller, |page: &LabelTplPage| {
+    let path = with_tpl_page(controller, |page: &LabelTplPage| {
         page.detail
             .borrow()
             .as_ref()
@@ -1992,7 +2124,7 @@ fn detail_image_link_clicked(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn rulegen_clicked(controller: &Rc<StartupController>) {
-    let action = with_current_page(controller, |page: &LabelTplPage| {
+    let action = with_tpl_page(controller, |page: &LabelTplPage| {
         page.detail.borrow().as_ref().map(|session| {
             let available = has_image(
                 session.draft.pending_image.as_deref(),
@@ -2007,7 +2139,15 @@ fn rulegen_clicked(controller: &Rc<StartupController>) {
             controller.toast(ToastKind::Warning, RULEGEN_NO_IMAGE_WARNING);
         }
         Some(RuleGenAction::OpenPlaceholder) => {
-            open_rulegen_placeholder(controller, RULEGEN_PLACEHOLDER_TEXT);
+            // 防重入：占位弹窗已在栈中时忽略重复点击，避免叠加多层弹窗。
+            let already_open = controller
+                .dialogs
+                .borrow()
+                .stack
+                .contains(DialogLayer::RuleGenPlaceholder);
+            if !already_open {
+                open_rulegen_placeholder(controller, RULEGEN_PLACEHOLDER_TEXT);
+            }
         }
         None => {}
     }
@@ -2030,14 +2170,15 @@ fn tab_changed(controller: &Rc<StartupController>, index: i32) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `mutate`：修改草稿并返回是否发生变化的闭包。
 ///
-/// 预填期间界面回填触发的回调携带相同值，不会误置脏。
+/// 预填期间界面回填触发的回调携带相同值，不会误置脏；查看态或保存在途时拒绝修改，
+/// 避免界面禁用前的跨帧回调在保存中静默改写草稿。
 fn change_field(controller: &Rc<StartupController>, mutate: impl FnOnce(&mut DetailDraft) -> bool) {
-    let changed = with_current_page(controller, move |page: &LabelTplPage| {
+    let changed = with_tpl_page(controller, move |page: &LabelTplPage| {
         let mut detail = page.detail.borrow_mut();
         let Some(session) = detail.as_mut() else {
             return false;
         };
-        if session.mode == DetailMode::View {
+        if session.mode == DetailMode::View || session.saving {
             return false;
         }
         mutate(&mut session.draft)
@@ -2140,9 +2281,11 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     let mode = session.mode;
     let draft = &session.draft;
     let view_mode = mode == DetailMode::View;
+    let busy = session.saving;
     global.set_list_visible(false);
     global.set_detail_visible(true);
     global.set_view_mode(view_mode);
+    global.set_busy(busy);
     global.set_copy_mode(mode == DetailMode::Copy);
     global.set_code(draft.code.clone().into());
     global.set_name(draft.name.clone().into());
@@ -2172,16 +2315,16 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     let has_available_image =
         has_image(draft.pending_image.as_deref(), draft.image_path.as_deref());
     let toolbar = toolbar_state(mode, has_persisted_source, has_available_image);
-    global.set_add_enabled(toolbar.add);
-    global.set_copy_enabled(toolbar.copy);
-    global.set_edit_enabled(toolbar.edit);
-    global.set_save_enabled(toolbar.save && !session.saving);
-    global.set_revert_enabled(toolbar.revert && !session.saving);
-    global.set_delete_enabled(toolbar.delete);
-    global.set_back_enabled(toolbar.back);
-    global.set_rulegen_enabled(toolbar.rulegen);
+    global.set_add_enabled(toolbar.add && !busy);
+    global.set_copy_enabled(toolbar.copy && !busy);
+    global.set_edit_enabled(toolbar.edit && !busy);
+    global.set_save_enabled(toolbar.save && !busy);
+    global.set_revert_enabled(toolbar.revert && !busy);
+    global.set_delete_enabled(toolbar.delete && !busy && !session.deleting);
+    global.set_back_enabled(toolbar.back && !busy);
+    global.set_rulegen_enabled(toolbar.rulegen && !busy);
     let can_clear = !view_mode
-        && !session.saving
+        && !busy
         && (draft.pending_image.is_some()
             || draft
                 .image_path
@@ -2202,7 +2345,7 @@ pub fn bind(controller: &Rc<StartupController>) {
     {
         let controller = Rc::clone(controller);
         page.on_add_clicked(move || {
-            let _ = with_current_page(&controller, |page: &LabelTplPage| {
+            let _ = with_tpl_page(&controller, |page: &LabelTplPage| {
                 if page.detail.borrow().is_some() || page.row_action_pending.get() {
                     return;
                 }
@@ -2453,6 +2596,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_back_enabled(true);
     page.set_rulegen_enabled(false);
     page.set_view_mode(true);
+    page.set_busy(false);
     page.set_copy_mode(false);
     page.set_code("".into());
     page.set_name("".into());
@@ -2487,24 +2631,43 @@ pub fn reset_page_globals(window: &AppWindow) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::rc::Weak;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
 
     use super::{
-        DetailDraft, DetailMode, ImageSource, RULEGEN_DIALOG_TITLE, RULEGEN_NO_IMAGE_WARNING,
-        RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, TPL_DELETED_TOAST,
+        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_DIALOG_TITLE,
+        RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, TPL_DELETED_TOAST,
         TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
         TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
-        apply_mode, clear_image, detail_delete_confirm, has_image, image_source, leave_confirm,
-        list_delete_confirm, missing_image_warning, revert_confirm, rulegen_action, select_image,
-        toolbar_state, validate_basic,
+        apply_mode, clear_image, complete_row_action, detail_delete_confirm, has_image,
+        image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
+        missing_image_warning, revert_confirm, rulegen_action, select_image, toolbar_state,
+        validate_basic, view_session_after_save,
     };
     use crate::dialog::MessageVariant;
+    use crate::nav::PageId;
+    use crate::table::PagedTableState;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 构造不依赖运行期控制器的标签模板页状态，用于验证在途标记复位逻辑。
+    fn test_page() -> LabelTplPage {
+        LabelTplPage {
+            controller: Weak::new(),
+            table: RefCell::new(PagedTableState::new()),
+            items: RefCell::new(Vec::new()),
+            detail: RefCell::new(None),
+            loaded: Cell::new(false),
+            load_token: Cell::new(0),
+            row_action_pending: Cell::new(false),
+            row_action_token: Cell::new(0),
+        }
+    }
 
     /// 创建本测试独占的临时目录。
     fn temp_dir() -> PathBuf {
@@ -3064,5 +3227,58 @@ mod tests {
         assert_eq!(TPL_IMAGE_PREVIEW_ERROR_PREFIX, "图片预览加载失败: ");
         assert_eq!(TPL_SAVED_TOAST, "标签模板保存成功");
         assert_eq!(TPL_DELETED_TOAST, "已删除标签模板");
+    }
+
+    #[test]
+    fn should_reset_inflight_flags_and_keep_offpage_results_in_cache() {
+        // 仅标签模板页为当前页时才允许自动进入详情。
+        assert!(is_tpl_page(Some(PageId::OcrLabelTpl)));
+        assert!(!is_tpl_page(Some(PageId::OcrMatch)));
+        assert!(!is_tpl_page(None));
+
+        // 行操作结果回投：令牌匹配即复位 pending（即使离页），旧令牌忽略且保留新状态。
+        let page = test_page();
+        page.row_action_pending.set(true);
+        page.row_action_token.set(7);
+        assert!(!complete_row_action(&page, 6));
+        assert!(page.row_action_pending.get());
+        assert!(complete_row_action(&page, 7));
+        assert!(!page.row_action_pending.get());
+
+        // 保存成功：重建查看态会话，解除保存/删除在途标记并清空脏。
+        let mut reloaded = sample_template();
+        reloaded.name = "保存后".to_owned();
+        let session = view_session_after_save(reloaded.clone(), false);
+        assert_eq!(session.mode, DetailMode::View);
+        assert!(!session.saving);
+        assert!(!session.deleting);
+        assert_eq!(
+            session.source.as_ref().map(|tpl| tpl.name.as_str()),
+            Some("保存后")
+        );
+        assert_eq!(session.draft.name, "保存后");
+        assert!(!session.draft.dirty);
+        assert!(session.token > 0);
+
+        // 保存失败：解除 saving；新图已落盘时回写路径并清空待选，避免重试重复复制。
+        let mut session = view_session_after_save(sample_template(), false);
+        session.mode = DetailMode::Edit;
+        session.saving = true;
+        session.draft.pending_image = Some(PathBuf::from("C:/tmp/new.png"));
+        session.draft.image_path = Some("C:/old.png".to_owned());
+        mark_save_failed(&mut session, Some("C:/stored/new.png".to_owned()));
+        assert!(!session.saving);
+        assert_eq!(
+            session.draft.image_path.as_deref(),
+            Some("C:/stored/new.png")
+        );
+        assert_eq!(session.draft.pending_image, None);
+        session.saving = true;
+        mark_save_failed(&mut session, None);
+        assert!(!session.saving);
+        assert_eq!(
+            session.draft.image_path.as_deref(),
+            Some("C:/stored/new.png")
+        );
     }
 }
