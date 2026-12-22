@@ -6,13 +6,17 @@
 //! 并负责把后台任务结果回填 Slint 全局 `SystemConfigState` 与通知/预检弹窗。
 //!
 //! 交互约定：卡片 1 无保存按钮，监控目录失焦/浏览、归档开关、归档目录失焦/浏览即
-//! 自动保存，卡片 1 的保存与启停操作经 [`OperationGate`] 串行化；卡片 2 切换引擎时
-//! 按新引擎支持集联动模型档位并在保存前校验原生文件可用性；卡片 5 的未配置提示仅
-//! 为占位文本而非可选项，未选中时不写入也不提供清除路径。所有配置写入、启用数据
-//! 预检、模板与打印机读取均在后台任务执行，异步结果用进程级递增令牌丢弃过期结果。
+//! 自动保存，卡片 1 的保存与启停操作经 [`OperationGate`] 串行执行，忙碌期间的操作
+//! 进入 [`WatchQueue`] 排队（配置保存合并为最新一次、启停逐条保留）；首次配置快照
+//! 成功加载前禁用并拦截全部编辑与保存，失败可重试；卡片 2 切换引擎时按新引擎支持集
+//! 联动模型档位并在保存前校验原生文件可用性；卡片 4 将不在系统列表中的已保存默认
+//! 打印机名追加为候选，避免仅改模板保存时误清；卡片 5 的未配置提示仅为占位文本而非
+//! 可选项，未选中时不写入也不提供清除路径。所有配置写入、启用数据预检、模板与打印机
+//! 读取均在后台任务执行，异步结果用进程级递增令牌丢弃过期结果。
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -339,11 +343,15 @@ pub fn qr_sanitize_index(sanitize: bool) -> i32 {
     if sanitize { 0 } else { 1 }
 }
 
-/// 二维码净化下拉下标到布尔开关的映射：0 → true，其余 → false。
+/// 校验并解析二维码净化下拉下标：仅 0（已启用）与 1（已禁用）合法，其余返回 `None`。
 ///
-/// 形参 `index`：下拉下标（0=已启用，1=已禁用）。
-pub fn qr_sanitize_from_index(index: i32) -> bool {
-    index == 0
+/// 形参 `index`：下拉下标。
+fn qr_sanitize_choice(index: i32) -> Option<bool> {
+    match index {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
 }
 
 /// 卡片 1 操作串行门：同一时刻仅允许一个监控配置保存或启停任务执行。
@@ -379,17 +387,84 @@ impl OperationGate {
     }
 }
 
+/// 卡片 1 操作类型：配置保存、归档目录直接保存与监控启停。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchOp {
+    /// 保存归档开关/归档目录/监控目录（执行时读取最新控件值）。
+    Apply,
+    /// 仅保存归档目录（失焦/浏览选择）。
+    SaveArchive,
+    /// 启动或停止监控。
+    Toggle,
+}
+
+/// 卡片 1 忙碌期间的操作队列：连续配置保存合并为最近一次（执行时读取最新控件值），
+/// 启停操作逐条保留以避免连续点击丢失次数。
+#[derive(Debug, Default)]
+struct WatchQueue {
+    /// 待执行操作队列（队首先执行）。
+    ops: VecDeque<WatchOp>,
+}
+
+impl WatchQueue {
+    /// 创建空队列。
+    fn new() -> Self {
+        Self {
+            ops: VecDeque::new(),
+        }
+    }
+
+    /// 入队待执行操作。
+    ///
+    /// 形参 `op`：待排队操作。
+    fn enqueue(&mut self, op: WatchOp) {
+        match op {
+            WatchOp::Apply => {
+                // 队尾已排队的归档/监控保存被本次保存覆盖：执行时统一读取最新控件值。
+                while matches!(self.ops.back(), Some(WatchOp::SaveArchive | WatchOp::Apply)) {
+                    self.ops.pop_back();
+                }
+                self.ops.push_back(WatchOp::Apply);
+            }
+            WatchOp::SaveArchive => {
+                // 队尾已有监控保存或归档保存时无需重复入队（其执行时同样读取最新值）。
+                if !matches!(self.ops.back(), Some(WatchOp::Apply | WatchOp::SaveArchive)) {
+                    self.ops.push_back(WatchOp::SaveArchive);
+                }
+            }
+            WatchOp::Toggle => self.ops.push_back(WatchOp::Toggle),
+        }
+    }
+
+    /// 弹出队首待执行操作。
+    fn pop_next(&mut self) -> Option<WatchOp> {
+        self.ops.pop_front()
+    }
+}
+
+/// 判断是否应启动一次配置快照加载：未加载成功且当前没有在途加载时可启动（失败后可重试）。
+///
+/// 形参 `snapshot_loaded`：是否已成功加载并应用快照；
+/// 形参 `load_in_flight`：是否已有在途快照加载。
+fn can_start_snapshot_load(snapshot_loaded: bool, load_in_flight: bool) -> bool {
+    !snapshot_loaded && !load_in_flight
+}
+
 /// 系统配置页控制器：持有卡片 1 的最近监控目录、监控状态与串行操作门，
 /// 以及各卡片后台加载的候选列表与进程级请求令牌。
 pub struct SystemConfigPage {
     /// 启动流控制器弱引用，避免与控制器形成引用环。
     controller: Weak<StartupController>,
-    /// 是否已触发首次配置快照加载。
-    loaded: Cell<bool>,
+    /// 是否已成功加载并应用首次配置快照（加载失败保持 `false`）。
+    snapshot_loaded: Cell<bool>,
+    /// 是否已有在途配置快照加载任务（避免重复提交，并在失败后恢复可重试）。
+    load_in_flight: Cell<bool>,
     /// 配置快照加载请求令牌。
     load_token: Cell<u64>,
     /// 卡片 1 保存/启停操作串行门。
     watch_gate: RefCell<OperationGate>,
+    /// 卡片 1 忙碌期间待执行操作队列（保存合并、启停逐条保留）。
+    watch_queue: RefCell<WatchQueue>,
     /// 卡片 1 当前后台任务请求令牌。
     watch_token: Cell<u64>,
     /// 上一次保存流程记录的监控目录，用于归档默认目录跟随判定。
@@ -419,6 +494,11 @@ pub struct SystemConfigPage {
 }
 
 impl SystemConfigPage {
+    /// 判断配置快照是否已成功加载；未就绪时禁止编辑与保存，避免误写或晚到快照覆盖。
+    fn is_snapshot_ready(&self) -> bool {
+        self.snapshot_loaded.get()
+    }
+
     /// 尝试占用卡片 1 操作门；空闲时返回 `true` 并置忙。
     fn try_begin_watch(&self) -> bool {
         self.watch_gate.borrow_mut().try_begin()
@@ -440,9 +520,11 @@ impl PageController for SystemConfigPage {
             return;
         };
         refresh_watching(&controller, &window, self);
-        if self.loaded.replace(true) {
+        if !can_start_snapshot_load(self.snapshot_loaded.get(), self.load_in_flight.get()) {
             return;
         }
+        // 每次加载期间锁住全部编辑与保存，避免晚到快照覆盖用户输入。
+        window.global::<SystemConfigState>().set_config_ready(false);
         let Some(service) = system_config_service(&controller) else {
             return;
         };
@@ -450,6 +532,7 @@ impl PageController for SystemConfigPage {
         let lister = Arc::clone(&controller.context.printer_lister);
         let token = next_request_token();
         self.load_token.set(token);
+        self.load_in_flight.set(true);
         controller.spawn_task(
             move || load_snapshot(&service, pool.as_ref(), lister.as_ref()),
             move |controller, result| deliver_snapshot(controller, token, result),
@@ -514,6 +597,8 @@ enum WatchApplyNotice {
     Restarted,
     /// 监控重启失败，携带错误消息。
     RestartFailed(String),
+    /// 监控中切换目录预检失败，携带弹窗警告文案（无额外 toast）。
+    PrecheckWarning(String),
 }
 
 /// 卡片 1 保存任务输出：最终归档目录、最近监控目录与待展示通知。
@@ -535,6 +620,7 @@ enum EngineSaveOutcome {
 }
 
 /// 卡片 1 启停任务的启动结果。
+#[derive(Debug, PartialEq, Eq)]
 enum WatchToggleOutcome {
     /// 预检缺失，需弹窗提示并中止。
     PrecheckWarning(String),
@@ -552,9 +638,11 @@ enum WatchToggleOutcome {
 pub fn create(controller: &Rc<StartupController>) -> Rc<SystemConfigPage> {
     Rc::new(SystemConfigPage {
         controller: Rc::downgrade(controller),
-        loaded: Cell::new(false),
+        snapshot_loaded: Cell::new(false),
+        load_in_flight: Cell::new(false),
         load_token: Cell::new(0),
         watch_gate: RefCell::new(OperationGate::new()),
+        watch_queue: RefCell::new(WatchQueue::new()),
         watch_token: Cell::new(0),
         last_watch_dir: RefCell::new(String::new()),
         watch_dir: RefCell::new(String::new()),
@@ -657,6 +745,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     global.set_close_action_prompt(CLOSE_ACTION_PROMPT.into());
     global.set_qr_sanitize_help(QR_SANITIZE_HELP.into());
     global.set_close_action_help(CLOSE_ACTION_HELP.into());
+    global.set_config_ready(false);
 }
 
 /// 取得系统配置服务；服务尚未就绪时提示错误并返回 `None`。
@@ -810,6 +899,73 @@ fn template_id_by_name(templates: &[PrinterTplOption], name: &str) -> Option<i64
         .map(|template| template.id)
 }
 
+/// 构造默认打印机候选列表：在系统打印机列表基础上前置追加已保存但不在列表中的
+/// 非空名称，保证历史默认打印机可回显且仅改模板保存时不会被当作未选清除。
+///
+/// 形参 `printers`：系统打印机名称列表；
+/// 形参 `saved_name`：已保存的默认打印机名称。
+fn printer_candidates(printers: &[String], saved_name: Option<&str>) -> Vec<String> {
+    let mut items = printers.to_vec();
+    if let Some(name) = saved_name
+        && !java_is_blank(name)
+        && !items.iter().any(|candidate| candidate == name)
+    {
+        items.push(name.to_owned());
+    }
+    items
+}
+
+/// 解析打印机下拉选中下标：`-1` 表示未选（允许清除），越界/非法下标返回 `None`
+/// 表示本次保存应被忽略。
+///
+/// 形参 `printers`：当前打印机候选列表；
+/// 形参 `index`：下拉选中下标。
+fn printer_selection_from_index(printers: &[String], index: i32) -> Option<Option<String>> {
+    if index == -1 {
+        return Some(None);
+    }
+    let index = usize::try_from(index).ok()?;
+    printers.get(index).cloned().map(Some)
+}
+
+/// 解析打印模板下拉选中下标：`-1` 表示未选（保持原配置），越界/非法下标返回 `None`
+/// 表示本次保存应被忽略。
+///
+/// 形参 `templates`：当前打印模板候选列表；
+/// 形参 `index`：下拉选中下标。
+fn template_selection_name(templates: &[PrinterTplOption], index: i32) -> Option<Option<String>> {
+    if index == -1 {
+        return Some(None);
+    }
+    let index = usize::try_from(index).ok()?;
+    templates
+        .get(index)
+        .map(|template| Some(template.name.clone()))
+}
+
+/// 解析默认打印保存输入：快照未就绪或下标非法时返回 `None`（拦截本次写入）；
+/// 合法时返回（打印机名称，模板名称）；`None` 值分别表示未选打印机与未选模板。
+///
+/// 形参 `snapshot_loaded`：配置快照是否已成功加载；
+/// 形参 `printers`：当前打印机候选列表；
+/// 形参 `printer_index`：打印机下拉选中下标；
+/// 形参 `templates`：当前打印模板候选列表；
+/// 形参 `template_index`：打印模板下拉选中下标。
+fn resolve_default_print_selection(
+    snapshot_loaded: bool,
+    printers: &[String],
+    printer_index: i32,
+    templates: &[PrinterTplOption],
+    template_index: i32,
+) -> Option<(Option<String>, Option<String>)> {
+    if !snapshot_loaded {
+        return None;
+    }
+    let printer_name = printer_selection_from_index(printers, printer_index)?;
+    let template_name = template_selection_name(templates, template_index)?;
+    Some((printer_name, template_name))
+}
+
 /// 把监控状态从端口同步到页面与 Slint 全局状态。此函数同时刷新状态灯与启停按钮。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -874,11 +1030,16 @@ fn deliver_snapshot(
         if page.load_token.get() != token {
             return;
         }
+        page.load_in_flight.set(false);
         let Some(window) = controller.window.upgrade() else {
             return;
         };
         match result {
-            Ok(snapshot) => apply_snapshot(controller, &window, page, snapshot),
+            Ok(snapshot) => {
+                // 仅在成功应用快照后才视为就绪；失败时保持未就绪，等待再次激活重试。
+                page.snapshot_loaded.set(true);
+                apply_snapshot(controller, &window, page, snapshot);
+            }
             Err(error) => notify_service_error(controller, "加载系统配置", &error),
         }
     });
@@ -908,14 +1069,16 @@ fn apply_snapshot(
     page.engine_index.set(engine_index);
     page.tier_index.set(tier_index);
 
-    *page.printers.borrow_mut() = snapshot.printers.clone();
+    // 已保存但不在系统列表中的默认打印机名追加为候选，确保回显且保存时不被误清。
+    let printer_candidates =
+        printer_candidates(&snapshot.printers, snapshot.default_printer_name.as_deref());
+    *page.printers.borrow_mut() = printer_candidates.clone();
     *page.templates.borrow_mut() = snapshot.templates.clone();
     let printer_index = snapshot
         .default_printer_name
         .as_deref()
         .and_then(|name| {
-            snapshot
-                .printers
+            printer_candidates
                 .iter()
                 .position(|candidate| candidate == name)
         })
@@ -941,13 +1104,14 @@ fn apply_snapshot(
     global.set_tier_items(tier_items_model(&tiers));
     global.set_tier_index(tier_index);
     global.set_qr_sanitize_index(qr_sanitize_index(snapshot.qr_sanitize));
-    global.set_printer_items(string_items_model(&snapshot.printers));
+    global.set_printer_items(string_items_model(&printer_candidates));
     global.set_printer_index(printer_index);
     global.set_template_items(template_items_model(&snapshot.templates));
     global.set_template_index(template_index);
     global.set_close_action_index(close_index);
     global.set_close_action_combo_index(close_index - 1);
     global.set_close_action_prompt(CLOSE_ACTION_PROMPT.into());
+    global.set_config_ready(true);
 }
 
 /// 处理监控目录文本变化：记录当前输入值，后续失焦/启停读取该值。
@@ -956,34 +1120,27 @@ fn apply_snapshot(
 /// 形参 `text`：界面回传的监控目录文本。
 fn watch_dir_changed(controller: &Rc<StartupController>, text: SharedString) {
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        // 快照未就绪时禁止编辑，避免晚到快照覆盖用户输入。
+        if !page.is_snapshot_ready() {
+            return;
+        }
         *page.watch_dir.borrow_mut() = text.to_string();
     });
 }
 
-/// 处理监控目录输入框失焦：占用操作门后启动 `applyWatchConfig` 保存流程。
+/// 处理监控目录输入框失焦：调度 `applyWatchConfig` 保存流程（忙时排队合并）。
 ///
 /// 形参 `controller`：启动流控制器。
 fn watch_dir_blur(controller: &Rc<StartupController>) {
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        if !page.is_snapshot_ready() {
             return;
         }
-        let watch_dir = page.watch_dir.borrow().clone();
-        let global = window.global::<SystemConfigState>();
-        start_watch_apply(
-            controller,
-            page,
-            watch_dir,
-            global.get_archive_dir().to_string(),
-            global.get_archive_enabled(),
-        );
+        schedule_watch_op(controller, page, WatchOp::Apply);
     });
 }
 
-/// 处理监控目录「浏览」：原生目录选择后写回输入框并走同一保存流程。
+/// 处理监控目录「浏览」：原生目录选择后写回输入框并调度同一保存流程。
 ///
 /// 形参 `controller`：启动流控制器。
 fn watch_browse(controller: &Rc<StartupController>) {
@@ -991,7 +1148,7 @@ fn watch_browse(controller: &Rc<StartupController>) {
         return;
     };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        if !page.is_snapshot_ready() {
             return;
         }
         let current = page.watch_dir.borrow().clone();
@@ -1000,24 +1157,18 @@ fn watch_browse(controller: &Rc<StartupController>) {
             dialog = dialog.set_directory(dir);
         }
         let Some(picked) = dialog.pick_folder() else {
-            page.finish_watch();
             return;
         };
         let picked_text = picked.display().to_string();
         *page.watch_dir.borrow_mut() = picked_text.clone();
-        let global = window.global::<SystemConfigState>();
-        global.set_watch_dir(picked_text.clone().into());
-        start_watch_apply(
-            controller,
-            page,
-            picked_text,
-            global.get_archive_dir().to_string(),
-            global.get_archive_enabled(),
-        );
+        window
+            .global::<SystemConfigState>()
+            .set_watch_dir(picked_text.into());
+        schedule_watch_op(controller, page, WatchOp::Apply);
     });
 }
 
-/// 处理归档开关切换：实时保存（走同一保存流程）。
+/// 处理归档开关切换：更新控件状态并实时保存（忙时排队合并，最终持久化最新勾选值）。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `checked`：界面回传的勾选状态。
@@ -1026,42 +1177,30 @@ fn archive_toggled(controller: &Rc<StartupController>, checked: bool) {
         return;
     };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        let global = window.global::<SystemConfigState>();
+        if !page.is_snapshot_ready() {
+            // 未就绪时拒绝操作并回滚视觉状态，保证 UI 与后端一致。
+            global.set_archive_enabled(false);
             return;
         }
-        let watch_dir = page.watch_dir.borrow().clone();
-        let global = window.global::<SystemConfigState>();
         global.set_archive_enabled(checked);
-        start_watch_apply(
-            controller,
-            page,
-            watch_dir,
-            global.get_archive_dir().to_string(),
-            checked,
-        );
+        schedule_watch_op(controller, page, WatchOp::Apply);
     });
 }
 
-/// 处理归档目录输入框失焦：占用操作门后保存归档目录。
+/// 处理归档目录输入框失焦：调度归档目录直接保存（忙时排队）。
 ///
 /// 形参 `controller`：启动流控制器。
 fn archive_dir_blur(controller: &Rc<StartupController>) {
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        if !page.is_snapshot_ready() {
             return;
         }
-        let archive_dir = window
-            .global::<SystemConfigState>()
-            .get_archive_dir()
-            .to_string();
-        start_archive_save(controller, page, archive_dir);
+        schedule_watch_op(controller, page, WatchOp::SaveArchive);
     });
 }
 
-/// 处理归档目录「浏览」：原生目录选择后写回输入框并立即保存。
+/// 处理归档目录「浏览」：原生目录选择后写回输入框并调度立即保存。
 ///
 /// 形参 `controller`：启动流控制器。
 fn archive_browse(controller: &Rc<StartupController>) {
@@ -1069,80 +1208,116 @@ fn archive_browse(controller: &Rc<StartupController>) {
         return;
     };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        if !page.is_snapshot_ready() {
             return;
         }
-        let current_archive = window
-            .global::<SystemConfigState>()
-            .get_archive_dir()
-            .to_string();
+        let global = window.global::<SystemConfigState>();
+        let current_archive = global.get_archive_dir().to_string();
         let watch_dir = page.watch_dir.borrow().clone();
         let mut dialog = rfd::FileDialog::new().set_title(ARCHIVE_BROWSE_TITLE);
         if let Some(dir) = archive_dialog_initial_dir(&current_archive, &watch_dir) {
             dialog = dialog.set_directory(dir);
         }
         let Some(picked) = dialog.pick_folder() else {
-            page.finish_watch();
             return;
         };
-        let picked_text = picked.display().to_string();
-        window
-            .global::<SystemConfigState>()
-            .set_archive_dir(picked_text.clone().into());
-        start_archive_save(controller, page, picked_text);
+        global.set_archive_dir(picked.display().to_string().into());
+        schedule_watch_op(controller, page, WatchOp::SaveArchive);
     });
 }
 
-/// 处理监控启停按钮：运行中停止并持久化关闭；未运行先校验目录与预检再启动。
+/// 处理监控启停按钮：调度启动或停止操作（忙时排队，不丢弃点击）。
 ///
 /// 形参 `controller`：启动流控制器。
 fn watch_toggle(controller: &Rc<StartupController>) {
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if !page.try_begin_watch() {
+        if !page.is_snapshot_ready() {
             return;
         }
-        let port = Arc::clone(&controller.context.watch_port);
-        let watching = port.is_watching();
-        page.watching.set(watching);
-        if watching {
-            let Some(service) = system_config_service(controller) else {
-                page.finish_watch();
-                return;
-            };
-            let token = next_request_token();
-            page.watch_token.set(token);
-            controller.spawn_task(
-                move || {
-                    port.stop();
-                    service.set_watch_enabled(false)
-                },
-                move |controller, result| deliver_watch_stop(controller, token, result),
-            );
-            return;
+        schedule_watch_op(controller, page, WatchOp::Toggle);
+    });
+}
+
+/// 调度卡片 1 操作：操作门空闲时立即执行，忙碌时入队等待当前任务完成。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：系统配置页控制器；
+/// 形参 `op`：待执行操作。
+fn schedule_watch_op(controller: &Rc<StartupController>, page: &SystemConfigPage, op: WatchOp) {
+    if page.try_begin_watch() {
+        execute_watch_op(controller, page, op);
+    } else {
+        page.watch_queue.borrow_mut().enqueue(op);
+    }
+}
+
+/// 完成当前卡片 1 操作：释放操作门并继续执行队列中的下一项待执行操作。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：系统配置页控制器。
+fn complete_watch_op(controller: &Rc<StartupController>, page: &SystemConfigPage) {
+    page.finish_watch();
+    let next = page.watch_queue.borrow_mut().pop_next();
+    if let Some(op) = next {
+        if page.try_begin_watch() {
+            execute_watch_op(controller, page, op);
+        } else {
+            // 理论上释放后门必空闲；保守回队以免丢失用户操作。
+            page.watch_queue.borrow_mut().enqueue(op);
         }
-        let dir = page.watch_dir.borrow().clone();
-        if let Some(error) = watch_start_error(&dir) {
-            page.finish_watch();
-            controller.toast(ToastKind::Error, error);
-            refresh_watching(controller, &window, page);
-            return;
-        }
-        let Some((service, services)) = card1_services(controller) else {
-            page.finish_watch();
+    }
+}
+
+/// 按类型执行卡片 1 操作；调用方须已占用操作门，非异步路径须调用 `complete_watch_op`。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：系统配置页控制器；
+/// 形参 `op`：待执行操作。
+fn execute_watch_op(controller: &Rc<StartupController>, page: &SystemConfigPage, op: WatchOp) {
+    match op {
+        WatchOp::Apply => start_watch_apply(controller, page),
+        WatchOp::SaveArchive => start_archive_save(controller, page),
+        WatchOp::Toggle => execute_watch_toggle(controller, page),
+    }
+}
+
+/// 执行监控启停操作：运行中后台停止并持久化关闭；未运行后台校验目录、预检后启动。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：系统配置页控制器（操作门已占用）。
+fn execute_watch_toggle(controller: &Rc<StartupController>, page: &SystemConfigPage) {
+    let port = Arc::clone(&controller.context.watch_port);
+    let watching = port.is_watching();
+    page.watching.set(watching);
+    if watching {
+        let Some(service) = system_config_service(controller) else {
+            complete_watch_op(controller, page);
             return;
         };
-        let tpl = Arc::clone(&services.tpl);
-        let sup = Arc::clone(&services.sup);
         let token = next_request_token();
         page.watch_token.set(token);
         controller.spawn_task(
-            move || start_watch_task(&service, &tpl, &sup, port.as_ref(), &dir),
-            move |controller, result| deliver_watch_start(controller, token, result),
+            move || {
+                port.stop();
+                service.set_watch_enabled(false)
+            },
+            move |controller, result| deliver_watch_stop(controller, token, result),
         );
-    });
+        return;
+    }
+    let Some((service, services)) = card1_services(controller) else {
+        complete_watch_op(controller, page);
+        return;
+    };
+    let tpl = Arc::clone(&services.tpl);
+    let sup = Arc::clone(&services.sup);
+    let dir = page.watch_dir.borrow().clone();
+    let token = next_request_token();
+    page.watch_token.set(token);
+    controller.spawn_task(
+        move || start_watch_task(&service, &tpl, &sup, port.as_ref(), &dir),
+        move |controller, result| deliver_watch_start(controller, token, result),
+    );
 }
 
 /// 卡片 1 监控配置保存的后台任务：严格复刻源 `applyWatchConfig` 的写库与重启分支。
@@ -1189,18 +1364,20 @@ fn apply_watch_config(
         sync_archive_default(&input.watch_dir, &input.last_watch_dir, &input.archive_dir);
     service.set_archive_directory(Some(&synced_archive))?;
     service.set_watch_directory(&input.watch_dir)?;
-    let precheck_ok = if input.watching {
+    // 监控中切换目录：预检识别基础数据，缺失时仍保存目录/归档并停止监控，
+    // 结果携带完整警告文案用于弹窗（无额外 toast）。
+    let precheck_warning = if input.watching {
         let has_templates = !tpl.find_enabled()?.is_empty();
         let has_sup = !sup.find_enabled()?.is_empty();
-        ocr_precheck_warning(has_templates, has_sup).is_none()
+        ocr_precheck_warning(has_templates, has_sup)
     } else {
-        true
+        None
     };
     let decision = apply_watch_directory_change(
         saved_dir.as_deref(),
         &input.watch_dir,
         input.watching,
-        precheck_ok,
+        precheck_warning.is_none(),
     );
     let outcome = match decision {
         WatchDirOutcome::Restarted => {
@@ -1221,7 +1398,9 @@ fn apply_watch_config(
         WatchDirOutcome::Saved => WatchApplyNotice::Saved,
         WatchDirOutcome::Restarted => WatchApplyNotice::Restarted,
         WatchDirOutcome::RestartFailed(message) => WatchApplyNotice::RestartFailed(message),
-        WatchDirOutcome::RestartPrecheckFailed => WatchApplyNotice::None,
+        WatchDirOutcome::RestartPrecheckFailed => {
+            WatchApplyNotice::PrecheckWarning(precheck_warning.unwrap_or_default())
+        }
         WatchDirOutcome::Invalid => WatchApplyNotice::InvalidDir,
         WatchDirOutcome::Unchanged => WatchApplyNotice::None,
     };
@@ -1232,24 +1411,23 @@ fn apply_watch_config(
     })
 }
 
-/// 占用操作门后提交卡片 1 监控配置保存任务。
+/// 执行卡片 1 监控配置保存任务：读取最新控件值并在后台按源逻辑写库/重启。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `page`：系统配置页控制器（操作门已占用）；
-/// 形参 `watch_dir`：本次保存的监控目录；
-/// 形参 `archive_dir`：本次保存的归档目录；
-/// 形参 `archive_enabled`：本次保存的归档开关。
-fn start_watch_apply(
-    controller: &Rc<StartupController>,
-    page: &SystemConfigPage,
-    watch_dir: String,
-    archive_dir: String,
-    archive_enabled: bool,
-) {
-    let Some((service, services)) = card1_services(controller) else {
-        page.finish_watch();
+/// 形参 `page`：系统配置页控制器（操作门已占用）。
+fn start_watch_apply(controller: &Rc<StartupController>, page: &SystemConfigPage) {
+    let Some(window) = controller.window.upgrade() else {
+        complete_watch_op(controller, page);
         return;
     };
+    let Some((service, services)) = card1_services(controller) else {
+        complete_watch_op(controller, page);
+        return;
+    };
+    let global = window.global::<SystemConfigState>();
+    let watch_dir = page.watch_dir.borrow().clone();
+    let archive_dir = global.get_archive_dir().to_string();
+    let archive_enabled = global.get_archive_enabled();
     let tpl = Arc::clone(&services.tpl);
     let sup = Arc::clone(&services.sup);
     let port = Arc::clone(&controller.context.watch_port);
@@ -1277,7 +1455,7 @@ fn start_watch_apply(
     );
 }
 
-/// 处理卡片 1 监控配置保存结果：令牌匹配时释放操作门、回填归档目录并提示通知。
+/// 处理卡片 1 监控配置保存结果：令牌匹配时回填归档目录、提示或弹预检警告，并继续队列。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起保存时的请求令牌；
@@ -1291,16 +1469,15 @@ fn deliver_watch_apply(
         if page.watch_token.get() != token {
             return;
         }
-        page.finish_watch();
-        let Some(window) = controller.window.upgrade() else {
-            return;
-        };
+        let window = controller.window.upgrade();
         match result {
             Ok(output) => {
                 *page.last_watch_dir.borrow_mut() = output.last_watch_dir;
-                window
-                    .global::<SystemConfigState>()
-                    .set_archive_dir(output.archive_dir.into());
+                if let Some(window) = &window {
+                    window
+                        .global::<SystemConfigState>()
+                        .set_archive_dir(output.archive_dir.into());
+                }
                 match output.notice {
                     WatchApplyNotice::None => {}
                     WatchApplyNotice::InvalidDir => {
@@ -1318,26 +1495,40 @@ fn deliver_watch_apply(
                             format!("{WATCH_RESTART_FAILED_PREFIX}{message}"),
                         );
                     }
+                    WatchApplyNotice::PrecheckWarning(warning_text) => {
+                        // 监控中切换目录预检失败：已保存目录/归档并停止监控，仅弹警告无 toast。
+                        open_message(
+                            controller,
+                            MessageSpec::warning(PRE_WATCH_DIALOG_TITLE, warning_text.as_str()),
+                            None,
+                        );
+                    }
                 }
             }
             Err(error) => notify_service_error(controller, "保存监控配置", &error),
         }
-        refresh_watching(controller, &window, page);
+        if let Some(window) = &window {
+            refresh_watching(controller, window, page);
+        }
+        complete_watch_op(controller, page);
     });
 }
 
-/// 占用操作门后提交归档目录保存任务。
+/// 执行归档目录直接保存任务：读取最新归档目录文本并提交后台保存。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `page`：系统配置页控制器（操作门已占用）；
-/// 形参 `archive_dir`：待保存的归档目录文本。
-fn start_archive_save(
-    controller: &Rc<StartupController>,
-    page: &SystemConfigPage,
-    archive_dir: String,
-) {
+/// 形参 `page`：系统配置页控制器（操作门已占用）。
+fn start_archive_save(controller: &Rc<StartupController>, page: &SystemConfigPage) {
+    let Some(window) = controller.window.upgrade() else {
+        complete_watch_op(controller, page);
+        return;
+    };
+    let archive_dir = window
+        .global::<SystemConfigState>()
+        .get_archive_dir()
+        .to_string();
     let Some(service) = system_config_service(controller) else {
-        page.finish_watch();
+        complete_watch_op(controller, page);
         return;
     };
     let token = next_request_token();
@@ -1348,7 +1539,7 @@ fn start_archive_save(
     );
 }
 
-/// 处理归档目录直接保存结果：释放操作门并刷新状态，成功不弹提示。
+/// 处理归档目录直接保存结果：刷新状态、成功不弹提示，并继续队列。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起保存时的请求令牌；
@@ -1362,18 +1553,17 @@ fn deliver_archive_save(
         if page.watch_token.get() != token {
             return;
         }
-        page.finish_watch();
-        let Some(window) = controller.window.upgrade() else {
-            return;
-        };
         if let Err(error) = result {
             notify_service_error(controller, "保存归档目录", &error);
         }
-        refresh_watching(controller, &window, page);
+        if let Some(window) = controller.window.upgrade() {
+            refresh_watching(controller, &window, page);
+        }
+        complete_watch_op(controller, page);
     });
 }
 
-/// 卡片 1 启动监控的后台任务：预检识别基础数据，通过后调用启动函数并持久化开关。
+/// 卡片 1 启动监控的后台任务：后台校验目录、预检识别基础数据，通过后调用启动函数并持久化开关。
 ///
 /// 形参 `service`：系统配置服务；
 /// 形参 `tpl`：标签模板服务；
@@ -1387,6 +1577,10 @@ fn start_watch_task(
     port: &dyn FolderWatchPort,
     dir: &str,
 ) -> Result<WatchToggleOutcome, AppError> {
+    // 目录校验与文件系统探测放进后台任务，避免 UI 线程阻塞。
+    if let Some(error) = watch_start_error(dir) {
+        return Ok(WatchToggleOutcome::Invalid(error.to_owned()));
+    }
     let has_templates = !tpl.find_enabled()?.is_empty();
     let has_sup = !sup.find_enabled()?.is_empty();
     if let Some(warning) = ocr_precheck_warning(has_templates, has_sup) {
@@ -1406,7 +1600,7 @@ fn start_watch_task(
     }
 }
 
-/// 处理停止监控任务结果：释放操作门、提示成功并刷新状态。
+/// 处理停止监控任务结果：提示成功、刷新状态，并继续队列。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起任务时的请求令牌；
@@ -1420,19 +1614,18 @@ fn deliver_watch_stop(
         if page.watch_token.get() != token {
             return;
         }
-        page.finish_watch();
-        let Some(window) = controller.window.upgrade() else {
-            return;
-        };
         match result {
             Ok(()) => controller.toast(ToastKind::Success, WATCH_STOPPED_TOAST),
             Err(error) => notify_service_error(controller, "停止监控", &error),
         }
-        refresh_watching(controller, &window, page);
+        if let Some(window) = controller.window.upgrade() {
+            refresh_watching(controller, &window, page);
+        }
+        complete_watch_op(controller, page);
     });
 }
 
-/// 处理启动监控任务结果：释放操作门、按结果提示或弹预检警告并刷新状态。
+/// 处理启动监控任务结果：按结果提示或弹预检警告、刷新状态，并继续队列。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起任务时的请求令牌；
@@ -1446,10 +1639,6 @@ fn deliver_watch_start(
         if page.watch_token.get() != token {
             return;
         }
-        page.finish_watch();
-        let Some(window) = controller.window.upgrade() else {
-            return;
-        };
         match result {
             Ok(WatchToggleOutcome::Started) => {
                 controller.toast(ToastKind::Success, WATCH_STARTED_TOAST);
@@ -1472,7 +1661,10 @@ fn deliver_watch_start(
             }
             Err(error) => notify_service_error(controller, "启动监控", &error),
         }
-        refresh_watching(controller, &window, page);
+        if let Some(window) = controller.window.upgrade() {
+            refresh_watching(controller, &window, page);
+        }
+        complete_watch_op(controller, page);
     });
 }
 
@@ -1485,12 +1677,19 @@ fn engine_changed(controller: &Rc<StartupController>, index: i32) {
         return;
     };
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        if !page.is_snapshot_ready() {
+            return;
+        }
         let Ok(index_usize) = usize::try_from(index) else {
             return;
         };
         let Some(engine) = OcrEngineType::ALL.get(index_usize).copied() else {
             return;
         };
+        // 同一引擎重复选中不重置未保存的档位选择。
+        if index == page.engine_index.get() {
+            return;
+        }
         let Some(service) = controller.context.system_config.get() else {
             controller.toast(ToastKind::Error, CONFIG_SERVICES_NOT_READY);
             window
@@ -1516,6 +1715,9 @@ fn engine_changed(controller: &Rc<StartupController>, index: i32) {
 /// 形参 `index`：界面回传的档位下拉下标。
 fn tier_changed(controller: &Rc<StartupController>, index: i32) {
     let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        if !page.is_snapshot_ready() {
+            return;
+        }
         let Ok(index_usize) = usize::try_from(index) else {
             return;
         };
@@ -1534,6 +1736,9 @@ fn engine_save(controller: &Rc<StartupController>) {
     };
     let token = next_request_token();
     let selection = with_current_page(controller, |page: &SystemConfigPage| {
+        if !page.is_snapshot_ready() {
+            return None;
+        }
         let engine_index = usize::try_from(page.engine_index.get()).ok()?;
         let engine = *OcrEngineType::ALL.get(engine_index)?;
         let tier_index = usize::try_from(page.tier_index.get()).ok()?;
@@ -1593,13 +1798,20 @@ fn qr_save(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    let sanitize =
-        qr_sanitize_from_index(window.global::<SystemConfigState>().get_qr_sanitize_index());
+    // 仅接受合法 0/1 下标；未加载或非法下标不写入。
+    let Some(sanitize) =
+        qr_sanitize_choice(window.global::<SystemConfigState>().get_qr_sanitize_index())
+    else {
+        return;
+    };
     let Some(service) = system_config_service(controller) else {
         return;
     };
     let token = next_request_token();
     let accepted = with_current_page(controller, |page: &SystemConfigPage| {
+        if !page.is_snapshot_ready() {
+            return false;
+        }
         page.qr_token.set(token);
         true
     });
@@ -1641,16 +1853,16 @@ fn default_print_save(controller: &Rc<StartupController>) {
     let template_index = global.get_template_index();
     let token = next_request_token();
     let selection = with_current_page(controller, |page: &SystemConfigPage| {
+        let printers = page.printers.borrow();
+        let templates = page.templates.borrow();
+        let (printer_name, template_name) = resolve_default_print_selection(
+            page.is_snapshot_ready(),
+            &printers,
+            printer_index,
+            &templates,
+            template_index,
+        )?;
         page.print_token.set(token);
-        let printer_name = usize::try_from(printer_index)
-            .ok()
-            .and_then(|index| page.printers.borrow().get(index).cloned());
-        let template_name = usize::try_from(template_index).ok().and_then(|index| {
-            page.templates
-                .borrow()
-                .get(index)
-                .map(|template| template.name.clone())
-        });
         Some((printer_name, template_name))
     });
     let Some(Some((printer_name, template_name))) = selection else {
@@ -1716,6 +1928,9 @@ fn close_action_save(controller: &Rc<StartupController>) {
     };
     let token = next_request_token();
     let accepted = with_current_page(controller, |page: &SystemConfigPage| {
+        if !page.is_snapshot_ready() {
+            return false;
+        }
         page.close_token.set(token);
         true
     });
@@ -1728,7 +1943,8 @@ fn close_action_save(controller: &Rc<StartupController>) {
     );
 }
 
-/// 处理窗口关闭行为保存结果：令牌匹配时同步内存关闭行为并提示。
+/// 处理窗口关闭行为保存结果：成功后无论当前页是否仍在系统配置页都刷新内存关闭行为，
+/// 仅最新请求且当前页匹配时提示成功/失败。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起保存时的请求令牌；
@@ -1738,28 +1954,47 @@ fn deliver_close_action_save(
     token: u64,
     result: Result<(), AppError>,
 ) {
-    let _ = with_current_page(controller, |page: &SystemConfigPage| {
-        if page.close_token.get() != token {
-            return;
+    match result {
+        Ok(()) => {
+            // 持久化已生效：内存关闭行为必须同步，不依赖页面是否仍在当前页。
+            controller.app_state.refresh_close_action();
+            let _ = with_current_page(controller, |page: &SystemConfigPage| {
+                if page.close_token.get() == token {
+                    controller.toast(ToastKind::Success, CLOSE_ACTION_SAVED_TOAST);
+                }
+            });
         }
-        match result {
-            Ok(()) => {
-                controller.app_state.refresh_close_action();
-                controller.toast(ToastKind::Success, CLOSE_ACTION_SAVED_TOAST);
+        Err(error) => {
+            let shown = with_current_page(controller, |page: &SystemConfigPage| {
+                if page.close_token.get() == token {
+                    notify_service_error(controller, "保存窗口关闭行为", &error);
+                    true
+                } else {
+                    false
+                }
+            });
+            if shown != Some(true) && matches!(error, AppError::Internal(_)) {
+                warn!("保存窗口关闭行为失败：{error}");
             }
-            Err(error) => notify_service_error(controller, "保存窗口关闭行为", &error),
         }
-    });
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::rc::Weak;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use ol_core::db::{open_pool, run_migrations};
     use ol_core::error::AppError;
-    use ol_core::model::{CloseAction, ModelTier, OcrEngineType};
+    use ol_core::model::{CloseAction, ModelTier, OcrEngineType, PrinterTplOption};
+    use ol_core::service::ocr_label_sup::OcrLabelSupService;
+    use ol_core::service::ocr_label_tpl::OcrLabelTplService;
+    use ol_core::service::system_config::SystemConfigService;
 
     use super::*;
 
@@ -1787,12 +2022,14 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 记录启动调用与结果的测试监控端口。
+    /// 记录启动/停止调用与结果的测试监控端口。
     struct FakeWatchPort {
         /// 当前是否处于监控状态。
         watching: AtomicBool,
         /// 启动调用次数。
         start_calls: AtomicUsize,
+        /// 停止调用次数。
+        stop_calls: AtomicUsize,
         /// 启动失败消息；`None` 表示启动成功。
         fail_message: Option<&'static str>,
     }
@@ -1803,6 +2040,17 @@ mod tests {
             Self {
                 watching: AtomicBool::new(false),
                 start_calls: AtomicUsize::new(0),
+                stop_calls: AtomicUsize::new(0),
+                fail_message: None,
+            }
+        }
+
+        /// 创建初始处于监控状态的端口。
+        fn watching() -> Self {
+            Self {
+                watching: AtomicBool::new(true),
+                start_calls: AtomicUsize::new(0),
+                stop_calls: AtomicUsize::new(0),
                 fail_message: None,
             }
         }
@@ -1812,6 +2060,7 @@ mod tests {
             Self {
                 watching: AtomicBool::new(false),
                 start_calls: AtomicUsize::new(0),
+                stop_calls: AtomicUsize::new(0),
                 fail_message: Some(message),
             }
         }
@@ -1837,7 +2086,66 @@ mod tests {
 
         /// 停止监控并复位状态。
         fn stop(&self) {
+            self.stop_calls.fetch_add(1, Ordering::SeqCst);
             self.watching.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 配置域测试夹具：临时 SQLCipher 数据库与系统配置/模板/供应商服务。
+    struct TestServices {
+        /// 独占临时目录，测试结束清理。
+        dir: PathBuf,
+        /// 系统配置服务。
+        service: Arc<SystemConfigService>,
+        /// 标签模板服务。
+        tpl: OcrLabelTplService,
+        /// 供应商服务。
+        sup: OcrLabelSupService,
+    }
+
+    /// 创建独占临时数据库并构造配置域服务集合。
+    ///
+    /// 形参 `label`：临时目录用途标识。
+    fn setup_services(label: &str) -> TestServices {
+        let dir = temp_dir(label);
+        let pool = open_pool(&dir.join("config.db"), "file-pass").unwrap();
+        {
+            let mut conn = pool.get().unwrap();
+            run_migrations(&mut conn).unwrap();
+        }
+        let service = Arc::new(SystemConfigService::new(pool.clone()));
+        let tpl = OcrLabelTplService::new(pool.clone(), Arc::clone(&service));
+        let sup = OcrLabelSupService::new(pool.clone());
+        TestServices {
+            dir,
+            service,
+            tpl,
+            sup,
+        }
+    }
+
+    /// 构造最小页面控制器实例，用于验证页面状态层守卫。
+    fn test_page() -> SystemConfigPage {
+        SystemConfigPage {
+            controller: Weak::new(),
+            snapshot_loaded: Cell::new(false),
+            load_in_flight: Cell::new(false),
+            load_token: Cell::new(0),
+            watch_gate: RefCell::new(OperationGate::new()),
+            watch_queue: RefCell::new(WatchQueue::new()),
+            watch_token: Cell::new(0),
+            last_watch_dir: RefCell::new(String::new()),
+            watch_dir: RefCell::new(String::new()),
+            watching: Cell::new(false),
+            engine_index: Cell::new(-1),
+            tier_items: RefCell::new(Vec::new()),
+            tier_index: Cell::new(-1),
+            engine_token: Cell::new(0),
+            printers: RefCell::new(Vec::new()),
+            templates: RefCell::new(Vec::new()),
+            qr_token: Cell::new(0),
+            print_token: Cell::new(0),
+            close_token: Cell::new(0),
         }
     }
 
@@ -2135,9 +2443,6 @@ mod tests {
 
         assert_eq!(qr_sanitize_index(true), 0);
         assert_eq!(qr_sanitize_index(false), 1);
-        assert!(qr_sanitize_from_index(0));
-        assert!(!qr_sanitize_from_index(1));
-        assert!(!qr_sanitize_from_index(-1));
     }
 
     #[test]
@@ -2169,5 +2474,287 @@ mod tests {
         assert!(gate.is_busy());
         gate.finish();
         assert!(!gate.is_busy());
+    }
+
+    #[test]
+    fn should_queue_watch_operations_when_gate_busy() {
+        let mut gate = OperationGate::new();
+        let mut queue = WatchQueue::new();
+
+        // 模拟输入框失焦保存占用操作门。
+        assert!(gate.try_begin());
+        // 忙时归档开关/重复保存合并为一次 Apply，启停点击逐条保留不丢失。
+        queue.enqueue(WatchOp::Apply);
+        queue.enqueue(WatchOp::Apply);
+        queue.enqueue(WatchOp::Toggle);
+        queue.enqueue(WatchOp::Toggle);
+        queue.enqueue(WatchOp::SaveArchive);
+        // 队尾 SaveArchive 后的 Apply 覆盖归档保存（Apply 执行时读取最新值）。
+        queue.enqueue(WatchOp::Apply);
+        assert_eq!(queue.pop_next(), Some(WatchOp::Apply));
+        assert_eq!(queue.pop_next(), Some(WatchOp::Toggle));
+        assert_eq!(queue.pop_next(), Some(WatchOp::Toggle));
+        assert_eq!(queue.pop_next(), Some(WatchOp::Apply));
+        assert_eq!(queue.pop_next(), None);
+
+        // 队尾已有 Apply 时覆盖归档目录保存，不重复入队。
+        queue.enqueue(WatchOp::Apply);
+        queue.enqueue(WatchOp::SaveArchive);
+        queue.enqueue(WatchOp::SaveArchive);
+        assert_eq!(queue.pop_next(), Some(WatchOp::Apply));
+        assert_eq!(queue.pop_next(), None);
+
+        // 当前任务回调 finish 后可继续执行队首操作。
+        gate.finish();
+        assert!(!gate.is_busy());
+        assert!(gate.try_begin());
+        assert!(gate.is_busy());
+    }
+
+    #[test]
+    fn should_block_saves_before_snapshot_and_reject_invalid_selections() {
+        let printers = vec!["Zebra".to_owned()];
+        let templates = vec![PrinterTplOption {
+            id: 7,
+            name: "T1".to_owned(),
+        }];
+
+        // 快照未就绪：默认打印保存解析返回 None（拦截写入）。
+        assert_eq!(
+            resolve_default_print_selection(false, &printers, 0, &templates, 0),
+            None
+        );
+        // 快照就绪但下标非法：返回 None（拦截写入）。
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, -2, &templates, 0),
+            None
+        );
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, 99, &templates, 0),
+            None
+        );
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, 0, &templates, -2),
+            None
+        );
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, 0, &templates, 99),
+            None
+        );
+        // -1 表示未选：打印机清除、模板保持原配置。
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, -1, &templates, -1),
+            Some((None, None))
+        );
+        assert_eq!(
+            resolve_default_print_selection(true, &printers, 0, &templates, 0),
+            Some((Some("Zebra".to_owned()), Some("T1".to_owned())))
+        );
+
+        // QR 仅接受 0/1 合法下标；非法下标不写入。
+        assert_eq!(qr_sanitize_choice(0), Some(true));
+        assert_eq!(qr_sanitize_choice(1), Some(false));
+        assert_eq!(qr_sanitize_choice(-1), None);
+        assert_eq!(qr_sanitize_choice(2), None);
+
+        // 快照加载状态：失败保持未就绪可重试，成功后幂等。
+        assert!(can_start_snapshot_load(false, false));
+        assert!(!can_start_snapshot_load(false, true));
+        assert!(!can_start_snapshot_load(true, false));
+        let page = test_page();
+        assert!(!page.is_snapshot_ready());
+        page.snapshot_loaded.set(true);
+        assert!(page.is_snapshot_ready());
+    }
+
+    #[test]
+    fn should_retain_saved_default_printer_outside_lister() {
+        // 保存名不在系统打印机列表（P1 列表为空）时仍追加为候选并回显。
+        let candidates = printer_candidates(&[], Some("Legacy Printer"));
+        assert_eq!(candidates, vec!["Legacy Printer".to_owned()]);
+
+        // 仅改模板保存时仍按已保存名称写入，不当作未选清除。
+        let templates = vec![PrinterTplOption {
+            id: 3,
+            name: "Tpl".to_owned(),
+        }];
+        let resolved = resolve_default_print_selection(true, &candidates, 0, &templates, 0);
+        assert_eq!(
+            resolved,
+            Some((Some("Legacy Printer".to_owned()), Some("Tpl".to_owned())))
+        );
+
+        // 列表中已有同名打印机不重复追加；空白/缺失保存名不追加。
+        let listed = vec!["Zebra".to_owned(), "Alpha".to_owned()];
+        assert_eq!(printer_candidates(&listed, Some("Zebra")), listed);
+        assert_eq!(printer_candidates(&listed, Some("  ")), listed);
+        assert_eq!(printer_candidates(&listed, None), listed);
+
+        // 混合候选列表：旧名位于追加位置，选中下标回显旧名并保留。
+        let mixed = printer_candidates(&listed, Some("Legacy"));
+        assert_eq!(mixed.last().map(String::as_str), Some("Legacy"));
+        let index = i32::try_from(mixed.iter().position(|name| name == "Legacy").unwrap()).unwrap();
+        assert_eq!(
+            resolve_default_print_selection(true, &mixed, index, &[], -1),
+            Some((Some("Legacy".to_owned()), None))
+        );
+    }
+
+    #[test]
+    fn should_return_precheck_warning_when_restarting_watch_missing_ocr_data() {
+        let fixture = setup_services("watch-precheck");
+        let target = temp_dir("watch-precheck-target");
+        let old_dir = target.join("old");
+        let new_dir = target.join("new");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        let old_text = old_dir.display().to_string();
+        let new_text = new_dir.display().to_string();
+        fixture.service.set_watch_directory(&old_text).unwrap();
+        let old_default = archive_default(&old_text).unwrap();
+        fixture
+            .service
+            .set_archive_directory(Some(&old_default))
+            .unwrap();
+
+        let port = FakeWatchPort::watching();
+        let output = apply_watch_config(
+            &fixture.service,
+            &fixture.tpl,
+            &fixture.sup,
+            &port,
+            WatchApplyInput {
+                watch_dir: new_text.clone(),
+                archive_dir: String::new(),
+                archive_enabled: true,
+                last_watch_dir: old_text,
+                watching: true,
+            },
+        )
+        .unwrap();
+
+        // 预检失败仍保存新目录与归档默认值、停止监控、不启动，并携带完整警告文案。
+        let expected_warning = ocr_precheck_warning(false, false).unwrap();
+        match output.notice {
+            WatchApplyNotice::PrecheckWarning(text) => assert_eq!(text, expected_warning),
+            _ => panic!("监控中预检失败应返回 PrecheckWarning"),
+        }
+        let expected_archive = archive_default(&new_text).unwrap();
+        assert_eq!(output.archive_dir, expected_archive);
+        assert_eq!(output.last_watch_dir, new_text);
+        assert_eq!(
+            fixture.service.get_watch_directory().as_deref(),
+            Some(new_text.as_str())
+        );
+        assert_eq!(
+            fixture.service.get_archive_directory().as_deref(),
+            Some(expected_archive.as_str())
+        );
+        assert!(fixture.service.is_archive_enabled());
+        assert!(!port.is_watching());
+        assert_eq!(port.stop_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(port.start_calls.load(Ordering::SeqCst), 0);
+
+        let fixture_dir = fixture.dir.clone();
+        drop(fixture);
+        remove_temp_dir(&fixture_dir);
+        remove_temp_dir(&target);
+    }
+
+    #[test]
+    fn should_validate_watch_directory_inside_start_watch_task() {
+        let fixture = setup_services("watch-task");
+        let port = FakeWatchPort::ok();
+
+        // 目录校验在后台任务内最先执行，先于预检且不启动端口。
+        assert_eq!(
+            start_watch_task(&fixture.service, &fixture.tpl, &fixture.sup, &port, "  ").unwrap(),
+            WatchToggleOutcome::Invalid("请先填写监控目录".to_owned())
+        );
+        assert_eq!(
+            start_watch_task(
+                &fixture.service,
+                &fixture.tpl,
+                &fixture.sup,
+                &port,
+                "C:\\definitely-missing-ol-dir"
+            )
+            .unwrap(),
+            WatchToggleOutcome::Invalid("监控目录不存在".to_owned())
+        );
+        assert_eq!(port.start_calls.load(Ordering::SeqCst), 0);
+
+        // 有效目录但启用数据缺失：返回预检警告，不启动端口。
+        let target = temp_dir("watch-task-valid");
+        let outcome = start_watch_task(
+            &fixture.service,
+            &fixture.tpl,
+            &fixture.sup,
+            &port,
+            &target.display().to_string(),
+        )
+        .unwrap();
+        assert!(matches!(outcome, WatchToggleOutcome::PrecheckWarning(_)));
+        assert_eq!(port.start_calls.load(Ordering::SeqCst), 0);
+
+        let fixture_dir = fixture.dir.clone();
+        drop(fixture);
+        remove_temp_dir(&fixture_dir);
+        remove_temp_dir(&target);
+    }
+
+    #[test]
+    fn should_save_valid_watch_directory_and_sync_archive_default() {
+        let fixture = setup_services("watch-apply-saved");
+        let target = temp_dir("watch-apply-saved-target");
+        let new_dir = target.join("new");
+        fs::create_dir_all(&new_dir).unwrap();
+        let new_text = new_dir.display().to_string();
+        let old_text = "C:\\old".to_owned();
+        let old_default = archive_default(&old_text).unwrap();
+        fixture.service.set_watch_directory(&old_text).unwrap();
+        fixture
+            .service
+            .set_archive_directory(Some(&old_default))
+            .unwrap();
+
+        let port = FakeWatchPort::ok();
+        let output = apply_watch_config(
+            &fixture.service,
+            &fixture.tpl,
+            &fixture.sup,
+            &port,
+            WatchApplyInput {
+                watch_dir: new_text.clone(),
+                archive_dir: old_default,
+                archive_enabled: false,
+                last_watch_dir: old_text,
+                watching: false,
+            },
+        )
+        .unwrap();
+
+        let expected_archive = archive_default(&new_text).unwrap();
+        match output.notice {
+            WatchApplyNotice::Saved => {}
+            _ => panic!("未监控有效目录变化应返回 Saved"),
+        }
+        assert_eq!(output.archive_dir, expected_archive);
+        assert_eq!(
+            fixture.service.get_watch_directory().as_deref(),
+            Some(new_text.as_str())
+        );
+        assert_eq!(
+            fixture.service.get_archive_directory().as_deref(),
+            Some(expected_archive.as_str())
+        );
+        assert!(!fixture.service.is_archive_enabled());
+        assert_eq!(port.start_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(port.stop_calls.load(Ordering::SeqCst), 0);
+
+        let fixture_dir = fixture.dir.clone();
+        drop(fixture);
+        remove_temp_dir(&fixture_dir);
+        remove_temp_dir(&target);
     }
 }

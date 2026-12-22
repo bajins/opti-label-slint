@@ -44,6 +44,8 @@ export global SystemConfigState {
     in-out property <string> qr-sanitize-help: "启用后剥离码内容中的控制字符与零宽字符（如 GS1 分隔符，界面显示为方框）；禁用则保留原始内容";
     // 卡片 5 关闭行为帮助文案。
     in-out property <string> close-action-help: "点击标题栏 ✕ 时应用的默认行为，改变后下次点 ✕ 即按新默认执行。";
+    // 配置快照是否已成功加载；加载前禁用全部编辑与保存，避免晚到快照覆盖用户输入。
+    in-out property <bool> config-ready: false;
 
     // 卡片 1：监控目录输入变化。
     callback watch-dir-changed(string);
@@ -187,6 +189,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         Input {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             text <=> SystemConfigState.watch-dir;
                             placeholder: "输入或浏览选择监控的文件夹路径（含所有子文件夹）";
                             label: "监控目录";
@@ -201,6 +204,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "浏览";
                             variant: 2;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.watch-browse();
                             }
@@ -209,6 +213,7 @@ export component SystemConfigPage inherits Rectangle {
 
                     CheckBox {
                         checked <=> SystemConfigState.archive-enabled;
+                        enabled: SystemConfigState.config-ready;
                         text: "识别后归档到子目录(归档后源文件移走,避免重复扫描)";
                         toggled(checked) => {
                             SystemConfigState.archive-toggled(checked);
@@ -228,7 +233,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         Input {
                             horizontal-stretch: 1;
-                            enabled: SystemConfigState.archive-enabled;
+                            enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
                             text <=> SystemConfigState.archive-dir;
                             placeholder: "归档目录，默认为监控目录下的 ocred_images";
                             label: "归档目录";
@@ -240,7 +245,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "浏览";
                             variant: 2;
-                            enabled: SystemConfigState.archive-enabled;
+                            enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
                             clicked => {
                                 SystemConfigState.archive-browse();
                             }
@@ -279,6 +284,7 @@ export component SystemConfigPage inherits Rectangle {
                             text: SystemConfigState.watching ? "停止监控" : "启动监控";
                             variant: SystemConfigState.watching ? 3 : 0;
                             small: true;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.watch-toggle();
                             }
@@ -316,6 +322,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: SystemConfigState.engine-items;
                             selected-index <=> SystemConfigState.engine-index;
                             placeholder: "请选择识别引擎";
@@ -331,6 +338,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: SystemConfigState.tier-items;
                             selected-index <=> SystemConfigState.tier-index;
                             placeholder: "请选择模型档位";
@@ -347,6 +355,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "保存";
                             small: true;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.engine-save();
                             }
@@ -388,6 +397,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: [
                                 { value: "true", label: "已启用" },
                                 { value: "false", label: "已禁用" }
@@ -411,6 +421,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "保存";
                             small: true;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.qr-save();
                             }
@@ -448,6 +459,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: SystemConfigState.printer-items;
                             selected-index <=> SystemConfigState.printer-index;
                             placeholder: "请选择默认打印机";
@@ -460,6 +472,7 @@ export component SystemConfigPage inherits Rectangle {
 
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: SystemConfigState.template-items;
                             selected-index <=> SystemConfigState.template-index;
                             placeholder: "请选择默认打印模板";
@@ -473,6 +486,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "保存";
                             small: true;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.default-print-save();
                             }
@@ -515,6 +529,7 @@ export component SystemConfigPage inherits Rectangle {
                         // 下拉仅含两个可选项；未配置时选中下标为 -1，由 placeholder 显示 prompt。
                         ComboBox {
                             horizontal-stretch: 1;
+                            enabled: SystemConfigState.config-ready;
                             items: [
                                 { value: "HIDE_TO_TRAY", label: "最小化到托盘" },
                                 { value: "EXIT", label: "退出程序" }
@@ -541,6 +556,7 @@ export component SystemConfigPage inherits Rectangle {
                         Button {
                             text: "保存";
                             small: true;
+                            enabled: SystemConfigState.config-ready;
                             clicked => {
                                 SystemConfigState.close-action-save();
                             }
