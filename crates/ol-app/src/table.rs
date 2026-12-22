@@ -1,0 +1,1039 @@
+//! 分页表格视图模型与右键菜单桥接。
+//!
+//! 核心逻辑：`PagedTableState` 维护服务端分页所需的状态（页码、页大小、单列排序、
+//! 筛选、当前页行编号与选中集合），对齐源实现的分页语义：翻页/改页大小/排序/
+//! 筛选/每次重载都会清空选中，当前页删空且非首页时自动回退并交由调用方重查。
+//! `PagedTableState` 只依赖 `ol_core::paging` 的查询契约，不接触界面。
+//!
+//! 右键菜单：表格组件通过 Slint 全局 `TableMenuState` 转发右键与键盘事件，
+//! 本模块的 `bind_menu` 用 `context_menu::ContextMenuState` 状态机驱动菜单项、
+//! 选中项与激活结果，Slint 侧只负责渲染与回调转发。
+
+#![allow(dead_code)] // 表格视图模型由任务 13–20 的页面接入生产路径；右键菜单桥接已在 main.rs 注册，接入后移除本临时 allow。
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use ol_core::javacompat::str::{java_is_blank, java_trim};
+use ol_core::paging::{DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, PageQuery, SortSpec};
+use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+
+use crate::app::{AppWindow, MenuItem as SlintMenuItem, TableMenuState};
+use crate::context_menu::{ContextMenuState, MenuItem};
+use crate::slint_ids::{from_slint_id, to_slint_id};
+
+/// 单元格水平对齐方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellAlign {
+    /// 左对齐。
+    Left,
+    /// 居中。
+    Center,
+    /// 右对齐。
+    Right,
+}
+
+impl CellAlign {
+    /// 返回传给 Slint `TableColumn.align` 的对齐下标：左 0、中 1、右 2。
+    pub fn index(self) -> i32 {
+        match self {
+            CellAlign::Left => 0,
+            CellAlign::Center => 1,
+            CellAlign::Right => 2,
+        }
+    }
+}
+
+/// 单元格渲染类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+    /// 普通文本。
+    Text,
+    /// 启用状态（`已启用`/`已禁用`）。
+    Enabled,
+    /// 日期时间文本。
+    DateTime,
+    /// 数字（居中显示）。
+    Number,
+    /// 状态（成功绿/失败红居中）。
+    Status,
+    /// 可点击链接（主色文字）。
+    Link,
+}
+
+impl CellKind {
+    /// 返回传给 Slint `TableColumn.kind`/`TableCell.kind` 的单元格类型下标。
+    pub fn index(self) -> i32 {
+        match self {
+            CellKind::Text => 0,
+            CellKind::Enabled => 1,
+            CellKind::DateTime => 2,
+            CellKind::Number => 3,
+            CellKind::Status => 4,
+            CellKind::Link => 5,
+        }
+    }
+}
+
+/// 表格列定义：排序键、标题、最小宽度权重、对齐、单元格类型与是否可排序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableColumnSpec {
+    /// 排序键（由各仓储白名单解释）。
+    pub key: String,
+    /// 列头展示标题。
+    pub title: String,
+    /// 最小宽度权重（同时作为列宽比例平铺的权重）。
+    pub min_width: u32,
+    /// 单元格水平对齐方式。
+    pub align: CellAlign,
+    /// 单元格渲染类型。
+    pub kind: CellKind,
+    /// 是否允许点击列头排序。
+    pub sortable: bool,
+}
+
+/// 当前页勾选状态：未选中、部分选中（含当前页选中行数）或全选。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionState {
+    /// 未选中任何行。
+    None,
+    /// 当前页已选中 `n` 行。
+    Partial(usize),
+    /// 当前页全部选中。
+    All,
+}
+
+impl SelectionState {
+    /// 返回传给 Slint `select-all-state` 的三态下标：未选 0、部分 1、全选 2。
+    pub fn index(self) -> i32 {
+        match self {
+            SelectionState::None => 0,
+            SelectionState::Partial(_) => 1,
+            SelectionState::All => 2,
+        }
+    }
+}
+
+/// 分页表格状态机：分页查询参数、当前页结果与勾选集合。
+#[derive(Debug, Clone)]
+pub struct PagedTableState {
+    /// 每页条数。
+    page_size: u32,
+    /// 当前页索引（0 起始）。
+    page_index: u32,
+    /// 总页数，至少为 1。
+    total_pages: u32,
+    /// 总记录数。
+    total_elements: i64,
+    /// 当前页行编号。
+    page_ids: Vec<i64>,
+    /// 当前页已勾选行编号（有序集合保证输出稳定）。
+    selected: BTreeSet<i64>,
+    /// 单列排序；`None` 使用仓储默认排序。
+    sort: Option<SortSpec>,
+    /// 动态筛选键值。
+    filters: BTreeMap<String, String>,
+}
+
+impl Default for PagedTableState {
+    /// 默认表格状态：第 0 页、默认页大小、无排序、无筛选。
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PagedTableState {
+    /// 创建默认表格状态：第 0 页、每页 20 条、无排序、无筛选、空选中。
+    pub fn new() -> Self {
+        Self {
+            page_size: DEFAULT_PAGE_SIZE,
+            page_index: 0,
+            total_pages: 1,
+            total_elements: 0,
+            page_ids: Vec::new(),
+            selected: BTreeSet::new(),
+            sort: None,
+            filters: BTreeMap::new(),
+        }
+    }
+
+    /// 设置或清除筛选条件；空值（`None` 或 Java 语义空白）视为清除。
+    ///
+    /// 形参 `key`：筛选键名；
+    /// 形参 `value`：筛选值，`None` 或空白表示移除该筛选。
+    pub fn set_filter(&mut self, key: &str, value: Option<&str>) {
+        match value {
+            // 对齐源实现：空白值视为清除，非空白值按 Java trim 语义去除首尾控制/空格后保存。
+            Some(value) if !java_is_blank(value) => {
+                self.filters
+                    .insert(key.to_owned(), java_trim(value).to_owned());
+            }
+            _ => {
+                self.filters.remove(key);
+            }
+        }
+        // 对齐源实现 applyFilters：筛选变化总是回到首页并清空跨页选择。
+        self.page_index = 0;
+        self.selected.clear();
+    }
+
+    /// 构造当前分页查询参数（克隆排序与筛选）。
+    pub fn query(&self) -> PageQuery {
+        PageQuery::new(
+            self.page_index,
+            self.page_size,
+            self.sort.clone(),
+            self.filters.clone(),
+        )
+    }
+
+    /// 请求翻到指定页（0 起始）；越界或与当前页相同则忽略。
+    ///
+    /// 形参 `page_index`：目标页索引；
+    /// 返回 `true` 表示页索引发生变化且选中已清空，调用方应重查。
+    pub fn request_page(&mut self, page_index: u32) -> bool {
+        if page_index >= self.total_pages || page_index == self.page_index {
+            return false;
+        }
+        self.page_index = page_index;
+        self.selected.clear();
+        true
+    }
+
+    /// 请求修改每页条数；仅接受 10/20/50/100，变化时回到首页并清空选中。
+    ///
+    /// 形参 `page_size`：目标每页条数；
+    /// 返回 `true` 表示页大小发生变化，调用方应重查。
+    pub fn request_page_size(&mut self, page_size: u32) -> bool {
+        if !PAGE_SIZE_OPTIONS.contains(&page_size) || page_size == self.page_size {
+            return false;
+        }
+        self.page_size = page_size;
+        self.page_index = 0;
+        self.selected.clear();
+        true
+    }
+
+    /// 点击列头切换排序：无排序或其他列 → 升序 → 降序 → 无排序，并回到首页清空选中。
+    ///
+    /// 形参 `key`：被点击列的排序键；
+    /// 返回 `true` 表示排序已变化，调用方应重查。
+    pub fn cycle_sort(&mut self, key: &str) -> bool {
+        self.sort = match &self.sort {
+            Some(spec) if spec.key == key && spec.ascending => Some(SortSpec {
+                key: key.to_owned(),
+                ascending: false,
+            }),
+            Some(spec) if spec.key == key => None,
+            _ => Some(SortSpec {
+                key: key.to_owned(),
+                ascending: true,
+            }),
+        };
+        // 对齐源实现 reload：排序变化回到首页并清空选中。
+        self.page_index = 0;
+        self.selected.clear();
+        true
+    }
+
+    /// 应用一页查询结果并清空选中；当前页变空且非首页时回退一页并返回新页码。
+    ///
+    /// 形参 `page_ids`：当前页行主键列表；
+    /// 形参 `total_elements`：满足条件的总记录数；
+    /// 返回 `Some(page)` 表示当前页已空并回退到 `page`，调用方应针对该页重查。
+    pub fn apply_result(&mut self, page_ids: Vec<i64>, total_elements: i64) -> Option<u32> {
+        let size = i64::from(self.page_size.max(1));
+        let pages = if total_elements <= 0 {
+            0
+        } else {
+            // 向上取整；saturating_add 避免极大总数下的整数溢出。
+            total_elements.saturating_add(size - 1) / size
+        };
+        self.total_pages = pages.clamp(1, i64::from(u32::MAX)) as u32;
+        self.total_elements = total_elements;
+        self.page_ids = page_ids;
+        // 对齐源实现 loadCurrentPage：每次重载都清空跨页选择，避免歧义。
+        self.selected.clear();
+        if self.page_ids.is_empty() && self.page_index > 0 {
+            let fallback = self
+                .total_pages
+                .saturating_sub(1)
+                .min(self.page_index.saturating_sub(1));
+            self.page_index = fallback;
+            return Some(fallback);
+        }
+        None
+    }
+
+    /// 解析跳转输入（1 起始页码）并跳到目标页；非法、非正、越界或与当前页相同则忽略。
+    ///
+    /// 形参 `input`：页码输入框文本；
+    /// 返回 `true` 表示跳转成功，调用方应重查。
+    pub fn jump_to_page(&mut self, input: &str) -> bool {
+        // 对齐源实现 Integer.parseInt(text.trim()) - 1：trim 采用 Java 语义。
+        let Ok(target) = java_trim(input).parse::<i64>() else {
+            return false;
+        };
+        if target <= 0 {
+            return false;
+        }
+        let Ok(page_index) = u32::try_from(target - 1) else {
+            return false;
+        };
+        self.request_page(page_index)
+    }
+
+    /// 切换指定行的勾选状态。
+    ///
+    /// 形参 `id`：行主键。
+    pub fn toggle_row(&mut self, id: i64) {
+        if !self.selected.remove(&id) {
+            self.selected.insert(id);
+        }
+    }
+
+    /// 切换当前页全选：已全选时移除当前页全部行，否则选中当前页全部行。
+    pub fn toggle_all(&mut self) {
+        if self.selection_state() == SelectionState::All {
+            for id in &self.page_ids {
+                self.selected.remove(id);
+            }
+        } else {
+            for id in &self.page_ids {
+                self.selected.insert(*id);
+            }
+        }
+    }
+
+    /// 返回当前页勾选三态。
+    pub fn selection_state(&self) -> SelectionState {
+        if self.selected.is_empty() {
+            SelectionState::None
+        } else if !self.page_ids.is_empty()
+            && self.selected.len() == self.page_ids.len()
+            && self.page_ids.iter().all(|id| self.selected.contains(id))
+        {
+            SelectionState::All
+        } else {
+            SelectionState::Partial(self.selected.len())
+        }
+    }
+
+    /// 返回底栏左侧选中文案：`未选中` 或 `已选中 N 项`。
+    pub fn selection_text(&self) -> String {
+        if self.selected.is_empty() {
+            "未选中".to_owned()
+        } else {
+            format!("已选中 {} 项", self.selected.len())
+        }
+    }
+
+    /// 返回按行主键升序排列的已选中行编号。
+    pub fn selected_ids(&self) -> Vec<i64> {
+        self.selected.iter().copied().collect()
+    }
+
+    /// 清空全部勾选。
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    /// 返回当前页索引（0 起始）。
+    pub fn page_index(&self) -> u32 {
+        self.page_index
+    }
+
+    /// 返回当前每页条数。
+    pub fn page_size(&self) -> u32 {
+        self.page_size
+    }
+
+    /// 返回当前总页数（至少 1）。
+    pub fn total_pages(&self) -> u32 {
+        self.total_pages
+    }
+
+    /// 返回当前总记录数。
+    pub fn total_elements(&self) -> i64 {
+        self.total_elements
+    }
+
+    /// 返回当前单列排序规则。
+    pub fn sort(&self) -> Option<&SortSpec> {
+        self.sort.as_ref()
+    }
+
+    /// 返回当前页行主键列表。
+    pub fn page_ids(&self) -> &[i64] {
+        &self.page_ids
+    }
+}
+
+/// 把布尔启用状态格式化为界面文案：`已启用`/`已禁用`。
+///
+/// 形参 `enabled`：是否启用。
+pub fn format_enabled(enabled: bool) -> &'static str {
+    if enabled { "已启用" } else { "已禁用" }
+}
+
+/// 右键菜单动作：编辑或复制当前行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowMenuAction {
+    /// 编辑当前行。
+    Edit,
+    /// 复制当前行。
+    Copy,
+}
+
+impl RowMenuAction {
+    /// 返回传给 Slint `TableMenuState.action` 的动作下标：0 编辑、1 复制。
+    fn index(self) -> i32 {
+        match self {
+            RowMenuAction::Edit => 0,
+            RowMenuAction::Copy => 1,
+        }
+    }
+}
+
+/// 表格右键菜单状态：包装 `ContextMenuState` 并记录菜单项对应的动作与目标行。
+struct RowMenuModel {
+    /// 菜单状态机（打开、选中项、位置与键盘导航）。
+    state: ContextMenuState,
+    /// 与菜单项同下标的动作列表。
+    actions: Vec<RowMenuAction>,
+    /// 当前菜单关联的行主键。
+    row_id: i64,
+}
+
+/// 打开右键菜单的请求参数：由 Slint 全局回调或测试构造后交给菜单模型。
+struct RowMenuRequest<'a> {
+    /// 目标行主键。
+    row_id: i64,
+    /// 打开位置横坐标。
+    x: f32,
+    /// 打开位置纵坐标。
+    y: f32,
+    /// 是否允许编辑。
+    allow_edit: bool,
+    /// 是否允许复制。
+    allow_copy: bool,
+    /// 编辑菜单项文案。
+    edit_label: &'a str,
+    /// 复制菜单项文案。
+    copy_label: &'a str,
+}
+
+/// 菜单状态快照：在释放模型借用后再写入 Slint 全局属性，避免重入借用冲突。
+struct RowMenuSnapshot {
+    /// 菜单是否打开。
+    open: bool,
+    /// 菜单项列表。
+    items: Vec<MenuItem>,
+    /// 当前选中项下标。
+    selected: Option<usize>,
+    /// 打开位置横坐标。
+    x: f32,
+    /// 打开位置纵坐标。
+    y: f32,
+}
+
+impl RowMenuModel {
+    /// 创建关闭状态的菜单模型。
+    fn new() -> Self {
+        Self {
+            state: ContextMenuState::closed(),
+            actions: Vec::new(),
+            row_id: -1,
+        }
+    }
+
+    /// 按请求中允许的操作生成菜单项并用 `ContextMenuState::open` 打开菜单；无可用项时保持关闭。
+    ///
+    /// 形参 `request`：菜单打开请求参数（目标行、位置、允许操作与文案）。
+    fn open(&mut self, request: &RowMenuRequest<'_>) {
+        let mut items = Vec::new();
+        let mut actions = Vec::new();
+        if request.allow_edit {
+            items.push(MenuItem {
+                label: request.edit_label.to_owned(),
+                enabled: true,
+            });
+            actions.push(RowMenuAction::Edit);
+        }
+        if request.allow_copy {
+            items.push(MenuItem {
+                label: request.copy_label.to_owned(),
+                enabled: true,
+            });
+            actions.push(RowMenuAction::Copy);
+        }
+        if items.is_empty() {
+            self.close();
+            return;
+        }
+        self.actions = actions;
+        self.row_id = request.row_id;
+        self.state = ContextMenuState::open(items, request.x, request.y);
+    }
+
+    /// 按方向移动菜单选中项。
+    ///
+    /// 形参 `delta`：移动步数，正数向下、负数向上。
+    fn move_selection(&mut self, delta: i32) {
+        self.state.move_selection(delta);
+    }
+
+    /// 选中指定菜单项下标；下标非法时关闭菜单。
+    ///
+    /// 形参 `index`：菜单项下标。
+    fn select(&mut self, index: i32) {
+        if index < 0 || index as usize >= self.state.items.len() {
+            self.close();
+            return;
+        }
+        self.state.selected = Some(index as usize);
+    }
+
+    /// 激活当前选中项并返回动作与目标行主键。
+    fn activate(&mut self) -> Option<(RowMenuAction, i64)> {
+        let index = self.state.activate()?;
+        let action = self.actions.get(index).copied()?;
+        let row_id = self.row_id;
+        self.actions.clear();
+        Some((action, row_id))
+    }
+
+    /// 关闭菜单并清空动作列表。
+    fn close(&mut self) {
+        self.state.close();
+        self.actions.clear();
+    }
+
+    /// 生成当前菜单状态快照。
+    fn snapshot(&self) -> RowMenuSnapshot {
+        RowMenuSnapshot {
+            open: self.state.open,
+            items: self.state.items.clone(),
+            selected: self.state.selected,
+            x: self.state.x,
+            y: self.state.y,
+        }
+    }
+}
+
+/// 把菜单快照写入 Slint 全局 `TableMenuState`，驱动 `PopupMenu` 的可见性与选中项。
+///
+/// 形参 `window`：主窗口实例，用于访问 `TableMenuState` 全局；
+/// 形参 `snapshot`：要同步的菜单状态快照。
+fn sync_menu_state(window: &AppWindow, snapshot: &RowMenuSnapshot) {
+    let global = window.global::<TableMenuState>();
+    let items: Vec<SlintMenuItem> = snapshot
+        .items
+        .iter()
+        .map(|item| SlintMenuItem {
+            label: item.label.clone().into(),
+            enabled: item.enabled,
+        })
+        .collect();
+    // 先写入菜单项与选中态，最后切换可见性，避免浮层闪现旧内容。
+    global.set_items(ModelRc::new(VecModel::from(items)));
+    global.set_selected(
+        snapshot
+            .selected
+            .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
+    );
+    global.set_x(snapshot.x);
+    global.set_y(snapshot.y);
+    global.set_open(snapshot.open);
+}
+
+/// 递增全局打开请求序号，通知表格组件显示本次菜单请求（兼容上次残留的打开态）。
+///
+/// 形参 `window`：主窗口实例，用于访问 `TableMenuState` 全局。
+fn publish_open_request(window: &AppWindow) {
+    let global = window.global::<TableMenuState>();
+    global.set_request_seq(global.get_request_seq().saturating_add(1));
+}
+
+/// 把菜单激活结果回传给表格组件：写入动作与行编号并递增动作序号。
+///
+/// 形参 `window`：主窗口实例，用于访问 `TableMenuState` 全局；
+/// 形参 `activated`：激活得到的动作与目标行主键；`None` 表示仅关闭不触发动作。
+fn publish_activation(window: &AppWindow, activated: Option<(RowMenuAction, i64)>) {
+    let Some((action, row_id)) = activated else {
+        return;
+    };
+    let global = window.global::<TableMenuState>();
+    global.set_action(action.index());
+    global.set_row_id(to_slint_id(row_id));
+    global.set_action_seq(global.get_action_seq().saturating_add(1));
+}
+
+/// 把表格右键菜单全局桥接到 Rust `ContextMenuState` 状态机。
+///
+/// 形参 `window`：主窗口弱引用，用于读写 Slint 全局 `TableMenuState`。
+pub fn bind_menu(window: Weak<AppWindow>) {
+    let model = Rc::new(RefCell::new(RowMenuModel::new()));
+    let Some(app) = window.upgrade() else {
+        return;
+    };
+    let global = app.global::<TableMenuState>();
+
+    {
+        let model = Rc::clone(&model);
+        let weak = window.clone();
+        global.on_open_requested(
+            move |row_id, x, y, allow_edit, allow_copy, edit_label, copy_label| {
+                // 行编号经 slint_ids 往返转换：负数等非法编号直接忽略。
+                let Some(row_id) = from_slint_id(row_id) else {
+                    return;
+                };
+                let snapshot = {
+                    let mut menu = model.borrow_mut();
+                    menu.open(&RowMenuRequest {
+                        row_id,
+                        x,
+                        y,
+                        allow_edit,
+                        allow_copy,
+                        edit_label: edit_label.as_str(),
+                        copy_label: copy_label.as_str(),
+                    });
+                    menu.snapshot()
+                };
+                if let Some(window) = weak.upgrade() {
+                    sync_menu_state(&window, &snapshot);
+                    publish_open_request(&window);
+                }
+            },
+        );
+    }
+
+    {
+        let model = Rc::clone(&model);
+        let weak = window.clone();
+        global.on_key_requested(move |code| {
+            // 键盘请求编码：0 上、1 下、2 激活、3 关闭。
+            let (snapshot, activated) = {
+                let mut menu = model.borrow_mut();
+                let activated = match code {
+                    0 => {
+                        menu.move_selection(-1);
+                        None
+                    }
+                    1 => {
+                        menu.move_selection(1);
+                        None
+                    }
+                    2 => menu.activate(),
+                    3 => {
+                        menu.close();
+                        None
+                    }
+                    _ => return,
+                };
+                (menu.snapshot(), activated)
+            };
+            if let Some(window) = weak.upgrade() {
+                sync_menu_state(&window, &snapshot);
+                publish_activation(&window, activated);
+            }
+        });
+    }
+
+    {
+        let model = Rc::clone(&model);
+        let weak = window.clone();
+        global.on_select_requested(move |index| {
+            let (snapshot, activated) = {
+                let mut menu = model.borrow_mut();
+                menu.select(index);
+                let activated = menu.activate();
+                (menu.snapshot(), activated)
+            };
+            if let Some(window) = weak.upgrade() {
+                sync_menu_state(&window, &snapshot);
+                publish_activation(&window, activated);
+            }
+        });
+    }
+
+    {
+        let model = Rc::clone(&model);
+        let weak = window.clone();
+        global.on_close_requested(move || {
+            let snapshot = {
+                let mut menu = model.borrow_mut();
+                menu.close();
+                menu.snapshot()
+            };
+            if let Some(window) = weak.upgrade() {
+                sync_menu_state(&window, &snapshot);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CellAlign, CellKind, PagedTableState, RowMenuAction, RowMenuModel, RowMenuRequest,
+        SelectionState, format_enabled,
+    };
+    use ol_core::paging::{DEFAULT_PAGE_SIZE, PageQuery, SortSpec};
+
+    fn sort_spec(key: &str, ascending: bool) -> SortSpec {
+        SortSpec {
+            key: key.to_owned(),
+            ascending,
+        }
+    }
+
+    fn menu_request(
+        row_id: i64,
+        x: f32,
+        y: f32,
+        allow_edit: bool,
+        allow_copy: bool,
+    ) -> RowMenuRequest<'static> {
+        RowMenuRequest {
+            row_id,
+            x,
+            y,
+            allow_edit,
+            allow_copy,
+            edit_label: "编辑",
+            copy_label: "复制",
+        }
+    }
+
+    #[test]
+    fn should_default_to_first_page_and_twenty_items() {
+        let state = PagedTableState::new();
+        let query = state.query();
+        assert_eq!(query.page_index, 0);
+        assert_eq!(query.page_size, DEFAULT_PAGE_SIZE);
+        assert_eq!(query.page_size, 20);
+        assert_eq!(query.sort, None);
+        assert!(query.filters.is_empty());
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.page_size(), 20);
+        assert_eq!(state.total_pages(), 1);
+        assert_eq!(state.total_elements(), 0);
+        assert!(state.page_ids().is_empty());
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(state.selection_text(), "未选中");
+        assert!(state.selected_ids().is_empty());
+        assert_eq!(state.sort(), None);
+        // 未取得结果前总页数为 1，请求第 2 页应被忽略。
+        let mut fresh = PagedTableState::new();
+        assert!(!fresh.request_page(1));
+        assert_eq!(fresh.query(), PageQuery::default());
+    }
+
+    #[test]
+    fn should_cycle_sort_asc_desc_none_and_reset_page_and_selection() {
+        let mut state = PagedTableState::new();
+        state.apply_result((1..=20).collect(), 41);
+        assert!(state.request_page(1));
+        state.toggle_row(21);
+        assert_eq!(state.page_index(), 1);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+
+        // 第一次点击：该列升序，回到首页并清空选中。
+        assert!(state.cycle_sort("code"));
+        assert_eq!(state.sort(), Some(&sort_spec("code", true)));
+        assert_eq!(state.query().sort, Some(sort_spec("code", true)));
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 第二次点击：同列降序，同样回到首页并清空选中。
+        assert!(state.request_page(1));
+        state.toggle_row(21);
+        assert!(state.cycle_sort("code"));
+        assert_eq!(state.sort(), Some(&sort_spec("code", false)));
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 第三次点击：取消排序，恢复默认排序。
+        assert!(state.request_page(2));
+        state.toggle_row(41);
+        assert!(state.cycle_sort("code"));
+        assert_eq!(state.sort(), None);
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 切换到另一列立即升序。
+        assert!(state.cycle_sort("name"));
+        assert_eq!(state.sort(), Some(&sort_spec("name", true)));
+        assert!(state.cycle_sort("code"));
+        assert_eq!(state.sort(), Some(&sort_spec("code", true)));
+    }
+
+    #[test]
+    fn should_clear_selection_on_page_and_page_size_change() {
+        let mut state = PagedTableState::new();
+        state.apply_result((1..=20).collect(), 41);
+        assert_eq!(state.total_pages(), 3);
+        assert!(state.request_page(1));
+        state.toggle_row(21);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+
+        // 修改页大小：仅接受 10/20/50/100，变化时回到首页并清空选中。
+        assert!(state.request_page_size(50));
+        assert_eq!(state.page_size(), 50);
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert!(!state.request_page_size(50));
+        assert!(!state.request_page_size(30));
+        assert_eq!(state.page_size(), 50);
+
+        // 重建第 0 页 3 页结果后验证翻页边界。
+        assert!(state.request_page_size(20));
+        assert_eq!(state.page_size(), 20);
+        state.apply_result((1..=20).collect(), 41);
+        assert_eq!(state.total_pages(), 3);
+        assert!(state.request_page(2));
+        state.toggle_row(41);
+        assert!(state.request_page(1));
+        assert_eq!(state.page_index(), 1);
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 越界页码与当前页请求均忽略且不改变页码。
+        assert!(!state.request_page(3));
+        assert!(!state.request_page(1));
+        assert_eq!(state.page_index(), 1);
+    }
+
+    #[test]
+    fn should_clear_selection_on_every_reload_and_fallback_when_page_emptied() {
+        let mut state = PagedTableState::new();
+        assert_eq!(state.apply_result((1..=20).collect(), 41), None);
+        assert_eq!(state.total_pages(), 3);
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.page_ids().len(), 20);
+
+        // 第 3 页仅剩 1 条：选中后正常重载，选中被清空且不触发回退。
+        assert!(state.request_page(2));
+        state.toggle_row(41);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        assert_eq!(state.apply_result(vec![41], 41), None);
+        assert_eq!(state.page_index(), 2);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(state.page_ids(), &[41]);
+
+        // 第 3 页唯一行被选中即构成当前页全选；删空后剩 40 条 → 2 页：回退到第 2 页并提示重查。
+        state.toggle_row(41);
+        assert_eq!(state.selection_state(), SelectionState::All);
+        assert_eq!(state.apply_result(vec![], 40), Some(1));
+        assert_eq!(state.page_index(), 1);
+        assert_eq!(state.total_pages(), 2);
+        assert_eq!(state.total_elements(), 40);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert!(state.page_ids().is_empty());
+
+        // 回退后的正常重载同样清空选中。
+        assert_eq!(state.apply_result((1..=20).collect(), 40), None);
+        assert_eq!(state.page_index(), 1);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(state.page_ids(), &(1..=20).collect::<Vec<i64>>()[..]);
+
+        // 总数清零时从末页回退到第 0 页。
+        let mut state = PagedTableState::new();
+        assert_eq!(state.apply_result(vec![1], 41), None);
+        assert_eq!(state.total_pages(), 3);
+        assert!(state.request_page(2));
+        assert_eq!(state.apply_result(vec![], 0), Some(0));
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.total_pages(), 1);
+        assert_eq!(state.total_elements(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 首页空结果不触发回退。
+        let mut state = PagedTableState::new();
+        assert_eq!(state.apply_result(vec![], 0), None);
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.total_pages(), 1);
+
+        // 首页正常重载也清空选中。
+        let mut state = PagedTableState::new();
+        state.apply_result(vec![1, 2], 2);
+        state.toggle_row(1);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        assert_eq!(state.apply_result(vec![1, 2], 2), None);
+        assert_eq!(state.selection_state(), SelectionState::None);
+    }
+
+    #[test]
+    fn should_jump_to_page_with_one_based_input() {
+        let mut state = PagedTableState::new();
+        state.apply_result((1..=20).collect(), 41);
+        assert_eq!(state.total_pages(), 3);
+
+        assert!(state.jump_to_page("2"));
+        assert_eq!(state.page_index(), 1);
+        assert!(state.jump_to_page(" 3 "));
+        assert_eq!(state.page_index(), 2);
+
+        // 非法、非正、越界输入全部忽略且页码不变。
+        for input in ["0", "-1", "abc", "", "4", "2.0"] {
+            assert!(!state.jump_to_page(input), "输入 {input:?} 应被忽略");
+            assert_eq!(state.page_index(), 2);
+        }
+
+        // 跳当前页返回 false。
+        assert!(!state.jump_to_page("3"));
+        assert_eq!(state.page_index(), 2);
+
+        // 有效跳转清空选中。
+        state.toggle_row(41);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        assert!(state.jump_to_page("1"));
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+    }
+
+    #[test]
+    fn should_track_tri_state_selection_and_text() {
+        let mut state = PagedTableState::new();
+        state.apply_result(vec![31, 12, 23], 3);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(state.selection_text(), "未选中");
+
+        state.toggle_row(12);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        assert_eq!(state.selection_text(), "已选中 1 项");
+        assert_eq!(state.selected_ids(), vec![12]);
+
+        // 取消勾选恢复未选中。
+        state.toggle_row(12);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        state.toggle_row(12);
+
+        // 选中编号输出按主键升序稳定。
+        state.toggle_row(31);
+        state.toggle_row(23);
+        assert_eq!(state.selected_ids(), vec![12, 23, 31]);
+        assert_eq!(state.selection_state(), SelectionState::All);
+        assert_eq!(state.selection_text(), "已选中 3 项");
+
+        // 全选态再次切换会取消当前页全部选中。
+        state.toggle_all();
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(state.selection_text(), "未选中");
+        assert!(state.selected_ids().is_empty());
+
+        // 部分选中时切换全选会选中当前页全部行。
+        state.toggle_row(31);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        state.toggle_all();
+        assert_eq!(state.selection_state(), SelectionState::All);
+        assert_eq!(state.selected_ids(), vec![12, 23, 31]);
+
+        // 显式清空选中。
+        state.clear_selection();
+        assert_eq!(state.selection_state(), SelectionState::None);
+
+        // 筛选变化：清空选中并重置到首页。
+        let mut state = PagedTableState::new();
+        state.apply_result((1..=20).collect(), 41);
+        assert!(state.request_page(1));
+        state.toggle_row(21);
+        assert_eq!(state.selection_state(), SelectionState::Partial(1));
+        state.set_filter("keyword", Some("abc"));
+        assert_eq!(state.page_index(), 0);
+        assert_eq!(state.selection_state(), SelectionState::None);
+        assert_eq!(
+            state.query().filters.get("keyword").map(String::as_str),
+            Some("abc")
+        );
+        state.set_filter("keyword", Some(" abc "));
+        assert_eq!(
+            state.query().filters.get("keyword").map(String::as_str),
+            Some("abc")
+        );
+        // None、空白字符串与全角空格等价清除筛选。
+        state.set_filter("keyword", Some("   "));
+        assert!(!state.query().filters.contains_key("keyword"));
+        state.set_filter("keyword", Some("x"));
+        state.set_filter("keyword", None);
+        assert!(state.query().filters.is_empty());
+        state.set_filter("keyword", Some("y"));
+        state.set_filter("keyword", Some("\u{3000}"));
+        assert!(state.query().filters.is_empty());
+    }
+
+    #[test]
+    fn should_format_enabled_cell() {
+        assert_eq!(format_enabled(true), "已启用");
+        assert_eq!(format_enabled(false), "已禁用");
+    }
+
+    #[test]
+    fn should_map_cell_and_selection_indices_for_slint() {
+        assert_eq!(CellAlign::Left.index(), 0);
+        assert_eq!(CellAlign::Center.index(), 1);
+        assert_eq!(CellAlign::Right.index(), 2);
+        assert_eq!(CellKind::Text.index(), 0);
+        assert_eq!(CellKind::Enabled.index(), 1);
+        assert_eq!(CellKind::DateTime.index(), 2);
+        assert_eq!(CellKind::Number.index(), 3);
+        assert_eq!(CellKind::Status.index(), 4);
+        assert_eq!(CellKind::Link.index(), 5);
+        assert_eq!(SelectionState::None.index(), 0);
+        assert_eq!(SelectionState::Partial(2).index(), 1);
+        assert_eq!(SelectionState::All.index(), 2);
+    }
+
+    #[test]
+    fn should_build_row_menu_from_allowed_actions() {
+        let mut menu = RowMenuModel::new();
+        menu.open(&menu_request(7, 12.0, 34.0, true, true));
+        assert!(menu.state.open);
+        assert_eq!(menu.state.items.len(), 2);
+        assert_eq!(menu.state.items[0].label, "编辑");
+        assert_eq!(menu.state.items[1].label, "复制");
+        assert_eq!(menu.state.selected, Some(0));
+        assert_eq!(menu.state.x, 12.0);
+        assert_eq!(menu.state.y, 34.0);
+        assert_eq!(menu.activate(), Some((RowMenuAction::Edit, 7)));
+        assert!(!menu.state.open);
+
+        // 仅允许复制时只有复制项，激活返回复制动作。
+        menu.open(&menu_request(9, 0.0, 0.0, false, true));
+        assert_eq!(menu.state.items.len(), 1);
+        assert_eq!(menu.state.items[0].label, "复制");
+        assert_eq!(menu.activate(), Some((RowMenuAction::Copy, 9)));
+
+        // 无可用项时不弹出。
+        menu.open(&menu_request(11, 0.0, 0.0, false, false));
+        assert!(!menu.state.open);
+        assert!(menu.state.items.is_empty());
+        assert_eq!(menu.activate(), None);
+    }
+
+    #[test]
+    fn should_navigate_row_menu_and_select_item() {
+        let mut menu = RowMenuModel::new();
+        menu.open(&menu_request(5, 0.0, 0.0, true, true));
+        menu.move_selection(1);
+        assert_eq!(menu.state.selected, Some(1));
+        menu.move_selection(1);
+        assert_eq!(menu.state.selected, Some(0));
+        menu.select(1);
+        assert_eq!(menu.activate(), Some((RowMenuAction::Copy, 5)));
+
+        // 非法下标选择会关闭菜单。
+        menu.open(&menu_request(6, 0.0, 0.0, true, false));
+        menu.select(3);
+        assert!(!menu.state.open);
+        assert_eq!(menu.activate(), None);
+
+        // 主动关闭清空动作与菜单状态。
+        menu.open(&menu_request(8, 1.0, 2.0, true, true));
+        menu.close();
+        assert!(!menu.state.open);
+        assert!(menu.state.items.is_empty());
+    }
+}

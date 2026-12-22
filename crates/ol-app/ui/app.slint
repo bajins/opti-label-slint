@@ -33,6 +33,8 @@ import { AboutDialog } from "dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "dialogs/rulegen_placeholder_dialog.slint";
 import { Splitter } from "widgets/splitter.slint";
 import { EllipsisText } from "widgets/ellipsis_text.slint";
+import { PaginatedTableView, TableColumn, TableCell, TableRow, TableMenuState } from "widgets/paginated_table.slint";
+export { TableColumn, TableCell, TableRow, TableMenuState }
 
 // 关闭行为选择弹窗：关闭行为未配置时询问用户。
 component CloseActionDialog inherits Rectangle {
@@ -807,6 +809,58 @@ export component AppWindow inherits Window {
         EllipsisText {
             text: "probe";
             align: 0;
+        }
+        PaginatedTableView {
+            width: 640px;
+            height: 360px;
+            columns: [{ key: "probe", title: "probe", min-width: 80, align: 0, kind: 0, sortable: true }];
+            rows: [{ id: 1, selected: false, cells: [{ text: "probe", kind: 0 }] }];
+            total-elements: 0;
+            page-index: 0;
+            page-size: 20;
+            total-pages: 1;
+            selection-text: "未选中";
+            select-all-state: 0;
+            sort-key: "";
+            sort-asc: true;
+            loading: false;
+            empty-text: "暂无数据";
+            allow-edit: true;
+            allow-copy: true;
+            edit-label: "编辑";
+            copy-label: "复制";
+            row-height: 32px;
+            select-row(id) => {
+                debug(id);
+            }
+            select-all => {
+                debug("select-all");
+            }
+            sort-requested(key) => {
+                debug(key);
+            }
+            page-requested(page) => {
+                debug(page);
+            }
+            page-size-changed(size) => {
+                debug(size);
+            }
+            jump-requested(text) => {
+                debug(text);
+            }
+            row-view(id) => {
+                debug(id);
+            }
+            row-edit(id) => {
+                debug(id);
+            }
+            row-copy(id) => {
+                debug(id);
+            }
+            cell-link-clicked(row, column) => {
+                debug(row);
+                debug(column);
+            }
         }
         Card {
         }

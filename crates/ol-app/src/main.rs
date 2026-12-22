@@ -17,6 +17,7 @@ mod session;
 mod shell;
 mod slint_ids;
 mod startup;
+mod table;
 mod tasks;
 mod theme;
 mod toast;
@@ -77,6 +78,8 @@ fn run() -> Result<(), String> {
     theme::apply_preferences(ui.window(), &preferences);
     ui.window().set_page(PAGE_LOADING);
     ui.bind_callbacks();
+    // 表格右键菜单全局桥接注册一次，由各页面的分页表格复用。
+    table::bind_menu(ui.window().as_weak());
     ui.install_close_handler();
 
     // 单实例守卫必须存活到事件循环结束；失败时展示信息页，关闭窗口即退出。

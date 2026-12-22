@@ -1,0 +1,1035 @@
+// 分页表格控件：勾选列 + 按最小宽度权重平铺的业务列 + 服务端分页底栏 + 根内右键菜单。
+// 右键菜单的显隐、菜单项与选中项由 Rust 侧 context_menu::ContextMenuState 经全局
+// TableMenuState 驱动；组件只负责渲染、坐标换算与事件转发。
+// 同一时刻只允许一个分页表格展示右键菜单（浮层坐标为相对本组件根的坐标）。
+
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { ComboBox } from "combo_box.slint";
+import { EllipsisText } from "ellipsis_text.slint";
+import { PopupMenu } from "context_menu.slint";
+import { ComboItem, MenuItem } from "types.slint";
+
+// 表格列定义：min-width 同时作为列宽平铺权重，align 0 左/1 中/2 右，kind 0..5 对应单元格类型。
+export struct TableColumn {
+    // 排序键。
+    key: string,
+    // 列头标题。
+    title: string,
+    // 最小宽度与平铺权重（像素/权重）。
+    min-width: int,
+    // 水平对齐：0 左、1 中、2 右。
+    align: int,
+    // 单元格类型：0 文本、1 启用、2 时间、3 数字、4 状态、5 链接。
+    kind: int,
+    // 是否可点击列头排序。
+    sortable: bool,
+}
+
+// 单元格数据：kind 取值与 TableColumn.kind 一致。
+export struct TableCell {
+    // 展示文本。
+    text: string,
+    // 单元格类型：0 文本、1 启用、2 时间、3 数字、4 状态、5 链接。
+    kind: int,
+}
+
+// 表格行：id 为经饱和转换的 Slint 编号，selected 为当前页勾选态。
+export struct TableRow {
+    // 行编号（数据库主键饱和转换后的 Slint int）。
+    id: int,
+    // 是否已勾选。
+    selected: bool,
+    // 按列顺序排列的单元格。
+    cells: [TableCell],
+}
+
+// 表格右键菜单全局桥：Rust 侧状态机写入 open/items/selected/x/y 与激活结果，
+// 组件回发右键打开、键盘与点击请求；状态字段全部由 Rust 侧驱动。
+export global TableMenuState {
+    // 菜单是否打开。
+    in-out property <bool> open: false;
+    // 菜单项列表。
+    in-out property <[MenuItem]> items;
+    // 当前选中项下标；-1 表示无。
+    in-out property <int> selected: -1;
+    // 菜单打开位置（相对表格组件根坐标）。
+    in-out property <length> x: 0px;
+    in-out property <length> y: 0px;
+    // 最近一次激活的动作：0 编辑、1 复制。
+    in-out property <int> action: -1;
+    // 最近一次激活的目标行编号。
+    in-out property <int> row-id: -1;
+    // 动作序号：每次激活递增，驱动组件发出对应的行回调。
+    in-out property <int> action-seq: 0;
+    // 打开请求序号：每次右键打开请求递增，驱动组件在新实例上也能显示菜单。
+    in-out property <int> request-seq: 0;
+
+    // 请求打开右键菜单：目标行编号、相对组件根坐标、是否允许编辑/复制与菜单项文案。
+    callback open-requested(row_id: int, x: length, y: length, allow_edit: bool, allow_copy: bool, edit_label: string, copy_label: string);
+    // 菜单键盘请求：0 上、1 下、2 激活、3 关闭。
+    callback key-requested(code: int);
+    // 点击菜单项请求激活：菜单项下标。
+    callback select-requested(index: int);
+    // 点击菜单外部或按 Esc 的关闭请求。
+    callback close-requested();
+}
+
+// 表头单元格：可排序列提供按钮语义、焦点环与点击排序；当前排序列显示 ▲/▼。
+component TableHeaderCell inherits Rectangle {
+    // 列定义。
+    in property <TableColumn> column;
+    // 当前排序键。
+    in property <string> sort-key;
+    // 当前是否升序。
+    in property <bool> sort-asc;
+    // 请求按指定排序键切换排序。
+    callback sort-requested(string);
+
+    // 当前列是否为排序列。
+    property <bool> sorted: root.column.sortable && root.sort-key == root.column.key;
+
+    clip: true;
+    background: transparent;
+
+    if root.column.sortable : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: header-touch.has-hover ? Theme.primary.with-alpha(0.08) : transparent;
+
+        accessible-role: button;
+        accessible-label: root.column.title + (root.sorted ? (root.sort-asc ? "，升序" : "，降序") : "");
+        accessible-action-default => {
+            root.sort-requested(root.column.key);
+        }
+
+        EllipsisText {
+            x: 8px;
+            y: 0;
+            width: parent.width - 30px;
+            height: parent.height;
+            text: root.column.title;
+            color: Theme.text;
+            align: root.column.align;
+        }
+
+        if root.sorted : Text {
+            x: parent.width - 20px;
+            y: 0;
+            width: 12px;
+            height: parent.height;
+            text: root.sort-asc ? "▲" : "▼";
+            color: Theme.primary;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        if header-scope.has-focus : Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            background: transparent;
+            border-width: 2px;
+            border-color: Theme.primary;
+            border-radius: Theme.radius-md;
+            accessible-role: none;
+        }
+
+        header-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                header-scope.focus();
+                root.sort-requested(root.column.key);
+            }
+        }
+
+        header-scope := FocusScope {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.sort-requested(root.column.key);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+
+    if !root.column.sortable : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+
+        EllipsisText {
+            x: 8px;
+            y: 0;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.column.title;
+            color: Theme.text;
+            align: root.column.align;
+        }
+    }
+}
+
+// 数据单元格：按类型着色与对齐；链接可点击；启用/状态列按文案配色；文本使用省略提示。
+component TableDataCell inherits Rectangle {
+    // 单元格数据。
+    in property <TableCell> cell;
+    // 列定义。
+    in property <TableColumn> column;
+    // 该列在当前行是否有数据；缺列时不渲染占位。
+    in property <bool> has-cell: true;
+    // 链接单元格点击。
+    callback link-clicked();
+    // 右键请求打开上下文菜单，参数为指针相对窗口的绝对坐标。
+    callback menu-requested(length, length);
+
+    // 按单元格类型返回文字颜色：启用列按已启用/已禁用着色，状态列成功绿/失败红。
+    function cell-color() -> color {
+        if root.cell.kind == 1 {
+            return root.cell.text == "已启用" ? Theme.success : Theme.muted;
+        }
+        if root.cell.kind == 4 {
+            if root.cell.text == "成功" {
+                return Theme.success;
+            }
+            if root.cell.text == "失败" {
+                return Theme.danger;
+            }
+        }
+        return Theme.text;
+    }
+
+    // 数字列与状态列强制居中，其余列沿用列定义对齐。
+    function cell-align() -> int {
+        if root.cell.kind == 3 || root.cell.kind == 4 {
+            return 1;
+        }
+        return root.column.align;
+    }
+
+    clip: true;
+    background: transparent;
+
+    if root.has-cell && root.cell.kind != 5 : EllipsisText {
+        x: 8px;
+        y: 0;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.cell.text;
+        color: root.cell-color();
+        align: root.cell-align();
+    }
+
+    if root.has-cell && root.cell.kind == 5 : Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        accessible-role: button;
+        accessible-label: root.cell.text;
+        accessible-action-default => {
+            root.link-clicked();
+        }
+
+        EllipsisText {
+            x: 8px;
+            y: 0;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.cell.text;
+            color: Theme.primary;
+            align: root.column.align;
+        }
+
+        if link-scope.has-focus : Rectangle {
+            x: 4px;
+            y: 2px;
+            width: parent.width - 8px;
+            height: parent.height - 4px;
+            background: transparent;
+            border-width: 2px;
+            border-color: Theme.primary;
+            border-radius: Theme.radius-md;
+            accessible-role: none;
+        }
+
+        link-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                link-scope.focus();
+                root.link-clicked();
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.menu-requested(
+                        link-touch.absolute-position.x + link-touch.mouse-x,
+                        link-touch.absolute-position.y + link-touch.mouse-y
+                    );
+                }
+            }
+        }
+
+        link-scope := FocusScope {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.link-clicked();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+}
+
+// 分页表格：表头 + 可横向滚动的固定行高行 + 底栏分页导航 + 右键菜单浮层。
+export component PaginatedTableView inherits Rectangle {
+    // 列定义。
+    in property <[TableColumn]> columns;
+    // 当前页行数据。
+    in property <[TableRow]> rows;
+    // 总记录数。
+    in property <int> total-elements: 0;
+    // 当前页索引（0 起始）。
+    in property <int> page-index: 0;
+    // 每页条数。
+    in property <int> page-size: 20;
+    // 总页数（至少 1）。
+    in property <int> total-pages: 1;
+    // 底栏左侧选中文案。
+    in property <string> selection-text: "未选中";
+    // 表头三态：0 未选、1 部分选中、2 全选。
+    in property <int> select-all-state: 0;
+    // 当前排序键；空串表示默认排序。
+    in property <string> sort-key;
+    // 当前是否升序。
+    in property <bool> sort-asc: true;
+    // 是否正在加载（显示骨架行）。
+    in property <bool> loading: false;
+    // 空态文案。
+    in property <string> empty-text: "暂无数据";
+    // 右键菜单是否显示「编辑」项。
+    in property <bool> allow-edit: false;
+    // 右键菜单是否显示「复制」项。
+    in property <bool> allow-copy: false;
+    // 编辑菜单项文案。
+    in property <string> edit-label: "编辑";
+    // 复制菜单项文案。
+    in property <string> copy-label: "复制";
+    // 数据行高度。
+    in property <length> row-height: 32px;
+
+    // 勾选/取消勾选指定行。
+    callback select-row(int);
+    // 切换当前页全选。
+    callback select-all();
+    // 请求按指定列切换排序。
+    callback sort-requested(string);
+    // 请求翻到指定页（0 起始）。
+    callback page-requested(int);
+    // 请求修改每页条数。
+    callback page-size-changed(int);
+    // 请求跳转到输入框页码（1 起始原始文本）。
+    callback jump-requested(string);
+    // 双击行请求查看。
+    callback row-view(int);
+    // 右键菜单选择编辑。
+    callback row-edit(int);
+    // 右键菜单选择复制。
+    callback row-copy(int);
+    // 链接单元格点击：行编号与列下标。
+    callback cell-link-clicked(int, int);
+
+    // 每页条数下拉选项。
+    property <[ComboItem]> page-size-items: [
+        { value: "10", label: "10" },
+        { value: "20", label: "20" },
+        { value: "50", label: "50" },
+        { value: "100", label: "100" },
+    ];
+    // 每页条数下拉当前下标；与 ComboBox 双向同步。
+    property <int> page-size-combo-index: 1;
+    // 菜单打开状态的本地镜像，用于关闭时同步隐藏浮层。
+    property <bool> menu-open: TableMenuState.open;
+    // 打开请求序号的本地镜像，用于每次打开请求都触发显示（含全局仍为打开态的重开）。
+    property <int> menu-request-seq: TableMenuState.request-seq;
+    // 本实例是否应显示菜单；新建实例在收到新的打开请求前不显示残留的全局打开态。
+    property <bool> menu-visible: false;
+    // 菜单动作序号的本地镜像，用于监听激活结果。
+    property <int> menu-action-seq: TableMenuState.action-seq;
+    // 是否需要在下一次定时器触发时把焦点移交给菜单键盘域。
+    property <bool> menu-focus-pending: false;
+    // 缺列时的占位单元格。
+    property <TableCell> empty-cell: { text: "", kind: 0 };
+
+    // 把每页条数换算为下拉下标；非法值回退到默认 20 条的下标。
+    function page-size-to-index(size: int) -> int {
+        if size == 10 {
+            return 0;
+        }
+        if size == 20 {
+            return 1;
+        }
+        if size == 50 {
+            return 2;
+        }
+        if size == 100 {
+            return 3;
+        }
+        return 1;
+    }
+
+    // 把下拉下标换算为每页条数。
+    function index-to-page-size(index: int) -> int {
+        if index == 0 {
+            return 10;
+        }
+        if index == 1 {
+            return 20;
+        }
+        if index == 2 {
+            return 50;
+        }
+        if index == 3 {
+            return 100;
+        }
+        return 20;
+    }
+
+    // 生成数据行的无障碍标签：行序号 + 首列文本（存在时）。
+    function row-label(index: int) -> string {
+        if index >= 0
+            && index < root.rows.length
+            && root.rows[index].cells.length > 0
+            && root.rows[index].cells[0].text != "" {
+            return "第 " + (index + 1) + " 行：" + root.rows[index].cells[0].text;
+        }
+        return "第 " + (index + 1) + " 行";
+    }
+
+    // 把指针绝对坐标换算为组件根坐标并委托 Rust 状态机打开右键菜单；无可用项不触发。
+    function open-row-menu(row_id: int, pointer_x: length, pointer_y: length) {
+        if root.allow-edit || root.allow-copy {
+            TableMenuState.open-requested(
+                row_id,
+                pointer_x - root.absolute-position.x,
+                pointer_y - root.absolute-position.y,
+                root.allow-edit,
+                root.allow-copy,
+                root.edit-label,
+                root.copy-label
+            );
+        }
+    }
+
+    // 提交页码跳转：清空输入框后转发原始文本，由 Rust 侧解析与校验。
+    function submit-jump() {
+        let value = jump-input.text;
+        jump-input.text = "";
+        root.jump-requested(value);
+    }
+
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-md;
+    clip: true;
+    accessible-role: table;
+    accessible-label: "数据表格";
+
+    // 每页条数变化时同步下拉选中项。
+    changed page-size => {
+        root.page-size-combo-index = root.page-size-to-index(root.page-size);
+    }
+
+    // 打开请求到达时显示浮层并安排键盘焦点移交；全局打开态可能仍是上次残留值。
+    changed menu-request-seq => {
+        root.menu-visible = TableMenuState.open;
+        root.menu-focus-pending = TableMenuState.open;
+    }
+
+    // 菜单关闭时隐藏浮层并取消尚未执行的焦点移交。
+    changed menu-open => {
+        if !root.menu-open {
+            root.menu-visible = false;
+            root.menu-focus-pending = false;
+        }
+    }
+
+    // Rust 状态机激活菜单项后递增动作序号，组件按动作转发到行回调。
+    changed menu-action-seq => {
+        if root.menu-action-seq > 0 && TableMenuState.row-id >= 0 {
+            if TableMenuState.action == 0 {
+                root.row-edit(TableMenuState.row-id);
+            } else if TableMenuState.action == 1 {
+                root.row-copy(TableMenuState.row-id);
+            }
+        }
+    }
+
+    init => {
+        root.page-size-combo-index = root.page-size-to-index(root.page-size);
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // 数据区：单个 Flickable 同时承载表头与数据行，保证横向滚动时列严格对齐。
+        flick := Flickable {
+            vertical-stretch: 1;
+            interactive: true;
+            content-width: max(self.width, header-row.preferred-width);
+            content-height: table-content.preferred-height;
+
+            table-content := VerticalLayout {
+                width: max(flick.width, header-row.preferred-width);
+                spacing: 0px;
+
+                // 表头。
+                Rectangle {
+                    height: root.row-height;
+                    background: Theme.surface;
+
+                    header-row := HorizontalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        spacing: 0px;
+
+                        // 表头三态全选框。
+                        Rectangle {
+                            min-width: 40px;
+                            preferred-width: 40px;
+                            max-width: 40px;
+                            accessible-role: checkbox;
+                            accessible-label: "全选当前页";
+                            accessible-checked: root.select-all-state == 2;
+                            accessible-action-default => {
+                                root.select-all();
+                            }
+
+                            Rectangle {
+                                x: (parent.width - 16px) / 2;
+                                y: (parent.height - 16px) / 2;
+                                width: 16px;
+                                height: 16px;
+                                border-radius: Theme.radius-md;
+                                background: root.select-all-state == 0 ? Theme.bg : Theme.primary;
+                                border-width: root.select-all-state == 0 ? 1px : 0px;
+                                border-color: Theme.border;
+
+                                if root.select-all-state == 1 : Text {
+                                    text: "−";
+                                    color: Theme.on-primary;
+                                    font-size: Theme.font-size-sm;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                                if root.select-all-state == 2 : Text {
+                                    text: "✓";
+                                    color: Theme.on-primary;
+                                    font-size: Theme.font-size-sm;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+
+                            if select-all-scope.has-focus : Rectangle {
+                                x: (parent.width - 22px) / 2;
+                                y: (parent.height - 22px) / 2;
+                                width: 22px;
+                                height: 22px;
+                                background: transparent;
+                                border-width: 2px;
+                                border-color: Theme.primary;
+                                border-radius: Theme.radius-md;
+                                accessible-role: none;
+                            }
+
+                            select-all-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    select-all-scope.focus();
+                                    root.select-all();
+                                }
+                            }
+
+                            select-all-scope := FocusScope {
+                                x: 0;
+                                y: 0;
+                                width: 0;
+                                height: 0;
+                                key-pressed(event) => {
+                                    if event.text == Key.Space || event.text == Key.Return {
+                                        root.select-all();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+
+                        for item[index] in root.columns : TableHeaderCell {
+                            min-width: item.min-width * 1px;
+                            preferred-width: item.min-width * 1px;
+                            horizontal-stretch: item.min-width;
+                            column: item;
+                            sort-key: root.sort-key;
+                            sort-asc: root.sort-asc;
+                            sort-requested(key) => {
+                                root.sort-requested(key);
+                            }
+                        }
+                    }
+
+                    // 表头底部分隔线。
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                        accessible-role: none;
+                    }
+                }
+
+                // 加载中：显示 6 行骨架占位。
+                if root.loading : VerticalLayout {
+                    spacing: 0px;
+                    for i in 6 : Rectangle {
+                        height: root.row-height;
+                        background: Theme.bg;
+
+                        HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 0px;
+
+                            Rectangle {
+                                min-width: 40px;
+                                preferred-width: 40px;
+                                max-width: 40px;
+
+                                Rectangle {
+                                    x: (parent.width - 16px) / 2;
+                                    y: (parent.height - 16px) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.surface;
+                                }
+                            }
+
+                            for item[index] in root.columns : Rectangle {
+                                min-width: item.min-width * 1px;
+                                preferred-width: item.min-width * 1px;
+                                horizontal-stretch: item.min-width;
+
+                                Rectangle {
+                                    x: 8px;
+                                    y: (parent.height - 12px) / 2;
+                                    width: parent.width - 16px;
+                                    height: 12px;
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.surface;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 空态占位。
+                if !root.loading && root.rows.length == 0 : Rectangle {
+                    height: 120px;
+                    background: Theme.bg;
+
+                    Text {
+                        text: root.empty-text;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-md;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                // 数据行：固定行高，按列定义渲染单元格。
+                if !root.loading : VerticalLayout {
+                    spacing: 0px;
+                    for row[index] in root.rows : Rectangle {
+                        height: root.row-height;
+                        background: row.selected ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : Theme.bg);
+                        accessible-role: list-item;
+                        accessible-label: root.row-label(index);
+
+                        // 行背景交互层：双击查看、右键打开菜单；位于内容下方不遮挡勾选与链接。
+                        row-touch := TouchArea {
+                            double-clicked => {
+                                root.row-view(row.id);
+                            }
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                    root.open-row-menu(
+                                        row.id,
+                                        row-touch.absolute-position.x + row-touch.mouse-x,
+                                        row-touch.absolute-position.y + row-touch.mouse-y
+                                    );
+                                }
+                            }
+                        }
+
+                        row-layout := HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 0px;
+
+                            // 行勾选框。
+                            Rectangle {
+                                min-width: 40px;
+                                preferred-width: 40px;
+                                max-width: 40px;
+                                accessible-role: checkbox;
+                                accessible-label: "选择第 " + (index + 1) + " 行";
+                                accessible-checked: row.selected;
+                                accessible-action-default => {
+                                    root.select-row(row.id);
+                                }
+
+                                Rectangle {
+                                    x: (parent.width - 16px) / 2;
+                                    y: (parent.height - 16px) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: Theme.radius-md;
+                                    background: row.selected ? Theme.primary : Theme.bg;
+                                    border-width: row.selected ? 0px : 1px;
+                                    border-color: Theme.border;
+
+                                    if row.selected : Text {
+                                        text: "✓";
+                                        color: Theme.on-primary;
+                                        font-size: Theme.font-size-sm;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        accessible-role: none;
+                                    }
+                                }
+
+                                if row-check-scope.has-focus : Rectangle {
+                                    x: (parent.width - 22px) / 2;
+                                    y: (parent.height - 22px) / 2;
+                                    width: 22px;
+                                    height: 22px;
+                                    background: transparent;
+                                    border-width: 2px;
+                                    border-color: Theme.primary;
+                                    border-radius: Theme.radius-md;
+                                    accessible-role: none;
+                                }
+
+                                row-check-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        row-check-scope.focus();
+                                        root.select-row(row.id);
+                                    }
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                            root.open-row-menu(
+                                                row.id,
+                                                row-check-touch.absolute-position.x + row-check-touch.mouse-x,
+                                                row-check-touch.absolute-position.y + row-check-touch.mouse-y
+                                            );
+                                        }
+                                    }
+                                }
+
+                                row-check-scope := FocusScope {
+                                    x: 0;
+                                    y: 0;
+                                    width: 0;
+                                    height: 0;
+                                    key-pressed(event) => {
+                                        if event.text == Key.Space || event.text == Key.Return {
+                                            root.select-row(row.id);
+                                            return accept;
+                                        }
+                                        return reject;
+                                    }
+                                }
+                            }
+
+                            for item[col-index] in root.columns : TableDataCell {
+                                min-width: item.min-width * 1px;
+                                preferred-width: item.min-width * 1px;
+                                horizontal-stretch: item.min-width;
+                                cell: col-index < row.cells.length ? row.cells[col-index] : root.empty-cell;
+                                column: item;
+                                has-cell: col-index < row.cells.length;
+                                link-clicked => {
+                                    root.cell-link-clicked(row.id, col-index);
+                                }
+                                menu-requested(px, py) => {
+                                    root.open-row-menu(row.id, px, py);
+                                }
+                            }
+                        }
+
+                        // 行底部分隔线。
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: parent.width;
+                            height: 1px;
+                            background: Theme.border;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底栏：左侧选中文案，右侧总条数、页大小、分页按钮、页码信息、跳转输入与按钮。
+        Rectangle {
+            height: 40px;
+            background: Theme.bg;
+
+            footer-layout := HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.selection-text;
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    text: "共 " + root.total-elements + " 条";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "每页";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                ComboBox {
+                    width: 72px;
+                    height: 28px;
+                    items: root.page-size-items;
+                    selected-index <=> root.page-size-combo-index;
+                    label: "每页条数";
+                    selected(index) => {
+                        root.page-size-changed(root.index-to-page-size(index));
+                    }
+                }
+
+                Button {
+                    text: "首页";
+                    small: true;
+                    variant: 2;
+                    min-width: 48px;
+                    enabled: root.page-index > 0;
+                    clicked => {
+                        root.page-requested(0);
+                    }
+                }
+
+                Button {
+                    text: "上页";
+                    small: true;
+                    variant: 2;
+                    min-width: 48px;
+                    enabled: root.page-index > 0;
+                    clicked => {
+                        root.page-requested(root.page-index - 1);
+                    }
+                }
+
+                Text {
+                    text: "第 " + (root.page-index + 1) + " / " + Math.max(root.total-pages, 1) + " 页";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                }
+
+                Button {
+                    text: "下页";
+                    small: true;
+                    variant: 2;
+                    min-width: 48px;
+                    enabled: root.page-index < Math.max(root.total-pages, 1) - 1;
+                    clicked => {
+                        root.page-requested(root.page-index + 1);
+                    }
+                }
+
+                Button {
+                    text: "尾页";
+                    small: true;
+                    variant: 2;
+                    min-width: 48px;
+                    enabled: root.page-index < Math.max(root.total-pages, 1) - 1;
+                    clicked => {
+                        root.page-requested(Math.max(root.total-pages, 1) - 1);
+                    }
+                }
+
+                // 页码输入：占位文字叠加在 TextInput 下方，Enter 提交。
+                Rectangle {
+                    width: 52px;
+                    height: 28px;
+                    background: Theme.bg;
+                    border-width: jump-input.has-focus ? 2px : 1px;
+                    border-color: jump-input.has-focus ? Theme.primary : Theme.border;
+                    border-radius: Theme.radius-md;
+
+                    if jump-input.text == "" : Text {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        text: "页码";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    jump-input := TextInput {
+                        x: 4px;
+                        y: 0;
+                        width: parent.width - 8px;
+                        height: parent.height;
+                        text: "";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        selection-background-color: Theme.primary;
+                        selection-foreground-color: Theme.on-primary;
+                        accessible-label: "跳转页码";
+                        accepted => {
+                            root.submit-jump();
+                        }
+                    }
+                }
+
+                Button {
+                    text: "跳转";
+                    small: true;
+                    variant: 2;
+                    min-width: 48px;
+                    clicked => {
+                        root.submit-jump();
+                    }
+                }
+            }
+
+            // 底栏顶部分隔线。
+            Rectangle {
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // 右键菜单键盘焦点域：菜单打开后由延迟定时器取得焦点，把方向/Enter/Esc 转发给 Rust 状态机。
+    menu-keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: TableMenuState.open;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if !TableMenuState.open || !root.menu-visible {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                TableMenuState.key-requested(0);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                TableMenuState.key-requested(1);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                TableMenuState.key-requested(2);
+                return accept;
+            }
+            if event.text == Key.Escape {
+                TableMenuState.key-requested(3);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // 菜单打开后延迟 10ms 聚焦菜单键盘域，确保晚于 PopupMenu 初始化时的自动聚焦。
+    Timer {
+        interval: 10ms;
+        running: root.menu-focus-pending;
+        triggered => {
+            root.menu-focus-pending = false;
+            if TableMenuState.open && root.menu-visible {
+                menu-keys.focus();
+            }
+        }
+    }
+
+    // 根内右键菜单浮层：坐标沿组件根，菜单项与选中项由 Rust ContextMenuState 驱动。
+    if root.menu-visible && root.menu-open : PopupMenu {
+        x: TableMenuState.x;
+        y: TableMenuState.y;
+        items: TableMenuState.items;
+        selected: TableMenuState.selected;
+        select(index) => {
+            TableMenuState.select-requested(index);
+        }
+        close => {
+            TableMenuState.close-requested();
+        }
+    }
+}

@@ -3,8 +3,6 @@
 //! 状态与 Slint 的 `PopupMenu` 组件一一对应：键盘上下移动跳过禁用项并在首尾
 //! 循环，激活仅对可用项生效并关闭菜单。
 
-#![allow(dead_code)] // 生产路径由任务 11/19 接入，接入后必须移除本临时 allow。
-
 /// 右键菜单项：文案与是否可用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
