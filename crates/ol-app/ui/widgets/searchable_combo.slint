@@ -1,5 +1,7 @@
 // 可搜索下拉框：输入即过滤并弹出候选列表，Down/Enter/Esc 键盘操作，支持只读编辑框。
 // 下拉列表使用 PopupWindow 锚定在控件下方，候选项高亮由内部 active 下标维护。
+// 弹层打开期间键盘焦点始终保持在内部编辑框，保证可连续输入多字符并持续过滤：
+// 弹层不设置 forward-focus，所有按键（含导航）由编辑框的 key-pressed 处理。
 
 import { Theme } from "../theme.slint";
 import { ComboItem } from "types.slint";
@@ -26,25 +28,45 @@ export component SearchableComboBox inherits Rectangle {
     accessible-value: root.text;
     accessible-expanded: root.popup-open;
     accessible-action-expand => {
-        root.open-popup();
+        if root.popup-open {
+            root.close-popup();
+        } else {
+            root.open-popup();
+        }
     }
 
     // 弹层当前是否展开，供外部样式与无障碍状态读取。
     property <bool> popup-open: popup.is-open;
     // 当前高亮的候选项下标。
     property <int> active: 0;
+    // 是否已向外部发出 open-changed(true) 且尚未回报最终关闭状态。
+    property <bool> notified-open: false;
 
     // 把键盘焦点移动到内部编辑框。
     public function take-focus() {
         input.focus();
     }
 
-    // 展开候选列表并通知外部。
+    // 展开候选列表：已展开时不重复 show，避免重开触发旧弹层关闭回调。
+    // 打开前后都显式聚焦编辑框：PopupWindow 显示时会暂时取走父窗口焦点，
+    // 弹层本身不设置 forward-focus，显示后把焦点交还编辑框即可连续输入。
     function open-popup() {
-        if root.enabled {
+        if root.enabled && !root.popup-open {
+            root.active = 0;
+            input.focus();
             popup.show();
+            input.focus();
+            root.notified-open = true;
             root.open-changed(true);
         }
+    }
+
+    // 收起候选列表并把焦点交还编辑框；关闭通知由 changed popup-open 统一发出。
+    function close-popup() {
+        if root.popup-open {
+            popup.close();
+        }
+        input.focus();
     }
 
     // 选中候选项：回传下标并收起列表。
@@ -53,7 +75,7 @@ export component SearchableComboBox inherits Rectangle {
             root.active = index;
             root.selected(index);
         }
-        popup.close();
+        root.close-popup();
     }
 
     // 按步长移动高亮项并夹在有效范围内。
@@ -64,20 +86,26 @@ export component SearchableComboBox inherits Rectangle {
         root.active = Math.min(Math.max(root.active + delta, 0), root.items.length - 1);
     }
 
-    // 外部设置 open 时同步弹层显示状态。
+    // 外部设置 open 时同步弹层显示状态；已打开时不重复 show。
     changed open => {
         if root.open {
-            if root.enabled {
+            if root.enabled && !root.popup-open {
+                input.focus();
                 popup.show();
+                input.focus();
             }
         } else {
-            popup.close();
+            root.notified-open = false;
+            if root.popup-open {
+                popup.close();
+            }
         }
     }
 
-    // 弹层被外部点击等路径收起时回传关闭通知。
+    // 弹层收起（主动关闭、选择、外部点击）时按最终状态回传一次 open-changed(false)。
     changed popup-open => {
-        if !root.popup-open {
+        if !root.popup-open && (root.open || root.notified-open) {
+            root.notified-open = false;
             root.open-changed(false);
         }
     }
@@ -112,8 +140,9 @@ export component SearchableComboBox inherits Rectangle {
             root.active = 0;
             root.query-changed(root.text);
             if root.enabled {
-                popup.show();
-                root.open-changed(true);
+                // 首次输入打开弹层；后续字符仅刷新过滤条件，不重复 show。
+                root.open-popup();
+                input.focus();
             }
         }
 
@@ -142,7 +171,7 @@ export component SearchableComboBox inherits Rectangle {
             }
             if event.text == Key.Escape {
                 if root.popup-open {
-                    popup.close();
+                    root.close-popup();
                     return accept;
                 }
                 return reject;
@@ -163,13 +192,26 @@ export component SearchableComboBox inherits Rectangle {
         accessible-role: none;
     }
 
-    // 右侧展开按钮：点击切换候选列表。
+    // 右侧展开按钮：点击切换候选列表，提供按钮级无障碍语义。
     Rectangle {
         x: parent.width - 28px;
         y: 0;
         width: 28px;
         height: parent.height;
         background: transparent;
+
+        accessible-role: button;
+        accessible-label: root.popup-open ? "收起选项" : "展开选项";
+        accessible-enabled: root.enabled;
+        accessible-action-default => {
+            if root.enabled {
+                if root.popup-open {
+                    root.close-popup();
+                } else {
+                    root.open-popup();
+                }
+            }
+        }
 
         Text {
             text: root.popup-open ? "▴" : "▾";
@@ -185,7 +227,7 @@ export component SearchableComboBox inherits Rectangle {
             mouse-cursor: pointer;
             clicked => {
                 if root.popup-open {
-                    popup.close();
+                    root.close-popup();
                 } else {
                     root.open-popup();
                 }
@@ -199,101 +241,74 @@ export component SearchableComboBox inherits Rectangle {
         width: root.width;
         height: min(240px, max(36px, root.items.length * Theme.row-height + 8px));
         close-policy: close-on-click-outside;
-        forward-focus: popup-scope;
 
-        popup-scope := FocusScope {
+        Rectangle {
             width: 100%;
             height: 100%;
-            key-pressed(event) => {
-                if event.text == Key.DownArrow {
-                    root.move-active(1);
-                    return accept;
-                }
-                if event.text == Key.UpArrow {
-                    root.move-active(-1);
-                    return accept;
-                }
-                if event.text == Key.Return {
-                    if root.items.length > 0 {
-                        root.choose(root.active);
-                    }
-                    return accept;
-                }
-                if event.text == Key.Escape {
-                    popup.close();
-                    return accept;
-                }
-                return reject;
-            }
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
 
-            Rectangle {
+            TouchArea {
                 width: 100%;
                 height: 100%;
-                background: Theme.bg;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: Theme.radius-md;
+            }
 
-                TouchArea {
-                    width: 100%;
-                    height: 100%;
-                }
+            if root.items.length == 0 : Text {
+                x: 8px;
+                y: 0;
+                width: parent.width - 16px;
+                height: parent.height;
+                text: "无匹配项";
+                color: Theme.muted;
+                font-size: Theme.font-size-md;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
 
-                if root.items.length == 0 : Text {
-                    x: 8px;
-                    y: 0;
-                    width: parent.width - 16px;
-                    height: parent.height;
-                    text: "无匹配项";
-                    color: Theme.muted;
-                    font-size: Theme.font-size-md;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
+            Flickable {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                interactive: true;
+                content-width: root.width - 8px;
+                content-height: option-list.preferred-height;
 
-                Flickable {
-                    x: 4px;
-                    y: 4px;
-                    width: parent.width - 8px;
-                    height: parent.height - 8px;
-                    interactive: true;
-                    content-width: root.width - 8px;
-                    content-height: option-list.preferred-height;
+                option-list := VerticalLayout {
+                    width: root.width - 8px;
+                    spacing: 0px;
 
-                    option-list := VerticalLayout {
-                        width: root.width - 8px;
-                        spacing: 0px;
+                    for item[index] in root.items : Rectangle {
+                        height: Theme.row-height;
+                        border-radius: Theme.radius-md;
+                        background: index == root.active ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
 
-                        for item[index] in root.items : Rectangle {
-                            height: Theme.row-height;
-                            border-radius: Theme.radius-md;
-                            background: index == root.active ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
+                        accessible-role: button;
+                        accessible-label: item.label;
+                        accessible-action-default => {
+                            root.choose(index);
+                        }
 
-                            accessible-role: button;
-                            accessible-label: item.label;
-                            accessible-action-default => {
+                        Text {
+                            x: 8px;
+                            y: 0;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: item.label;
+                            color: Theme.text;
+                            font-size: Theme.font-size-md;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        option-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
                                 root.choose(index);
-                            }
-
-                            Text {
-                                x: 8px;
-                                y: 0;
-                                width: parent.width - 16px;
-                                height: parent.height;
-                                text: item.label;
-                                color: Theme.text;
-                                font-size: Theme.font-size-md;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-
-                            option-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.choose(index);
-                                }
                             }
                         }
                     }

@@ -1,5 +1,7 @@
 // 下拉选择框：点击或 Enter 打开下拉列表，Up/Down 切换选中项，Esc 关闭。
 // 下拉列表使用 PopupWindow 锚定在控件下方，避免被页面布局裁剪。
+// 弹层打开期间方向键只移动内部高亮 highlight，Enter 确认时若高亮与已选值不同才更新
+// selected-index 并触发一次 selected；点击选项直接确认并触发一次，避免重复回调。
 
 import { Theme } from "../theme.slint";
 import { ComboItem } from "types.slint";
@@ -13,6 +15,9 @@ export component ComboBox inherits Rectangle {
     in property <bool> enabled: true;
     callback selected(int);
 
+    // 弹层内当前高亮项下标，与已确认的 selected-index 分离。
+    property <int> highlight: -1;
+
     accessible-role: combobox;
     accessible-label: root.label != "" ? root.label : root.placeholder;
     accessible-enabled: root.enabled;
@@ -23,7 +28,7 @@ export component ComboBox inherits Rectangle {
             if popup.is-open {
                 popup.close();
             } else {
-                popup.show();
+                root.show-popup();
             }
         }
     }
@@ -42,7 +47,15 @@ export component ComboBox inherits Rectangle {
         return "";
     }
 
-    // 按步长移动选中项并触发 selected；越界时停在边界。
+    // 打开弹层：已打开时不重复 show，并把高亮同步到当前选中项。
+    function show-popup() {
+        if root.enabled && !popup.is-open {
+            root.highlight = root.selected-index;
+            popup.show();
+        }
+    }
+
+    // 未打开弹层时按步长直接改变选中项并触发 selected；越界时停在边界。
     function move-selection(delta: int) {
         if root.items.length == 0 {
             return;
@@ -54,12 +67,41 @@ export component ComboBox inherits Rectangle {
         }
     }
 
-    // 确认当前选中项并收起下拉列表。
+    // 弹层打开时按方向键移动高亮，不立即改变选中值。
+    function move-highlight(delta: int) {
+        if root.items.length == 0 {
+            return;
+        }
+        let current = root.highlight >= 0 && root.highlight < root.items.length
+            ? root.highlight
+            : root.selected-index;
+        root.highlight = Math.min(Math.max(current + delta, 0), root.items.length - 1);
+    }
+
+    // 确认弹层高亮项：仅当高亮项不同于已选值时更新并触发一次 selected。
     function confirm-selection() {
-        if root.selected-index >= 0 && root.selected-index < root.items.length {
-            root.selected(root.selected-index);
+        if root.highlight >= 0
+            && root.highlight < root.items.length
+            && root.highlight != root.selected-index {
+            root.selected-index = root.highlight;
+            root.selected(root.highlight);
         }
         popup.close();
+    }
+
+    // 点击选项：确认选中并触发一次 selected，然后关闭弹层。
+    function choose(index: int) {
+        if index >= 0 && index < root.items.length {
+            root.highlight = index;
+            root.selected-index = index;
+            root.selected(index);
+        }
+        popup.close();
+    }
+
+    // 外部修改 selected-index 时同步弹层高亮。
+    changed selected-index => {
+        root.highlight = root.selected-index;
     }
 
     height: 32px;
@@ -104,7 +146,7 @@ export component ComboBox inherits Rectangle {
             if popup.is-open {
                 popup.close();
             } else {
-                popup.show();
+                root.show-popup();
             }
         }
     }
@@ -117,18 +159,26 @@ export component ComboBox inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.UpArrow {
-                root.move-selection(-1);
+                if popup.is-open {
+                    root.move-highlight(-1);
+                } else {
+                    root.move-selection(-1);
+                }
                 return accept;
             }
             if event.text == Key.DownArrow {
-                root.move-selection(1);
+                if popup.is-open {
+                    root.move-highlight(1);
+                } else {
+                    root.move-selection(1);
+                }
                 return accept;
             }
             if event.text == Key.Return || event.text == Key.Space {
                 if popup.is-open {
                     root.confirm-selection();
                 } else {
-                    popup.show();
+                    root.show-popup();
                 }
                 return accept;
             }
@@ -156,11 +206,11 @@ export component ComboBox inherits Rectangle {
             height: 100%;
             key-pressed(event) => {
                 if event.text == Key.UpArrow {
-                    root.move-selection(-1);
+                    root.move-highlight(-1);
                     return accept;
                 }
                 if event.text == Key.DownArrow {
-                    root.move-selection(1);
+                    root.move-highlight(1);
                     return accept;
                 }
                 if event.text == Key.Return || event.text == Key.Space {
@@ -217,14 +267,12 @@ export component ComboBox inherits Rectangle {
                         for item[index] in root.items : Rectangle {
                             height: Theme.row-height;
                             border-radius: Theme.radius-md;
-                            background: index == root.selected-index ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
+                            background: index == root.highlight ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
 
                             accessible-role: button;
                             accessible-label: item.label;
                             accessible-action-default => {
-                                root.selected-index = index;
-                                root.selected(index);
-                                popup.close();
+                                root.choose(index);
                             }
 
                             Text {
@@ -243,9 +291,7 @@ export component ComboBox inherits Rectangle {
                             option-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    root.selected-index = index;
-                                    root.selected(index);
-                                    popup.close();
+                                    root.choose(index);
                                 }
                             }
                         }

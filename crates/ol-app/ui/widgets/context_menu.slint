@@ -37,7 +37,9 @@ export component PopupMenu inherits Rectangle {
         return wrapped < 0 ? wrapped + count : wrapped;
     }
 
-    // 从 start 起按 delta 方向查找下一个可用项，最多前探 16 个位置（菜单项远少于此）。
+    // 从 start 起按 delta 方向查找下一个可用项，首尾循环。
+    // 最多前探 32 个位置：菜单项不超过 32 项时等价于按项数循环跳过禁用项；
+    // 超过 32 个连续禁用项时返回 -1（当前应用菜单远少于此上限）。
     function next-enabled(start: int, delta: int) -> int {
         let i1 = root.wrap-index(start + delta);
         let i2 = root.wrap-index(i1 + delta);
@@ -55,6 +57,22 @@ export component PopupMenu inherits Rectangle {
         let i14 = root.wrap-index(i13 + delta);
         let i15 = root.wrap-index(i14 + delta);
         let i16 = root.wrap-index(i15 + delta);
+        let i17 = root.wrap-index(i16 + delta);
+        let i18 = root.wrap-index(i17 + delta);
+        let i19 = root.wrap-index(i18 + delta);
+        let i20 = root.wrap-index(i19 + delta);
+        let i21 = root.wrap-index(i20 + delta);
+        let i22 = root.wrap-index(i21 + delta);
+        let i23 = root.wrap-index(i22 + delta);
+        let i24 = root.wrap-index(i23 + delta);
+        let i25 = root.wrap-index(i24 + delta);
+        let i26 = root.wrap-index(i25 + delta);
+        let i27 = root.wrap-index(i26 + delta);
+        let i28 = root.wrap-index(i27 + delta);
+        let i29 = root.wrap-index(i28 + delta);
+        let i30 = root.wrap-index(i29 + delta);
+        let i31 = root.wrap-index(i30 + delta);
+        let i32 = root.wrap-index(i31 + delta);
         return root.items[i1].enabled ? i1
             : root.items[i2].enabled ? i2
             : root.items[i3].enabled ? i3
@@ -70,7 +88,23 @@ export component PopupMenu inherits Rectangle {
             : root.items[i13].enabled ? i13
             : root.items[i14].enabled ? i14
             : root.items[i15].enabled ? i15
-            : root.items[i16].enabled ? i16 : -1;
+            : root.items[i16].enabled ? i16
+            : root.items[i17].enabled ? i17
+            : root.items[i18].enabled ? i18
+            : root.items[i19].enabled ? i19
+            : root.items[i20].enabled ? i20
+            : root.items[i21].enabled ? i21
+            : root.items[i22].enabled ? i22
+            : root.items[i23].enabled ? i23
+            : root.items[i24].enabled ? i24
+            : root.items[i25].enabled ? i25
+            : root.items[i26].enabled ? i26
+            : root.items[i27].enabled ? i27
+            : root.items[i28].enabled ? i28
+            : root.items[i29].enabled ? i29
+            : root.items[i30].enabled ? i30
+            : root.items[i31].enabled ? i31
+            : root.items[i32].enabled ? i32 : -1;
     }
 
     // 移动高亮项，跳过禁用项并首尾循环。
