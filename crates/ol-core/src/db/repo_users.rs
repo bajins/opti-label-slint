@@ -1,4 +1,4 @@
-//! 用户仓储：按用户名/主键查询、创建、登录时间与启用状态更新、启用管理员计数。
+//! 用户仓储：按用户名/主键查询、创建、密码重置、登录时间与启用状态更新、启用管理员计数。
 //!
 //! 核心逻辑：所有方法借用已解锁的 SQLCipher 连接执行单条 SQL；读取时把
 //! `role` 文本经 [`Role::parse`] 容错解析，未知角色返回 [`DbError::Sqlite`]
@@ -77,6 +77,22 @@ impl UserRepo<'_> {
             )
             .map_err(classify_sqlite)?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    /// 重置密码哈希并启用用户，同时刷新审计人与审计时间。
+    ///
+    /// 形参 `id`：用户主键；
+    /// 形参 `password_hash`：新的 BCrypt 密码哈希。
+    pub fn reset_password_and_enable(&self, id: i64, password_hash: &str) -> Result<(), DbError> {
+        let now = now_timestamp();
+        self.0
+            .execute(
+                "UPDATE users SET password_hash = ?1, enabled = 1, updated_by = 'system', updated_at = ?2 \
+                 WHERE id = ?3",
+                params![password_hash, now, id],
+            )
+            .map_err(classify_sqlite)?;
+        Ok(())
     }
 
     /// 记录登录时间，并同步刷新审计列。

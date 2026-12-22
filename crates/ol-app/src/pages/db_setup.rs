@@ -14,7 +14,6 @@ use ol_core::db::{DbName, has_enabled_admin, open_pool, run_migrations};
 use ol_core::dbpass::{DbPassConfig, DbPassStore};
 use ol_core::error::{AppError, BusinessCode};
 use ol_core::license_service::{Clock, SystemClock, java_local_datetime_to_string};
-use ol_core::model::Role;
 use ol_core::service::auth::AuthService;
 use slint::{ComponentHandle, Timer};
 
@@ -90,7 +89,7 @@ pub fn validate(form: &DbSetupForm) -> Result<(), Vec<String>> {
     }
 }
 
-/// 原子初始化数据库：校验表单、建库迁移、创建管理员，最后写入 `.dbpass`。
+/// 原子初始化数据库：校验表单、建库迁移、确保启用管理员，最后写入 `.dbpass`。
 ///
 /// 失败时仅删除本次新建的数据库文件（含 WAL/SHM 旁文件），调用前已存在的数据库保留。
 ///
@@ -98,20 +97,16 @@ pub fn validate(form: &DbSetupForm) -> Result<(), Vec<String>> {
 /// 形参 `form`：数据库初始化表单输入。
 pub fn initialize_database(data_dir: &Path, form: &DbSetupForm) -> Result<(), AppError> {
     initialize_database_with_admin(data_dir, form, |auth, form| {
-        auth.create_user(
-            form.admin_username.trim(),
-            &form.admin_password,
-            Role::Admin,
-        )?;
-        Ok(())
+        auth.ensure_enabled_admin(form.admin_username.trim(), &form.admin_password)
+            .map(|_| ())
     })
 }
 
-/// 带管理员创建钩子的初始化入口；供测试注入故障以验证回滚。
+/// 带管理员确保钩子的初始化入口；供测试注入故障以验证回滚。
 ///
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `form`：数据库初始化表单输入；
-/// 形参 `create_admin`：管理员创建步骤，失败时触发整体回滚（仅限本次新建的数据库）。
+/// 形参 `create_admin`：管理员确保步骤（新建或修复禁用管理员），失败时触发整体回滚（仅限本次新建的数据库）。
 fn initialize_database_with_admin(
     data_dir: &Path,
     form: &DbSetupForm,
@@ -142,16 +137,16 @@ fn initialize_database_with_admin(
     Ok(())
 }
 
-/// 执行建库、迁移、管理员创建与 `.dbpass` 写入；失败时由调用方负责回滚。
+/// 执行建库、迁移、确保启用管理员与 `.dbpass` 写入；失败时由调用方负责回滚。
 ///
-/// 既有数据库若已存在启用管理员（例如仅丢失 `.dbpass`），跳过创建管理员，
+/// 既有数据库若已存在启用管理员（例如仅丢失 `.dbpass`），跳过管理员确保步骤，
 /// 直接复用现有账户写入配置，避免重名错误导致初始化失败。
 ///
 /// 形参 `db_name`：已校验的数据库名；
 /// 形参 `db_path`：数据库文件路径；
 /// 形参 `data_dir`：应用数据目录（`.dbpass` 所在目录）；
 /// 形参 `form`：数据库初始化表单输入；
-/// 形参 `create_admin`：管理员创建步骤。
+/// 形参 `create_admin`：管理员确保步骤。
 fn create_database(
     db_name: &DbName,
     db_path: &Path,
@@ -345,9 +340,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use ol_core::db::{DbName, has_enabled_admin, open_pool};
-    use ol_core::dbpass::DbPassStore;
-    use ol_core::error::AppError;
+    use ol_core::db::repo_users::UserRepo;
+    use ol_core::db::{DbName, has_enabled_admin, open_pool, run_migrations};
+    use ol_core::dbpass::{DbPassConfig, DbPassStore};
+    use ol_core::error::{AppError, BusinessCode};
+    use ol_core::model::Role;
+    use ol_core::service::auth::AuthService;
 
     use super::{DbSetupForm, initialize_database, initialize_database_with_admin, validate};
 
@@ -440,6 +438,11 @@ mod tests {
         let conn = pool.get().unwrap();
         assert!(has_enabled_admin(&conn).unwrap());
         drop(conn);
+        let auth = AuthService::new(pool.clone());
+        let admin = auth.authenticate("admin", "admin-pass").unwrap();
+        assert_eq!(admin.role, Role::Admin);
+        assert!(admin.enabled);
+        drop(auth);
         drop(pool);
 
         // 故障注入：管理员创建失败时必须删除半成品数据库，且不写 `.dbpass`。
@@ -476,6 +479,147 @@ mod tests {
         // 既有数据库（含可能存在的 WAL/SHM 旁文件）不得被删除。
         assert!(db_path.is_file());
         assert!(dbpass_path.is_file());
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_repair_disabled_admin_with_same_username() {
+        let dir = temp_dir();
+        let form = sample_form();
+        initialize_database(&dir, &form).unwrap();
+
+        let db_path = DbName::parse(&form.db_name).unwrap().db_path(&dir);
+        let admin_id = {
+            let pool = open_pool(&db_path, &form.file_password).unwrap();
+            let conn = pool.get().unwrap();
+            let repo = UserRepo(&conn);
+            let admin = repo.find_by_username("admin").unwrap().unwrap();
+            repo.set_enabled(admin.id, false).unwrap();
+            admin.id
+        };
+
+        // 修复提交同名管理员与新密码，既有库不得被当作新建库回滚。
+        let mut repair_form = form.clone();
+        repair_form.admin_password = "new-admin-pass".to_owned();
+        repair_form.confirm_admin_password = "new-admin-pass".to_owned();
+        initialize_database(&dir, &repair_form).unwrap();
+        assert!(db_path.is_file());
+
+        let config = DbPassStore::new(dir.join(".dbpass")).read().unwrap();
+        assert_eq!(config.db_user, repair_form.db_user);
+        assert_eq!(config.db_password, repair_form.db_password);
+        let pool = open_pool(&db_path, &config.file_password).unwrap();
+        let auth = AuthService::new(pool.clone());
+        let admin = auth.authenticate("admin", "new-admin-pass").unwrap();
+        assert_eq!(admin.id, admin_id);
+        assert_eq!(admin.role, Role::Admin);
+        assert!(admin.enabled);
+        assert_eq!(
+            auth.authenticate("admin", "admin-pass").unwrap_err(),
+            AppError::business(BusinessCode::BusinessError, "用户名或密码错误")
+        );
+        drop(auth);
+        drop(pool);
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_reject_operator_username_and_keep_existing_database() {
+        let dir = temp_dir();
+        let form = sample_form();
+        let db_name = DbName::parse(&form.db_name).unwrap();
+        let db_path = db_name.db_path(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let operator_id = {
+            let pool = open_pool(&db_path, &form.file_password).unwrap();
+            {
+                let mut conn = pool.get().unwrap();
+                run_migrations(&mut conn).unwrap();
+            }
+            let auth = AuthService::new(pool.clone());
+            auth.create_user("admin", "operator-pass", Role::Operator)
+                .unwrap()
+        };
+        let store = DbPassStore::new(dir.join(".dbpass"));
+        let original_config = DbPassConfig {
+            db_name: form.db_name.clone(),
+            db_user: "old-sa".to_owned(),
+            db_password: "old-db-pass".to_owned(),
+            file_password: form.file_password.clone(),
+            first_install_date: Some("2026-01-01T00:00".to_owned()),
+            last_boot_time: Some("2026-01-01T00:00".to_owned()),
+        };
+        store.write(&original_config).unwrap();
+
+        let mut repair_form = sample_form();
+        repair_form.db_user = "new-sa".to_owned();
+        repair_form.db_password = "new-db-pass".to_owned();
+        repair_form.confirm_db_password = "new-db-pass".to_owned();
+        repair_form.admin_password = "new-admin-pass".to_owned();
+        repair_form.confirm_admin_password = "new-admin-pass".to_owned();
+        let error = initialize_database(&dir, &repair_form).unwrap_err();
+        assert_eq!(
+            error,
+            AppError::business(
+                BusinessCode::BusinessError,
+                "用户名已被操作员账户占用，请更换管理员用户名"
+            )
+        );
+
+        // 既有库与 `.dbpass` 均保留，操作员不得被静默提权或改动密码。
+        assert!(db_path.is_file());
+        let pool = open_pool(&db_path, &form.file_password).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            let stored = UserRepo(&conn).find_by_id(operator_id).unwrap().unwrap();
+            assert_eq!(stored.role, Role::Operator);
+            assert!(stored.enabled);
+            let enabled_admins: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE enabled = 1 AND role = 'ADMIN'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(enabled_admins, 0);
+        }
+        drop(pool);
+        assert_eq!(store.read().unwrap(), original_config);
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_not_reset_enabled_admin_password_when_rewriting_dbpass() {
+        let dir = temp_dir();
+        let form = sample_form();
+        initialize_database(&dir, &form).unwrap();
+
+        // 模拟 `.dbpass` 丢失后用不同管理员密码重新初始化：既有启用管理员不得被重置密码。
+        let dbpass_path = dir.join(".dbpass");
+        fs::remove_file(&dbpass_path).unwrap();
+        let mut rewrite_form = form.clone();
+        rewrite_form.admin_password = "changed-admin-pass".to_owned();
+        rewrite_form.confirm_admin_password = "changed-admin-pass".to_owned();
+        initialize_database(&dir, &rewrite_form).unwrap();
+
+        let config = DbPassStore::new(&dbpass_path).read().unwrap();
+        assert_eq!(config.db_name, form.db_name);
+        assert_eq!(config.file_password, form.file_password);
+        let db_path = DbName::parse(&config.db_name).unwrap().db_path(&dir);
+        let pool = open_pool(&db_path, &config.file_password).unwrap();
+        let auth = AuthService::new(pool.clone());
+        let admin = auth.authenticate("admin", "admin-pass").unwrap();
+        assert_eq!(admin.role, Role::Admin);
+        assert_eq!(
+            auth.authenticate("admin", "changed-admin-pass")
+                .unwrap_err(),
+            AppError::business(BusinessCode::BusinessError, "用户名或密码错误")
+        );
+        drop(auth);
+        drop(pool);
 
         remove_temp_dir(&dir);
     }

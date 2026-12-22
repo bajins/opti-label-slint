@@ -20,6 +20,9 @@ const INVALID_CREDENTIALS: &str = "用户名或密码错误";
 /// 创建用户时的重名提示。
 const DUPLICATE_USERNAME: &str = "用户名已存在";
 
+/// 同名操作员账户占用管理员用户名时的提示。
+const OPERATOR_USERNAME_CONFLICT: &str = "用户名已被操作员账户占用，请更换管理员用户名";
+
 /// 认证服务，借连接池按需取得数据库连接。
 pub struct AuthService {
     /// SQLCipher 连接池。
@@ -75,9 +78,37 @@ impl AuthService {
                 DUPLICATE_USERNAME,
             ));
         }
-        let password_hash = hash(password, DEFAULT_COST)
-            .map_err(|error| AppError::internal(format!("密码哈希计算失败：{error}")))?;
+        let password_hash = hash_password(password)?;
         Ok(repo.insert(username, &password_hash, role)?)
+    }
+
+    /// 确保指定用户名存在一个启用状态的管理员账户，供数据库初始化与修复使用。
+    ///
+    /// 用户名不存在时创建启用管理员；同名用户为禁用管理员时重置密码并重新启用；
+    /// 同名用户为已启用管理员时保持幂等且不改写密码；同名用户为操作员时拒绝，避免静默提权。
+    ///
+    /// 形参 `username`：管理员用户名；
+    /// 形参 `password`：明文管理员密码，仅在新建或修复禁用管理员时写入 BCrypt 哈希。
+    pub fn ensure_enabled_admin(&self, username: &str, password: &str) -> Result<i64, AppError> {
+        let conn = self.connection()?;
+        let repo = UserRepo(&conn);
+        let Some(user) = repo.find_by_username(username)? else {
+            let password_hash = hash_password(password)?;
+            return Ok(repo.insert(username, &password_hash, Role::Admin)?);
+        };
+        match user.role {
+            // 已启用的同名管理员视为满足前置条件，不改写密码与审计信息。
+            Role::Admin if user.enabled => Ok(user.id),
+            Role::Admin => {
+                let password_hash = hash_password(password)?;
+                repo.reset_password_and_enable(user.id, &password_hash)?;
+                Ok(user.id)
+            }
+            Role::Operator => Err(AppError::business(
+                BusinessCode::BusinessError,
+                OPERATOR_USERNAME_CONFLICT,
+            )),
+        }
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
@@ -86,6 +117,14 @@ impl AuthService {
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))
     }
+}
+
+/// 计算明文密码的 BCrypt 哈希，失败时收敛为内部错误。
+///
+/// 形参 `password`：待哈希的明文密码。
+fn hash_password(password: &str) -> Result<String, AppError> {
+    hash(password, DEFAULT_COST)
+        .map_err(|error| AppError::internal(format!("密码哈希计算失败：{error}")))
 }
 
 #[cfg(test)]
@@ -164,6 +203,148 @@ mod tests {
             assert!(!repo.exists_by_username("other").unwrap());
             assert!(repo.find_by_id(i64::MAX).unwrap().is_none());
         }
+
+        drop(auth);
+        drop(pool);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_create_enabled_admin_when_username_absent() {
+        let (dir, pool) = setup_database();
+        let auth = AuthService::new(pool.clone());
+
+        let id = auth.ensure_enabled_admin("admin", "secret").unwrap();
+
+        let user = auth.authenticate("admin", "secret").unwrap();
+        assert_eq!(user.id, id);
+        assert_eq!(user.role, Role::Admin);
+        assert!(user.enabled);
+
+        drop(auth);
+        drop(pool);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_repair_disabled_admin_when_ensuring_enabled_admin() {
+        let (dir, pool) = setup_database();
+        let auth = AuthService::new(pool.clone());
+        let admin_id = auth.create_user("admin", "old-pass", Role::Admin).unwrap();
+        let old_hash = {
+            let conn = pool.get().unwrap();
+            let repo = UserRepo(&conn);
+            repo.set_enabled(admin_id, false).unwrap();
+            // 固定旧审计值，验证修复会刷新审计时间与审计人。
+            conn.execute(
+                "UPDATE users SET updated_by = 'tester', updated_at = '2000-01-01 00:00:00' \
+                 WHERE id = ?1",
+                [admin_id],
+            )
+            .unwrap();
+            repo.find_by_id(admin_id).unwrap().unwrap().password_hash
+        };
+        assert_eq!(
+            auth.authenticate("admin", "old-pass").unwrap_err(),
+            AppError::business(BusinessCode::BusinessError, "用户名或密码错误")
+        );
+
+        let repaired_id = auth.ensure_enabled_admin("admin", "new-pass").unwrap();
+        assert_eq!(repaired_id, admin_id);
+        {
+            let conn = pool.get().unwrap();
+            let stored = UserRepo(&conn).find_by_id(admin_id).unwrap().unwrap();
+            assert_eq!(stored.role, Role::Admin);
+            assert!(stored.enabled);
+            assert_ne!(stored.password_hash, old_hash);
+            let (updated_by, updated_at): (String, String) = conn
+                .query_row(
+                    "SELECT updated_by, updated_at FROM users WHERE id = ?1",
+                    [admin_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(updated_by, "system");
+            assert_ne!(updated_at, "2000-01-01 00:00:00");
+        }
+
+        let user = auth.authenticate("admin", "new-pass").unwrap();
+        assert_eq!(user.id, admin_id);
+        assert_eq!(user.role, Role::Admin);
+        assert!(user.enabled);
+        assert_eq!(
+            auth.authenticate("admin", "old-pass").unwrap_err(),
+            AppError::business(BusinessCode::BusinessError, "用户名或密码错误")
+        );
+
+        drop(auth);
+        drop(pool);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_reject_operator_username_when_ensuring_enabled_admin() {
+        let (dir, pool) = setup_database();
+        let auth = AuthService::new(pool.clone());
+        let operator_id = auth
+            .create_user("admin", "operator-pass", Role::Operator)
+            .unwrap();
+        let old_hash = {
+            let conn = pool.get().unwrap();
+            UserRepo(&conn)
+                .find_by_id(operator_id)
+                .unwrap()
+                .unwrap()
+                .password_hash
+        };
+
+        // 无论操作员当前启用还是禁用，都不得静默提权。
+        for enabled in [true, false] {
+            {
+                let conn = pool.get().unwrap();
+                UserRepo(&conn).set_enabled(operator_id, enabled).unwrap();
+            }
+            let error = auth.ensure_enabled_admin("admin", "new-pass").unwrap_err();
+            assert_eq!(
+                error,
+                AppError::business(
+                    BusinessCode::BusinessError,
+                    "用户名已被操作员账户占用，请更换管理员用户名"
+                )
+            );
+            let conn = pool.get().unwrap();
+            let stored = UserRepo(&conn).find_by_id(operator_id).unwrap().unwrap();
+            assert_eq!(stored.role, Role::Operator);
+            assert_eq!(stored.enabled, enabled);
+            assert_eq!(stored.password_hash, old_hash);
+        }
+
+        drop(auth);
+        drop(pool);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_keep_enabled_admin_password_when_ensuring_enabled_admin() {
+        let (dir, pool) = setup_database();
+        let auth = AuthService::new(pool.clone());
+        let admin_id = auth
+            .create_user("admin", "original-pass", Role::Admin)
+            .unwrap();
+
+        let ensured_id = auth
+            .ensure_enabled_admin("admin", "different-pass")
+            .unwrap();
+        assert_eq!(ensured_id, admin_id);
+
+        let user = auth.authenticate("admin", "original-pass").unwrap();
+        assert_eq!(user.id, admin_id);
+        assert_eq!(user.role, Role::Admin);
+        assert!(user.enabled);
+        assert_eq!(
+            auth.authenticate("admin", "different-pass").unwrap_err(),
+            AppError::business(BusinessCode::BusinessError, "用户名或密码错误")
+        );
 
         drop(auth);
         drop(pool);
