@@ -3,15 +3,19 @@
 
 mod app;
 mod close_handler;
+mod combo;
 mod context;
+mod context_menu;
 mod countdown;
 mod native_window;
 mod nav;
 mod pages;
 mod session;
 mod shell;
+mod slint_ids;
 mod startup;
 mod theme;
+mod toast;
 mod tray;
 
 use std::path::PathBuf;

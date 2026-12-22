@@ -1,0 +1,118 @@
+// 通知宿主：右上角堆叠展示通知，按类型着色，支持悬停暂停与手动关闭。
+// 根元素为无障碍实时区域（polite），新增通知会被读屏器播报。
+
+import { Theme } from "../theme.slint";
+import { ToastItem } from "types.slint";
+
+export global ToastState {
+    in-out property <[ToastItem]> items;
+    callback dismiss(int);
+    callback hover-pause(int, bool);
+}
+
+export component ToastHost inherits Rectangle {
+    // 按通知类型下标返回强调色：0 信息、1 成功、2 警告、3 错误。
+    function kind-color(kind: int) -> color {
+        if kind == 1 {
+            return Theme.success;
+        }
+        if kind == 2 {
+            return Theme.warning;
+        }
+        if kind == 3 {
+            return Theme.danger;
+        }
+        return Theme.primary;
+    }
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    accessible-role: region;
+    accessible-live-region: polite;
+    accessible-label: "通知";
+
+    toast-list := VerticalLayout {
+        x: parent.width - self.width - 16px;
+        y: 16px;
+        width: 360px;
+        height: self.preferred-height;
+        spacing: 8px;
+
+        for item in ToastState.items : Rectangle {
+            height: toast-row.preferred-height + 16px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: root.kind-color(item.kind);
+            border-radius: Theme.radius-md;
+
+            // 左侧类型色条。
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 4px;
+                height: parent.height;
+                background: root.kind-color(item.kind);
+                border-radius: Theme.radius-md;
+            }
+
+            // 悬停暂停：覆盖通知卡片主体，悬停状态变化时通知外部。
+            TouchArea {
+                width: parent.width - 32px;
+                height: parent.height;
+                changed has-hover => {
+                    ToastState.hover-pause(item.id, self.has-hover);
+                }
+            }
+
+            toast-row := HorizontalLayout {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 44px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: item.message;
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: none;
+                }
+            }
+
+            // 手动关闭按钮。
+            Rectangle {
+                x: parent.width - 28px;
+                y: (parent.height - 20px) / 2;
+                width: 20px;
+                height: 20px;
+                border-radius: Theme.radius-md;
+                background: close-touch.has-hover ? Theme.surface : transparent;
+
+                accessible-role: button;
+                accessible-label: "关闭通知";
+                accessible-action-default => {
+                    ToastState.dismiss(item.id);
+                }
+
+                Text {
+                    text: "✕";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                close-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        ToastState.dismiss(item.id);
+                    }
+                }
+            }
+        }
+    }
+}

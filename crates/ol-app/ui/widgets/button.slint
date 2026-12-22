@@ -51,7 +51,7 @@ export component Button inherits Rectangle {
 
     Text {
         text: root.text;
-        color: !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? #ffffff : Theme.text);
+        color: !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.text);
         font-size: Theme.font-size-md;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -63,7 +63,7 @@ export component Button inherits Rectangle {
         background: transparent;
         border-width: 2px;
         border-radius: Theme.radius-md;
-        border-color: root.variant == 0 || root.variant == 3 ? #ffffff : Theme.primary;
+        border-color: root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.primary;
     }
 
     touch := TouchArea {

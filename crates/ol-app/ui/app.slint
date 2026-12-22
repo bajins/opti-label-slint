@@ -3,6 +3,8 @@
 
 import { Theme } from "theme.slint";
 export { Theme }
+import { ComboItem, MenuItem, ToastItem, MessageData, AboutData } from "widgets/types.slint";
+export { ComboItem, MenuItem, ToastItem, MessageData, AboutData }
 import { LoadingPage } from "pages/loading.slint";
 import { LicensePage } from "pages/license.slint";
 import { DbSetupPage } from "pages/db_setup.slint";
@@ -14,6 +16,16 @@ import { TitleBar } from "widgets/title_bar.slint";
 import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
 import { Input } from "widgets/input.slint";
+import { CheckBox } from "widgets/checkbox.slint";
+import { TextArea } from "widgets/text_area.slint";
+import { ComboBox } from "widgets/combo_box.slint";
+import { SearchableComboBox } from "widgets/searchable_combo.slint";
+import { Tabs } from "widgets/tabs.slint";
+import { PopupMenu } from "widgets/context_menu.slint";
+import { ToastHost, ToastState } from "widgets/toast_host.slint";
+export { ToastState }
+import { Splitter } from "widgets/splitter.slint";
+import { EllipsisText } from "widgets/ellipsis_text.slint";
 
 // 关闭行为选择弹窗：关闭行为未配置时询问用户。
 component CloseActionDialog inherits Rectangle {
@@ -668,12 +680,110 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 编译期探针：page 为 -1 时实例化基础控件，保证控件始终参与编译但永不显示。
+    // 编译期探针：page 为 -1 时实例化基础控件与浮层组件，保证控件始终参与编译但永不显示。
     if page == -1 : Rectangle {
+        property <MessageData> probe-message: {
+            variant: 0,
+            title: "",
+            message: "",
+            detail: "",
+            detail-visible: false,
+            detail-toggle-visible: false,
+            confirm-text: "",
+            cancel-text: "",
+            cancel-visible: false,
+            banner: "",
+            banner-visible: false,
+            danger: false,
+        };
+        property <AboutData> probe-about: {
+            app-name: "",
+            version: "",
+            os: "",
+            rust-version: "",
+            license-status: "",
+            expiry: "",
+            first-install: "",
+        };
+
         Button {
             text: "probe";
         }
         Input {
+            read-only: true;
+            edited(text) => {
+                debug(text);
+            }
+        }
+        CheckBox {
+            text: "probe";
+            toggled(checked) => {
+                debug(checked);
+            }
+        }
+        TextArea {
+            text: "probe";
+            placeholder: "probe";
+            label: "probe";
+            read-only: true;
+        }
+        ComboBox {
+            items: [{ value: "probe", label: "probe" }];
+            selected-index: 0;
+            placeholder: "probe";
+            label: "probe";
+            selected(index) => {
+                debug(index);
+            }
+        }
+        SearchableComboBox {
+            items: [{ value: "probe", label: "probe" }];
+            text: "probe";
+            placeholder: "probe";
+            label: "probe";
+            open: false;
+            editor-read-only: true;
+            query-changed(query) => {
+                debug(query);
+            }
+            selected(index) => {
+                debug(index);
+            }
+            open-changed(open) => {
+                debug(open);
+            }
+        }
+        Tabs {
+            tabs: ["probe"];
+            current: 0;
+            changed(index) => {
+                debug(index);
+            }
+        }
+        PopupMenu {
+            items: [{ label: "probe", enabled: true }];
+            x: 0px;
+            y: 0px;
+            selected: 0;
+            select(index) => {
+                debug(index);
+            }
+            close => {
+                debug("close");
+            }
+        }
+        ToastHost {
+        }
+        Splitter {
+            ratio: 0.3;
+            direction: 0;
+            ratio-changed(ratio) => {
+                debug(ratio);
+            }
+        }
+        EllipsisText {
+            text: "probe";
+            align: 0;
         }
         Card {
         }

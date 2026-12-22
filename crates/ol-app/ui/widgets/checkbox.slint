@@ -1,0 +1,101 @@
+// 复选框控件：自绘方框 + 勾选标记 + 文本，Space 切换，焦点环可见。
+
+import { Theme } from "../theme.slint";
+
+export component CheckBox inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> text;
+    in property <bool> enabled: true;
+    // 无障碍名称；为空时回退到可见文本。
+    in property <string> label;
+    callback toggled(bool);
+
+    accessible-role: checkbox;
+    accessible-label: root.label != "" ? root.label : root.text;
+    accessible-enabled: root.enabled;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.toggle();
+    }
+    forward-focus: focus-scope;
+
+    public function take-focus() {
+        focus-scope.focus();
+    }
+
+    // 切换勾选状态并通知外部；禁用时无动作。
+    function toggle() {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    height: Theme.row-height;
+    background: transparent;
+    border-width: focus-scope.has-focus && root.enabled ? 2px : 0px;
+    border-color: Theme.primary;
+    border-radius: Theme.radius-md;
+    opacity: root.enabled ? 1 : 0.55;
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    HorizontalLayout {
+        x: 4px;
+        y: 0;
+        width: parent.width - 8px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.radius-md;
+            background: root.checked ? Theme.primary : Theme.bg;
+            border-width: 1px;
+            border-color: root.checked ? Theme.primary : Theme.border;
+
+            if root.checked : Text {
+                text: "✓";
+                color: Theme.on-primary;
+                font-size: Theme.font-size-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-size-md;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.toggle();
+        }
+    }
+}

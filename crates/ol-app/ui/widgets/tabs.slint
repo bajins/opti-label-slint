@@ -1,0 +1,106 @@
+// 标签页切换条：左右方向键切换标签，点击标签直接选中，当前标签带焦点环。
+
+import { Theme } from "../theme.slint";
+
+export component Tabs inherits Rectangle {
+    in property <[string]> tabs;
+    in-out property <int> current: 0;
+    callback changed(int);
+
+    accessible-role: tab-list;
+    accessible-orientation: Orientation.horizontal;
+    forward-focus: focus-scope;
+
+    // 把键盘焦点移动到标签条。
+    public function take-focus() {
+        focus-scope.focus();
+    }
+
+    // 选中指定标签并通知外部；重复选中当前标签不触发回调。
+    function select(index: int) {
+        if index >= 0 && index < root.tabs.length && index != root.current {
+            root.current = index;
+            root.changed(index);
+        }
+    }
+
+    height: 32px;
+    background: transparent;
+
+    // 底部 1px 分割线。
+    Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height - 1px;
+        spacing: 4px;
+        cross-axis-alignment: center;
+
+        for label[index] in root.tabs : Rectangle {
+            preferred-width: tab-text.preferred-width + 24px;
+            height: 28px;
+            border-radius: Theme.radius-md;
+            background: index == root.current ? Theme.primary.with-alpha(0.12) : (tab-touch.has-hover ? Theme.surface : transparent);
+            border-width: focus-scope.has-focus && index == root.current ? 2px : 0px;
+            border-color: Theme.primary;
+
+            accessible-role: tab;
+            accessible-label: label;
+            accessible-item-index: index;
+            accessible-item-count: root.tabs.length;
+            accessible-item-selected: index == root.current;
+            accessible-action-default => {
+                root.select(index);
+                focus-scope.focus();
+            }
+
+            tab-text := Text {
+                x: 12px;
+                y: 0;
+                width: parent.width - 24px;
+                height: parent.height;
+                text: label;
+                color: index == root.current ? Theme.primary : Theme.text;
+                font-size: Theme.font-size-md;
+                font-weight: index == root.current ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            tab-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    focus-scope.focus();
+                    root.select(index);
+                }
+            }
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                root.select(root.current - 1);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.select(root.current + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

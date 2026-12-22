@@ -1,0 +1,304 @@
+// 可搜索下拉框：输入即过滤并弹出候选列表，Down/Enter/Esc 键盘操作，支持只读编辑框。
+// 下拉列表使用 PopupWindow 锚定在控件下方，候选项高亮由内部 active 下标维护。
+
+import { Theme } from "../theme.slint";
+import { ComboItem } from "types.slint";
+
+export component SearchableComboBox inherits Rectangle {
+    in property <[ComboItem]> items;
+    in-out property <string> text;
+    in property <string> placeholder;
+    // 无障碍名称；为空时回退到占位符。
+    in property <string> label;
+    in property <bool> enabled: true;
+    // 下拉是否展开；由外部驱动时同步显示/隐藏弹层。
+    in property <bool> open: false;
+    // 只读编辑框：仍可聚焦选择与展开列表，但禁止输入。
+    in property <bool> editor-read-only: false;
+
+    callback query-changed(string);
+    callback selected(int);
+    callback open-changed(bool);
+
+    accessible-role: combobox;
+    accessible-label: root.label != "" ? root.label : root.placeholder;
+    accessible-enabled: root.enabled;
+    accessible-value: root.text;
+    accessible-expanded: root.popup-open;
+    accessible-action-expand => {
+        root.open-popup();
+    }
+
+    // 弹层当前是否展开，供外部样式与无障碍状态读取。
+    property <bool> popup-open: popup.is-open;
+    // 当前高亮的候选项下标。
+    property <int> active: 0;
+
+    // 把键盘焦点移动到内部编辑框。
+    public function take-focus() {
+        input.focus();
+    }
+
+    // 展开候选列表并通知外部。
+    function open-popup() {
+        if root.enabled {
+            popup.show();
+            root.open-changed(true);
+        }
+    }
+
+    // 选中候选项：回传下标并收起列表。
+    function choose(index: int) {
+        if index >= 0 && index < root.items.length {
+            root.active = index;
+            root.selected(index);
+        }
+        popup.close();
+    }
+
+    // 按步长移动高亮项并夹在有效范围内。
+    function move-active(delta: int) {
+        if root.items.length == 0 {
+            return;
+        }
+        root.active = Math.min(Math.max(root.active + delta, 0), root.items.length - 1);
+    }
+
+    // 外部设置 open 时同步弹层显示状态。
+    changed open => {
+        if root.open {
+            if root.enabled {
+                popup.show();
+            }
+        } else {
+            popup.close();
+        }
+    }
+
+    // 弹层被外部点击等路径收起时回传关闭通知。
+    changed popup-open => {
+        if !root.popup-open {
+            root.open-changed(false);
+        }
+    }
+
+    // 候选项数量变化时修正高亮下标，避免越界。
+    changed items => {
+        if root.active >= root.items.length {
+            root.active = Math.max(0, root.items.length - 1);
+        }
+    }
+
+    height: 32px;
+    background: Theme.bg;
+    border-radius: Theme.radius-md;
+    border-width: input.has-focus || root.popup-open ? 2px : 1px;
+    border-color: input.has-focus || root.popup-open ? Theme.primary : Theme.border;
+    opacity: root.enabled ? 1 : 0.55;
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 40px;
+        height: parent.height;
+        enabled: root.enabled;
+        read-only: root.editor-read-only;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        accessible-label: root.label != "" ? root.label : root.placeholder;
+        text <=> root.text;
+
+        edited => {
+            root.active = 0;
+            root.query-changed(root.text);
+            if root.enabled {
+                popup.show();
+                root.open-changed(true);
+            }
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.DownArrow {
+                if root.popup-open {
+                    root.move-active(1);
+                } else {
+                    root.open-popup();
+                }
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                if root.popup-open {
+                    root.move-active(-1);
+                    return accept;
+                }
+                return reject;
+            }
+            if event.text == Key.Return {
+                if root.popup-open && root.items.length > 0 {
+                    root.choose(root.active);
+                    return accept;
+                }
+                return reject;
+            }
+            if event.text == Key.Escape {
+                if root.popup-open {
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+            return reject;
+        }
+    }
+
+    if input.text == "" && root.placeholder != "" : Text {
+        x: 8px;
+        y: 0;
+        width: parent.width - 40px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    // 右侧展开按钮：点击切换候选列表。
+    Rectangle {
+        x: parent.width - 28px;
+        y: 0;
+        width: 28px;
+        height: parent.height;
+        background: transparent;
+
+        Text {
+            text: root.popup-open ? "▴" : "▾";
+            color: arrow-touch.has-hover ? Theme.primary : Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        arrow-touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => {
+                if root.popup-open {
+                    popup.close();
+                } else {
+                    root.open-popup();
+                }
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(240px, max(36px, root.items.length * Theme.row-height + 8px));
+        close-policy: close-on-click-outside;
+        forward-focus: popup-scope;
+
+        popup-scope := FocusScope {
+            width: 100%;
+            height: 100%;
+            key-pressed(event) => {
+                if event.text == Key.DownArrow {
+                    root.move-active(1);
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.move-active(-1);
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    if root.items.length > 0 {
+                        root.choose(root.active);
+                    }
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.items.length == 0 : Text {
+                    x: 8px;
+                    y: 0;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text: "无匹配项";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-md;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                Flickable {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    interactive: true;
+                    content-width: root.width - 8px;
+                    content-height: option-list.preferred-height;
+
+                    option-list := VerticalLayout {
+                        width: root.width - 8px;
+                        spacing: 0px;
+
+                        for item[index] in root.items : Rectangle {
+                            height: Theme.row-height;
+                            border-radius: Theme.radius-md;
+                            background: index == root.active ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
+
+                            accessible-role: button;
+                            accessible-label: item.label;
+                            accessible-action-default => {
+                                root.choose(index);
+                            }
+
+                            Text {
+                                x: 8px;
+                                y: 0;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text: item.label;
+                                color: Theme.text;
+                                font-size: Theme.font-size-md;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+
+                            option-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.choose(index);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

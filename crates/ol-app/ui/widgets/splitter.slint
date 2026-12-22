@@ -1,0 +1,133 @@
+// 分隔条控件：支持鼠标拖拽与键盘微调，ratio 表示左/上区域占比。
+//
+// 两种用法均可工作：
+// 1. 铺满容器：作为页面内容区根 Rectangle 的最后一个子元素且不设置宽高，根元素铺满父容器，
+//    分隔条绘制在 ratio 位置，拖拽范围取根元素宽/高；
+// 2. 独立分隔条：放入布局或显式设置 6px 宽/高，按根元素在父容器中的位置与当前 ratio
+//    估算父容器跨度，拖拽时同步更新 ratio。
+
+import { Theme } from "../theme.slint";
+
+export component Splitter inherits Rectangle {
+    in-out property <float> ratio: 0.3;
+    // 0 左右分栏（垂直分隔条，键盘左右微调），1 上下分区（水平分隔条，键盘上下微调）。
+    in property <int> direction: 0;
+    callback ratio-changed(float);
+
+    // 根元素铺满父容器（而非仅 6px 分隔条）时按 ratio 定位分隔条。
+    property <bool> overlay-mode: root.direction == 0 ? root.width > 24px : root.height > 24px;
+    // 拖拽中的标记与起始快照，用于按指针位移折算比例。
+    property <bool> dragging: false;
+    property <float> drag-start-ratio: 0.3;
+    property <length> drag-start-pointer: 0px;
+    property <length> drag-span: 0px;
+
+    accessible-role: slider;
+    accessible-label: root.direction == 0 ? "调整左右区域大小" : "调整上下区域大小";
+    accessible-action-increment => {
+        root.adjust(0.02);
+    }
+    accessible-action-decrement => {
+        root.adjust(-0.02);
+    }
+    forward-focus: focus-scope;
+
+    // 把键盘焦点移动到分隔条。
+    public function take-focus() {
+        focus-scope.focus();
+    }
+
+    // 按增量调整比例并夹在 10%..90%，变化时通知外部。
+    function adjust(delta: float) {
+        let next = clamp(root.ratio + delta, 0.1, 0.9);
+        if next != root.ratio {
+            root.ratio = next;
+            root.ratio-changed(next);
+        }
+    }
+
+    // 当前指针在窗口坐标中的位置（按拖拽方向取横坐标或纵坐标）。
+    function pointer-position() -> length {
+        return root.direction == 0
+            ? touch.absolute-position.x + touch.mouse-x
+            : touch.absolute-position.y + touch.mouse-y;
+    }
+
+    preferred-width: root.direction == 0 ? 6px : 0px;
+    preferred-height: root.direction == 0 ? 0px : 6px;
+    background: transparent;
+
+    Rectangle {
+        x: root.direction == 0 ? (root.overlay-mode ? (root.width - 6px) * root.ratio : 0px) : 0px;
+        y: root.direction == 1 ? (root.overlay-mode ? (root.height - 6px) * root.ratio : 0px) : 0px;
+        width: root.direction == 0 ? 6px : root.width;
+        height: root.direction == 0 ? root.height : 6px;
+        background: root.dragging || touch.has-hover ? Theme.primary : Theme.border;
+        border-radius: Theme.radius-md;
+        border-width: focus-scope.has-focus ? 2px : 0px;
+        border-color: Theme.primary;
+
+        touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: root.direction == 0 ? ew-resize : ns-resize;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    focus-scope.focus();
+                    root.dragging = true;
+                    root.drag-start-ratio = root.ratio;
+                    root.drag-start-pointer = root.pointer-position();
+                    if root.overlay-mode {
+                        root.drag-span = root.direction == 0 ? root.width : root.height;
+                    } else if root.direction == 0 {
+                        // 独立分隔条位置通常等于 ratio × 父容器跨度，由此反推跨度。
+                        root.drag-span = root.x > 0px && root.ratio > 0 ? root.x / root.ratio : 800px;
+                    } else {
+                        root.drag-span = root.y > 0px && root.ratio > 0 ? root.y / root.ratio : 600px;
+                    }
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.dragging = false;
+                }
+            }
+            moved => {
+                if root.dragging && root.drag-span > 0px {
+                    let delta = (root.pointer-position() - root.drag-start-pointer) / root.drag-span;
+                    let next = clamp(root.drag-start-ratio + delta, 0.1, 0.9);
+                    if next != root.ratio {
+                        root.ratio = next;
+                        root.ratio-changed(next);
+                    }
+                }
+            }
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if root.direction == 0 {
+                if event.text == Key.LeftArrow {
+                    root.adjust(-0.02);
+                    return accept;
+                }
+                if event.text == Key.RightArrow {
+                    root.adjust(0.02);
+                    return accept;
+                }
+            } else {
+                if event.text == Key.UpArrow {
+                    root.adjust(-0.02);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.adjust(0.02);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
+}

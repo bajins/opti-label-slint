@@ -1,0 +1,56 @@
+// 省略文本：单行显示，超出宽度以省略号截断，悬停 500ms 显示完整内容提示。
+
+import { Theme } from "../theme.slint";
+
+export component EllipsisText {
+    in property <string> text;
+    in property <color> color: Theme.text;
+    in property <length> font-size: Theme.font-size-md;
+    // 0 左对齐、1 居中、2 右对齐。
+    in property <int> align: 0;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    preferred-width: label.preferred-width;
+    preferred-height: label.preferred-height;
+
+    label := Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.color;
+        font-size: root.font-size;
+        horizontal-alignment: root.align == 1 ? center : (root.align == 2 ? right : left);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    // 悬停提示：使用 Slint 内置 Tooltip（默认 500ms 延迟），自绘背景引用主题令牌。
+    if root.text != "" : Tooltip {
+        Rectangle {
+            width: tooltip-layout.preferred-width;
+            height: tooltip-layout.preferred-height;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            tooltip-layout := HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding: 6px;
+
+                Text {
+                    text: root.text;
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,212 @@
+// 右键菜单浮层：作为所在页面/表格根 Rectangle 的最后一个子元素铺满全屏区域。
+// 透明遮罩捕获外部点击并关闭菜单；菜单卡片按传入坐标定位并钳制在根矩形内，
+// 不使用 PopupWindow 定位，避免不同后端下弹层位置不可控。
+//
+// 说明：调用方设置的 `x`/`y` 即组件内置几何坐标（菜单打开位置），遮罩与菜单卡片
+// 均按该偏移做反向补偿，从而始终覆盖并钳制在父容器范围内。
+
+import { Theme } from "../theme.slint";
+import { MenuItem } from "types.slint";
+
+export component PopupMenu inherits Rectangle {
+    in property <[MenuItem]> items;
+    in property <int> selected;
+    callback select(int);
+    callback close();
+
+    // 内部高亮下标：由 selected 同步，并支持键盘在菜单内移动。
+    property <int> highlight: -1;
+
+    // 把键盘焦点移动到菜单键盘处理层。
+    public function take-focus() {
+        focus-scope.focus();
+    }
+
+    // 聚焦指定菜单项；下标非法时仅移动焦点。
+    public function focus-item(index: int) {
+        if index >= 0 && index < root.items.length {
+            root.highlight = index;
+        }
+        focus-scope.focus();
+    }
+
+    // 把下标折回 0..count-1，兼容负数。
+    function wrap-index(index: int) -> int {
+        let count = root.items.length;
+        let wrapped = Math.mod(index, count);
+        return wrapped < 0 ? wrapped + count : wrapped;
+    }
+
+    // 从 start 起按 delta 方向查找下一个可用项，最多前探 16 个位置（菜单项远少于此）。
+    function next-enabled(start: int, delta: int) -> int {
+        let i1 = root.wrap-index(start + delta);
+        let i2 = root.wrap-index(i1 + delta);
+        let i3 = root.wrap-index(i2 + delta);
+        let i4 = root.wrap-index(i3 + delta);
+        let i5 = root.wrap-index(i4 + delta);
+        let i6 = root.wrap-index(i5 + delta);
+        let i7 = root.wrap-index(i6 + delta);
+        let i8 = root.wrap-index(i7 + delta);
+        let i9 = root.wrap-index(i8 + delta);
+        let i10 = root.wrap-index(i9 + delta);
+        let i11 = root.wrap-index(i10 + delta);
+        let i12 = root.wrap-index(i11 + delta);
+        let i13 = root.wrap-index(i12 + delta);
+        let i14 = root.wrap-index(i13 + delta);
+        let i15 = root.wrap-index(i14 + delta);
+        let i16 = root.wrap-index(i15 + delta);
+        return root.items[i1].enabled ? i1
+            : root.items[i2].enabled ? i2
+            : root.items[i3].enabled ? i3
+            : root.items[i4].enabled ? i4
+            : root.items[i5].enabled ? i5
+            : root.items[i6].enabled ? i6
+            : root.items[i7].enabled ? i7
+            : root.items[i8].enabled ? i8
+            : root.items[i9].enabled ? i9
+            : root.items[i10].enabled ? i10
+            : root.items[i11].enabled ? i11
+            : root.items[i12].enabled ? i12
+            : root.items[i13].enabled ? i13
+            : root.items[i14].enabled ? i14
+            : root.items[i15].enabled ? i15
+            : root.items[i16].enabled ? i16 : -1;
+    }
+
+    // 移动高亮项，跳过禁用项并首尾循环。
+    function move-highlight(delta: int) {
+        if root.items.length == 0 {
+            return;
+        }
+        let start = root.highlight < 0 || root.highlight >= root.items.length
+            ? (delta > 0 ? -1 : root.items.length)
+            : root.highlight;
+        let next = root.next-enabled(start, delta);
+        if next >= 0 {
+            root.highlight = next;
+        }
+    }
+
+    // 激活当前高亮项；仅可用项触发 select。
+    function activate-highlight() {
+        if root.highlight >= 0
+            && root.highlight < root.items.length
+            && root.items[root.highlight].enabled {
+            root.select(root.highlight);
+        }
+    }
+
+    changed selected => {
+        root.highlight = root.selected;
+    }
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 透明遮罩：点击菜单外部关闭菜单；反向偏移抵消根元素的打开位置。
+    TouchArea {
+        x: -root.x;
+        y: -root.y;
+        width: 100%;
+        height: 100%;
+        clicked => {
+            root.close();
+        }
+    }
+
+    // 菜单卡片：按打开坐标定位并钳制在父容器范围内，再换算为相对根元素的偏移。
+    menu := Rectangle {
+        x: min(max(root.x, 0px), max(0px, root.width - self.width)) - root.x;
+        y: min(max(root.y, 0px), max(0px, root.height - self.height)) - root.y;
+        width: 180px;
+        height: menu-list.preferred-height + 8px;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.radius-md;
+
+        // 吞掉菜单卡片空白处的点击，避免穿透到遮罩。
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        menu-list := VerticalLayout {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            spacing: 0px;
+
+            for item[index] in root.items : Rectangle {
+                height: Theme.row-height;
+                border-radius: Theme.radius-md;
+                background: item.enabled && (index == root.highlight || item-touch.has-hover) ? Theme.primary.with-alpha(0.14) : transparent;
+
+                accessible-role: button;
+                accessible-label: item.label;
+                accessible-enabled: item.enabled;
+                accessible-action-default => {
+                    if item.enabled {
+                        root.highlight = index;
+                        root.select(index);
+                    }
+                }
+
+                Text {
+                    x: 10px;
+                    y: 0;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: item.label;
+                    color: item.enabled ? Theme.text : Theme.muted;
+                    font-size: Theme.font-size-md;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+
+                item-touch := TouchArea {
+                    enabled: item.enabled;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.highlight = index;
+                        root.select(index);
+                    }
+                }
+            }
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow {
+                root.move-highlight(-1);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.move-highlight(1);
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                root.activate-highlight();
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    init => {
+        root.highlight = root.selected;
+        focus-scope.focus();
+    }
+}

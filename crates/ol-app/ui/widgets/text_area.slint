@@ -1,0 +1,64 @@
+// 多行文本输入区：主题化边框、占位符、错误红框与焦点环，Enter 在控件内换行。
+
+import { Theme } from "../theme.slint";
+
+export component TextArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    // 无障碍名称；为空时回退到占位符。
+    in property <string> label;
+    in property <bool> error: false;
+    in property <bool> enabled: true;
+    // 只读态：仍可聚焦与选择文本，但禁止编辑。
+    in property <bool> read-only: false;
+    // 可见行数，用于估算控件高度。
+    in property <int> rows: 2;
+
+    // 把键盘焦点移动到内部多行输入框。
+    public function take-focus() {
+        input.focus();
+    }
+
+    height: max(1, root.rows) * 22px + 16px;
+    background: Theme.bg;
+    border-radius: Theme.radius-md;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.primary : (root.error ? Theme.danger : Theme.border);
+    opacity: root.enabled ? 1 : 0.55;
+
+    FocusScope {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        enabled: root.enabled;
+        // 实际键盘焦点交给内部 TextInput，避免多出一个空焦点停靠点。
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+
+        input := TextInput {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            read-only: root.read-only;
+            single-line: false;
+            wrap: word-wrap;
+            color: Theme.text;
+            font-size: Theme.font-size-md;
+            vertical-alignment: top;
+            accessible-label: root.label != "" ? root.label : root.placeholder;
+            text <=> root.text;
+        }
+    }
+
+    if input.text == "" && root.placeholder != "" : Text {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}

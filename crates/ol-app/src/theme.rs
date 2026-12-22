@@ -22,8 +22,17 @@ const SCALE_STEPS: [u32; 10] = [50, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 /// 100% 档位下的中号基础字号。
 const BASE_FONT_SIZE_MD: f32 = 14.0;
 
+/// 100% 档位下的小号基础字号。
+const BASE_FONT_SIZE_SM: f32 = 12.0;
+
 /// 中号圆角半径（像素），不随 UI 缩放变化。
 const RADIUS_MD: f32 = 6.0;
+
+/// 表格与列表的固定行高（像素），不随 UI 缩放变化。
+const ROW_HEIGHT: f32 = 32.0;
+
+/// 主色/危险色按钮上的前景色，固定为白色。
+const ON_PRIMARY: Rgba = Color::from_rgb_u8(0xff, 0xff, 0xff);
 
 /// 强调色选项，决定主色与悬停色的取值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +184,9 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_warning(tokens.warning);
     theme.set_radius_md(tokens.radius_md);
     theme.set_font_size_md(tokens.font_size_md);
+    theme.set_on_primary(tokens.on_primary);
+    theme.set_font_size_sm(tokens.font_size_sm);
+    theme.set_row_height(tokens.row_height);
 }
 
 /// 主题令牌集合：颜色、圆角与基础字号。
@@ -204,6 +216,12 @@ pub struct ThemeTokens {
     pub radius_md: f32,
     /// 中号基础字号（像素，已按 UI 缩放折算）。
     pub font_size_md: f32,
+    /// 主色/危险色按钮前景色。
+    pub on_primary: Rgba,
+    /// 小号字号（像素，已按 UI 缩放折算）。
+    pub font_size_sm: f32,
+    /// 表格/列表行高（像素，不随 UI 缩放变化）。
+    pub row_height: f32,
 }
 
 /// 一组不含强调色的基础配色，供浅色与深色主题复用。
@@ -318,6 +336,9 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         warning: palette.warning,
         radius_md: RADIUS_MD,
         font_size_md: scale_metric(BASE_FONT_SIZE_MD, scale_percent),
+        on_primary: ON_PRIMARY,
+        font_size_sm: scale_metric(BASE_FONT_SIZE_SM, scale_percent),
+        row_height: ROW_HEIGHT,
     }
 }
 
@@ -331,6 +352,7 @@ mod tests {
         AccentColor, ThemePreferences, compute_theme, load_preferences, save_preferences,
         scale_metric,
     };
+    use slint::Color;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -366,6 +388,18 @@ mod tests {
             compute_theme(false, AccentColor::Blue, 10).font_size_md,
             7.0
         );
+    }
+
+    #[test]
+    fn should_expose_on_primary_and_small_font_tokens() {
+        let tokens = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(tokens.on_primary, Color::from_rgb_u8(255, 255, 255));
+        assert_eq!(tokens.font_size_sm, 12.0);
+        assert_eq!(tokens.row_height, 32.0);
+
+        let scaled = compute_theme(false, AccentColor::Blue, 150);
+        assert_eq!(scaled.font_size_sm, 18.0);
+        assert_eq!(scaled.row_height, 32.0);
     }
 
     #[test]

@@ -1,0 +1,69 @@
+// 跨控件共享的数据结构：下拉项、右键菜单项、通知项与弹窗/关于信息。
+// 字段名称与顺序是 Rust 与 Slint 之间的数据契约，修改时必须同步所有调用方。
+
+export struct ComboItem {
+    // 业务值（提交给后端或用于精确查找）。
+    value: string,
+    // 界面展示文案。
+    label: string,
+}
+
+export struct MenuItem {
+    // 菜单项文案。
+    label: string,
+    // 是否可用；禁用项不可点击且键盘导航会跳过。
+    enabled: bool,
+}
+
+export struct ToastItem {
+    // 通知编号（经饱和转换后的 Slint int）。
+    id: int,
+    // 通知类型：0 信息、1 成功、2 警告、3 错误。
+    kind: int,
+    // 通知文案。
+    message: string,
+}
+
+export struct MessageData {
+    // 弹窗类型：0 错误、1 警告、2 确认、3 危险确认。
+    variant: int,
+    // 标题。
+    title: string,
+    // 正文消息。
+    message: string,
+    // 可折叠详情内容。
+    detail: string,
+    // 详情是否展开。
+    detail-visible: bool,
+    // 是否显示详情展开按钮。
+    detail-toggle-visible: bool,
+    // 确认按钮文案。
+    confirm-text: string,
+    // 取消按钮文案。
+    cancel-text: string,
+    // 是否显示取消按钮。
+    cancel-visible: bool,
+    // 警示横幅文案。
+    banner: string,
+    // 是否显示警示横幅。
+    banner-visible: bool,
+    // 确认按钮是否为危险样式。
+    danger: bool,
+}
+
+export struct AboutData {
+    // 应用名称。
+    app-name: string,
+    // 应用版本。
+    version: string,
+    // 操作系统信息。
+    os: string,
+    // Rust 版本信息。
+    rust-version: string,
+    // 授权状态文案。
+    license-status: string,
+    // 授权到期时间。
+    expiry: string,
+    // 首次启动时间。
+    first-install: string,
+}

@@ -15,9 +15,13 @@ export component Input inherits Rectangle {
     in property <bool> password: false;
     // 是否以明文显示密码；非密码输入时无效果。
     in-out property <bool> show-password: false;
+    // 只读态：仍可聚焦与选择文本，但禁止编辑并隐藏密码显示切换按钮。
+    in property <bool> read-only: false;
 
     // 按下 Enter 键确认输入。
     callback accepted();
+    // 用户编辑文本时触发；程序化回填 text 不触发。
+    callback edited(string);
 
     // 把键盘焦点移动到输入框；供弹窗打开时设置初始焦点。
     public function take-focus() {
@@ -33,7 +37,7 @@ export component Input inherits Rectangle {
 
     input := TextInput {
         x: 8px;
-        width: parent.width - 16px - (root.password ? 52px : 0px);
+        width: parent.width - 16px - (root.password && !root.read-only ? 52px : 0px);
         height: parent.height;
         enabled: root.enabled;
         color: Theme.text;
@@ -41,10 +45,16 @@ export component Input inherits Rectangle {
         vertical-alignment: center;
         input-type: root.password && !root.show-password ? InputType.password : InputType.text;
         accessible-label: root.label != "" ? root.label : root.placeholder;
+        read-only <=> root.read-only;
         text <=> root.text;
 
         accepted => {
             root.accepted();
+        }
+
+        // 仅由用户编辑触发 edited，程序化修改 root.text 不会进入这里。
+        edited => {
+            root.edited(root.text);
         }
     }
 
@@ -57,8 +67,8 @@ export component Input inherits Rectangle {
         accessible-role: none;
     }
 
-    // 密码显示切换：使用文字按钮避免引入额外图标资源。
-    if root.password && root.enabled : Rectangle {
+    // 密码显示切换：使用文字按钮避免引入额外图标资源；只读态不显示切换按钮。
+    if root.password && root.enabled && !root.read-only : Rectangle {
         x: parent.width - 52px;
         width: 52px;
         height: parent.height;
@@ -67,7 +77,7 @@ export component Input inherits Rectangle {
         Text {
             text: root.show-password ? "隐藏" : "显示";
             color: toggle.has-hover ? Theme.primary : Theme.muted;
-            font-size: 12px;
+            font-size: Theme.font-size-sm;
             horizontal-alignment: center;
             vertical-alignment: center;
             accessible-role: none;
