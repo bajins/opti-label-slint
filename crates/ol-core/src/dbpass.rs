@@ -6,6 +6,7 @@
 //! 读取对缺失文件、空内容、解码失败与 JSON 解析失败一律返回 `None`，不 panic。
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use crate::javacompat::str::java_trim;
 ///
 /// 四个数据库字段允许缺失：旧版 Java 可能只写入 `firstInstallDate`/`lastBootTime`
 /// （时间戳配置），读取时按空串兼容，避免整份配置解析失败。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbPassConfig {
     /// 数据库名（`dbName`）。
@@ -45,6 +46,23 @@ pub struct DbPassConfig {
     /// 最近启动时间，Java `LocalDateTime.toString()` 格式（`lastBootTime`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_boot_time: Option<String>,
+}
+
+impl fmt::Debug for DbPassConfig {
+    /// 输出调试表示，数据库密码与文件密码脱敏为 `<redacted>`，其余字段保持原值。
+    ///
+    /// 形参 `f`：目标格式化器；
+    /// 返回值：写入格式化输出失败时返回格式化错误。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbPassConfig")
+            .field("db_name", &self.db_name)
+            .field("db_user", &self.db_user)
+            .field("db_password", &"<redacted>")
+            .field("file_password", &"<redacted>")
+            .field("first_install_date", &self.first_install_date)
+            .field("last_boot_time", &self.last_boot_time)
+            .finish()
+    }
 }
 
 /// `.dbpass` 文件读写入口。
@@ -326,6 +344,31 @@ mod tests {
                 "\"filePassword\":\"file-pass\"}"
             )
         );
+    }
+
+    #[test]
+    fn should_redact_secrets_in_debug_output() {
+        let config = sample_config();
+        let output = format!("{config:?}");
+
+        assert!(
+            output.contains("<redacted>"),
+            "调试输出应包含脱敏标记：{output}"
+        );
+        assert!(
+            !output.contains("db-pass"),
+            "调试输出不得包含数据库密码：{output}"
+        );
+        assert!(
+            !output.contains("file-pass"),
+            "调试输出不得包含文件密码：{output}"
+        );
+        for visible in ["DbPassConfig", "optilabel", "sa", "2026-12-21T08:30"] {
+            assert!(
+                output.contains(visible),
+                "非密码字段应正常输出 {visible}：{output}"
+            );
+        }
     }
 
     #[test]

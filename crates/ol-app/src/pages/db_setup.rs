@@ -5,6 +5,7 @@
 //! 的数据库（例如仅丢失 `.dbpass`，或需要补建管理员）一律保留。由于 `.dbpass` 最后
 //! 写入，失败时不会留下可被启动判定误认为「数据库已就绪」的配置。
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,7 +27,7 @@ const REMOVE_ATTEMPTS: u32 = 50;
 const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 /// 数据库初始化表单输入。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct DbSetupForm {
     /// 数据库名称（不含扩展名）。
     pub db_name: String,
@@ -46,6 +47,26 @@ pub struct DbSetupForm {
     pub admin_password: String,
     /// 确认管理员密码。
     pub confirm_admin_password: String,
+}
+
+impl fmt::Debug for DbSetupForm {
+    /// 输出调试表示，所有密码及其确认字段脱敏为 `<redacted>`，其余字段保持原值。
+    ///
+    /// 形参 `f`：目标格式化器；
+    /// 返回值：写入格式化输出失败时返回格式化错误。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbSetupForm")
+            .field("db_name", &self.db_name)
+            .field("db_user", &self.db_user)
+            .field("db_password", &"<redacted>")
+            .field("confirm_db_password", &"<redacted>")
+            .field("file_password", &"<redacted>")
+            .field("confirm_file_password", &"<redacted>")
+            .field("admin_username", &self.admin_username)
+            .field("admin_password", &"<redacted>")
+            .field("confirm_admin_password", &"<redacted>")
+            .finish()
+    }
 }
 
 /// 校验数据库初始化表单，返回全部问题（中文、一条一个问题）。
@@ -383,6 +404,30 @@ mod tests {
             admin_username: "admin".to_owned(),
             admin_password: "admin-pass".to_owned(),
             confirm_admin_password: "admin-pass".to_owned(),
+        }
+    }
+
+    #[test]
+    fn should_redact_passwords_in_debug_output() {
+        let form = sample_form();
+        let output = format!("{form:?}");
+
+        for secret in ["db-pass", "file-pass", "admin-pass"] {
+            assert!(
+                !output.contains(secret),
+                "调试输出不得包含明文密码 {secret}：{output}"
+            );
+        }
+        assert_eq!(
+            output.matches("<redacted>").count(),
+            6,
+            "六个密码字段均应脱敏：{output}"
+        );
+        for visible in ["DbSetupForm", "optilabel", "sa", "admin"] {
+            assert!(
+                output.contains(visible),
+                "非密码字段应正常输出 {visible}：{output}"
+            );
         }
     }
 

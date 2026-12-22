@@ -1,5 +1,6 @@
 //! 登录页的纯逻辑：表单校验与开发者入口的鼠标按键手势识别。
 
+use std::fmt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -9,12 +10,25 @@ use super::{PAGE_LOGIN, StartupController, developer, license};
 const GESTURE_WINDOW: Duration = Duration::from_secs(3);
 
 /// 登录表单输入。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LoginForm {
     /// 用户名。
     pub username: String,
     /// 明文密码。
     pub password: String,
+}
+
+impl fmt::Debug for LoginForm {
+    /// 输出调试表示，密码脱敏为 `<redacted>`，用户名保持原值。
+    ///
+    /// 形参 `f`：目标格式化器；
+    /// 返回值：写入格式化输出失败时返回格式化错误。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginForm")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 /// 参与开发者入口手势的鼠标按键。
@@ -231,6 +245,22 @@ mod tests {
             (MouseButton::Right, start + Duration::from_millis(400)),
         ];
         assert!(!is_dev_gesture(&events));
+    }
+
+    #[test]
+    fn should_redact_password_in_debug_output() {
+        let form = LoginForm {
+            username: "admin".to_owned(),
+            password: "secret".to_owned(),
+        };
+        let output = format!("{form:?}");
+
+        assert!(output.contains("admin"), "用户名应正常输出：{output}");
+        assert!(
+            output.contains("<redacted>"),
+            "调试输出应包含脱敏标记：{output}"
+        );
+        assert!(!output.contains("secret"), "调试输出不得包含密码：{output}");
     }
 
     #[test]

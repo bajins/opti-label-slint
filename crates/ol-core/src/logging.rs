@@ -126,11 +126,12 @@ fn list_rolled_files(dir: &Path) -> Vec<RolledFile> {
 ///
 /// 活动文件非空且修改时间可读时使用修改时间对应的本地日期，
 /// 使上次运行遗留的日志在跨天后的首次写入时按正确日期归档；
+/// 修改时间晚于当前时间时钳制为当前本地日期，避免生成未来日期的归档文件；
 /// 文件为空或修改时间不可读时回退为当前本地日期。
 ///
 /// 形参 `len`：活动文件字节数；
 /// 形参 `modified`：活动文件的修改时间，读取失败时为 `Err`；
-/// 形参 `now`：当前本地时间，用于回退；
+/// 形参 `now`：当前本地时间，用于回退与未来时间钳制；
 /// 返回值：活动日志内容所属的本地日期。
 fn initial_active_date(
     len: u64,
@@ -138,7 +139,14 @@ fn initial_active_date(
     now: DateTime<Local>,
 ) -> NaiveDate {
     match modified {
-        Ok(time) if len > 0 => DateTime::<Local>::from(time).date_naive(),
+        Ok(time) if len > 0 => {
+            let modified = DateTime::<Local>::from(time);
+            if modified > now {
+                now.date_naive()
+            } else {
+                modified.date_naive()
+            }
+        }
         _ => now.date_naive(),
     }
 }
@@ -229,19 +237,36 @@ impl RollingFileWriter {
     ///
     /// 顺序约束：先关闭句柄再压缩与删除（Windows 不允许操作被打开的文件），
     /// 最后重新打开空的活动文件；即使压缩失败也保证写入器仍有可用句柄。
+    /// 压缩失败时保留旧日期，使下次写入仍能识别跨天并重试归档。
     fn roll(&mut self, roll_date: NaiveDate) -> io::Result<()> {
+        self.roll_with(roll_date, compress_active_file)
+    }
+
+    /// 使用指定压缩实现滚动当前活动文件，便于测试注入压缩失败。
+    ///
+    /// 形参 `roll_date`：写入压缩文件名中的日期；
+    /// 形参 `compress`：把活动文件压缩为历史文件的实现；
+    /// 返回值：压缩、删除旧文件或重新打开活动文件失败时返回 IO 错误。
+    ///
+    /// 只有压缩成功后才把活动日期更新为当前本地日期并清理旧文件；
+    /// 压缩失败时保留原日期，确保下次写入以旧日期重试跨天归档。
+    fn roll_with(
+        &mut self,
+        roll_date: NaiveDate,
+        compress: impl FnOnce(&Path, &Path, NaiveDate) -> io::Result<()>,
+    ) -> io::Result<()> {
         self.flush()?;
         // 取出并丢弃旧句柄，确保后续压缩与删除不受打开的文件占用
         drop(self.file.take());
-        let compress_result = compress_active_file(&self.dir, &self.path, roll_date);
+        let compress_result = compress(&self.dir, &self.path, roll_date);
         self.file = Some(
             OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&self.path)?,
         );
-        self.date = Local::now().date_naive();
         compress_result?;
+        self.date = Local::now().date_naive();
         self.cleanup();
         Ok(())
     }
@@ -744,6 +769,106 @@ mod tests {
             initial_active_date(0, Ok(SystemTime::from(modified_at)), now),
             now.date_naive(),
             "空文件即使 mtime 较早也应回退当前日期"
+        );
+    }
+
+    #[test]
+    fn should_clamp_future_modified_time_to_now_date() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 22, 12, 0, 0)
+            .single()
+            .expect("构造当前时间");
+        let future = Local
+            .with_ymd_and_hms(2026, 12, 23, 12, 0, 0)
+            .single()
+            .expect("构造未来修改时间");
+        assert_eq!(
+            initial_active_date(8, Ok(SystemTime::from(future)), now),
+            now.date_naive(),
+            "未来 mtime 应钳制为当前本地日期"
+        );
+    }
+
+    #[test]
+    fn should_not_generate_future_archive_for_future_mtime() {
+        let temp = TempDir::new("mtime-future");
+        let active = temp.path().join("optilabel.log");
+        std::fs::write(&active, b"old content").expect("写入旧活动日志");
+        let now = Local::now();
+        set_modified(&active, SystemTime::from(now + TimeDelta::days(1)));
+
+        let mut writer = RollingFileWriter::new_with_policy_at(
+            temp.path().to_path_buf(),
+            RollingPolicy::default(),
+            now,
+        )
+        .expect("创建写入器");
+        assert_eq!(writer.date, now.date_naive(), "未来 mtime 应钳制为当前日期");
+
+        writer.write_all(b"new content").expect("写入新日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        assert!(
+            rolled_files(temp.path()).is_empty(),
+            "未来 mtime 不应生成未来日期归档"
+        );
+        assert_eq!(
+            std::fs::read(&active).expect("读取活动日志"),
+            b"old contentnew content",
+            "钳制后应在原活动文件追加而非归档"
+        );
+    }
+
+    #[test]
+    fn should_retry_cross_day_roll_after_compress_failure() {
+        let temp = TempDir::new("roll-retry");
+        let active = temp.path().join("optilabel.log");
+        std::fs::write(&active, b"old content").expect("写入旧活动日志");
+        let yesterday = (Local::now() - TimeDelta::days(1)).date_naive();
+        set_modified(&active, local_noon(yesterday));
+        let mut writer =
+            RollingFileWriter::new_with_policy(temp.path().to_path_buf(), RollingPolicy::default())
+                .expect("创建写入器");
+        assert_eq!(writer.date, yesterday, "初始日期应取自旧 mtime");
+
+        let error = writer
+            .roll_with(yesterday, |_dir, _path, _date| {
+                Err(std::io::Error::other("模拟压缩失败"))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "模拟压缩失败");
+        assert_eq!(writer.date, yesterday, "压缩失败后应保留旧日期");
+        assert!(
+            rolled_files(temp.path()).is_empty(),
+            "压缩失败不应生成归档文件"
+        );
+        assert_eq!(
+            std::fs::read(&active).expect("读取活动日志"),
+            b"old content",
+            "压缩失败应保留原活动文件"
+        );
+
+        // 下次写入应检测到跨天并使用旧日期重试归档
+        writer.write_all(b"new content").expect("重试写入新日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        let expected = temp.path().join(format!("optilabel.{yesterday}.0.log.gz"));
+        assert!(
+            expected.exists(),
+            "重试应以旧日期归档: {:?}",
+            rolled_files(temp.path())
+        );
+        assert_eq!(
+            decompress_all(temp.path()),
+            b"old content",
+            "重试归档应包含原活动文件内容"
+        );
+        assert_eq!(
+            std::fs::read(&active).expect("读取活动日志"),
+            b"new content",
+            "重试成功后活动文件应只含新内容"
         );
     }
 

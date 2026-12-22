@@ -41,6 +41,13 @@ win_path() {
   fi
 }
 
+# 把字符串转义为 PowerShell 单引号字面量的内部内容（单引号双写），防止路径注入或解析失败。
+# $1: 待转义的原始字符串；输出：转义后的文本（不含外层单引号）。
+ps_quote() {
+  local value="$1"
+  printf '%s' "${value//\'/\'\'}"
+}
+
 # 解压 zip 压缩包到指定目录。
 # $1: zip 文件路径；$2: 解压目标目录（自动创建）。
 extract_zip() {
@@ -50,8 +57,12 @@ extract_zip() {
   if command -v unzip >/dev/null 2>&1; then
     unzip -q -o "$zip_file" -d "$dest_dir"
   else
+    local ps_zip
+    local ps_dest
+    ps_zip="$(ps_quote "$(win_path "$zip_file")")"
+    ps_dest="$(ps_quote "$(win_path "$dest_dir")")"
     powershell -NoProfile -Command \
-      "Expand-Archive -LiteralPath '$(win_path "$zip_file")' -DestinationPath '$(win_path "$dest_dir")' -Force"
+      "Expand-Archive -LiteralPath '$ps_zip' -DestinationPath '$ps_dest' -Force"
   fi
 }
 
@@ -65,10 +76,9 @@ sha256_of() {
     # 经 stdin 读取，避免 Git Bash/Cygwin 对含反斜杠的文件名输出转义前缀（如 \hash *C:\...）。
     digest="$(sha256sum < "$file" 2>/dev/null | awk '{print $1}')" || return 1
   else
-    # PowerShell 需要 Windows 路径；单引号转义为双写以避免路径注入。
+    # PowerShell 需要 Windows 路径；经 ps_quote 转义单引号以避免路径注入。
     local ps_path
-    ps_path="$(win_path "$file")"
-    ps_path="${ps_path//\'/\'\'}"
+    ps_path="$(ps_quote "$(win_path "$file")")"
     digest="$(powershell -NoProfile -Command \
       "(Get-FileHash -Algorithm SHA256 -LiteralPath '$ps_path').Hash" 2>/dev/null | tr -d '\r')" || return 1
   fi
