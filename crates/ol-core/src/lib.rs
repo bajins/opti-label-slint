@@ -7,6 +7,7 @@ pub mod crypto;
 pub mod db;
 pub mod dbpass;
 pub mod error;
+pub mod excel;
 pub mod fingerprint;
 #[cfg(windows)]
 mod fingerprint_win;
