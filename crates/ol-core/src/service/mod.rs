@@ -6,6 +6,7 @@ pub mod ocr_label_sup;
 pub mod ocr_label_sup_mtrl;
 pub mod ocr_label_tpl;
 pub mod system_config;
+pub mod user;
 
 #[cfg(test)]
 pub(crate) mod test_support {

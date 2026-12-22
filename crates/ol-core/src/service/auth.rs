@@ -12,7 +12,7 @@ use crate::db::DbError;
 use crate::db::now_timestamp;
 use crate::db::repo_users::UserRepo;
 use crate::error::{AppError, BusinessCode};
-use crate::model::{Role, User};
+use crate::model::{Role, SYSTEM_ACTOR, User, normalize_trimmed_text};
 
 /// 认证失败统一提示，覆盖用户不存在、账户禁用与密码不匹配。
 const INVALID_CREDENTIALS: &str = "用户名或密码错误";
@@ -66,10 +66,30 @@ impl AuthService {
 
     /// 创建用户并返回主键；密码以 BCrypt 默认代价哈希后存储。
     ///
+    /// 无备注且审计人固定为系统；保留供初始化与既有调用方使用。
+    ///
     /// 形参 `username`：登录用户名，需全局唯一；
     /// 形参 `password`：明文密码；
     /// 形参 `role`：用户角色。
     pub fn create_user(&self, username: &str, password: &str, role: Role) -> Result<i64, AppError> {
+        self.create_user_with_remark(username, password, role, None, SYSTEM_ACTOR)
+    }
+
+    /// 创建带备注与操作人的用户并返回主键；密码以 BCrypt 默认代价哈希后存储。
+    ///
+    /// 形参 `username`：登录用户名，需全局唯一；
+    /// 形参 `password`：明文密码；
+    /// 形参 `role`：用户角色；
+    /// 形参 `remark`：备注，经 Java trim 归一后空串落库为 `None`；
+    /// 形参 `actor`：当前操作人，写入创建/更新审计列。
+    pub fn create_user_with_remark(
+        &self,
+        username: &str,
+        password: &str,
+        role: Role,
+        remark: Option<&str>,
+        actor: &str,
+    ) -> Result<i64, AppError> {
         let conn = self.connection()?;
         let repo = UserRepo(&conn);
         if repo.exists_by_username(username)? {
@@ -79,7 +99,8 @@ impl AuthService {
             ));
         }
         let password_hash = hash_password(password)?;
-        Ok(repo.insert(username, &password_hash, role)?)
+        let remark = remark.and_then(normalize_trimmed_text);
+        Ok(repo.insert_with_remark(username, &password_hash, role, remark.as_deref(), actor)?)
     }
 
     /// 确保指定用户名存在一个启用状态的管理员账户，供数据库初始化与修复使用。
