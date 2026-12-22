@@ -8,10 +8,18 @@ import { Sidebar, NavRow } from "../layout/sidebar.slint";
 import { Input } from "../widgets/input.slint";
 import { Button } from "../widgets/button.slint";
 import { DialogHost, DialogState } from "../widgets/dialog_host.slint";
+import { ToastHost } from "../widgets/toast_host.slint";
 import { MessageDialog } from "../dialogs/message_dialog.slint";
 import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
+import { LabelTplPage } from "label_tpl.slint";
+import { SupPage } from "sup.slint";
+import { SupMtrlPage } from "sup_mtrl.slint";
+import { FieldPage } from "field.slint";
+import { UserPage } from "user.slint";
+import { DatabaseQueryPage } from "database_query.slint";
+import { SystemConfigPage } from "system_config.slint";
 
 // 搜索结果行：父分组标题、页面标题与页面编号。
 export struct SearchResult {
@@ -690,6 +698,10 @@ export component Shell inherits Rectangle {
     in property <bool> modal-visible: false;
     // 当前顶层弹窗类型镜像，用于监听 kind 归 0 后归还 Shell 快捷层焦点。
     property <int> dialog-kind: DialogState.kind;
+    // 页面切换淡入：当前页变化时先关闭过渡并瞬间置透明，下一帧恢复为 1 触发 200ms 淡入。
+    property <bool> page-fade-enabled: false;
+    // 内容区当前不透明度。
+    property <float> page-opacity: 1;
 
     // 打开搜索弹窗并清空关键字（重新列出全部页面）。
     function open-search() {
@@ -726,6 +738,16 @@ export component Shell inherits Rectangle {
         running: true;
         triggered => {
             root.expiry-check();
+        }
+    }
+
+    // 页面淡入定时器：当前页变化后下一帧恢复不透明度并启用 200ms 过渡。
+    page-fade-timer := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            root.page-fade-enabled = true;
+            root.page-opacity = 1;
         }
     }
 
@@ -805,29 +827,78 @@ export component Shell inherits Rectangle {
                     }
                 }
 
-                // 内容占位区：P0 阶段所有业务页统一显示「页面施工中」。
+                // 内容区：按当前页面渲染业务页组件，未接入页面显示「页面施工中」。
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 100%;
                     background: Theme.bg;
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 8px;
-
-                        Text {
-                            text: root.page-title;
-                            color: Theme.text;
-                            font-size: 20px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
+                    // 页面容器：切换页面时以 200ms 透明度淡入。
+                    page-content := Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: Theme.bg;
+                        opacity: root.page-opacity;
+                        animate opacity {
+                            duration: 200ms;
+                            easing: ease-out;
+                            enabled: root.page-fade-enabled;
                         }
 
-                        Text {
-                            text: "页面施工中";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-md;
-                            horizontal-alignment: center;
+                        if root.current-page == 1 : LabelTplPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 2 : SupPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 3 : SupMtrlPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 4 : FieldPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 8 : UserPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 9 : DatabaseQueryPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+                        if root.current-page == 10 : SystemConfigPage {
+                            width: 100%;
+                            height: 100%;
+                        }
+
+                        // 识别中心、识别日志、打印模板、打印机查询在 P1 仍为占位页。
+                        if root.current-page == 0 || root.current-page == 5 || root.current-page == 6 || root.current-page == 7 : Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: Theme.bg;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 8px;
+
+                                Text {
+                                    text: root.page-title;
+                                    color: Theme.text;
+                                    font-size: 20px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: "页面施工中";
+                                    color: Theme.muted;
+                                    font-size: Theme.font-size-md;
+                                    horizontal-alignment: center;
+                                }
+                            }
                         }
                     }
                 }
@@ -945,6 +1016,13 @@ export component Shell inherits Rectangle {
             if DialogState.kind == 10 : RuleGenPlaceholderDialog {
             }
         }
+
+        // 通知宿主：位于弹窗宿主之上，保证通知层级高于弹窗（非全屏时同样避开 40px 顶栏）。
+        ToastHost {
+            y: root.fullscreen ? 0px : 40px;
+            width: 100%;
+            height: root.fullscreen ? root.height : root.height - 40px;
+        }
     }
 
     // 弹窗关闭后把焦点归还给快捷层，保证 / 与 Ctrl+ 快捷键持续可用。
@@ -979,6 +1057,12 @@ export component Shell inherits Rectangle {
         if (root.dialog-kind == 0) {
             shortcut-scope.focus();
         }
+    }
+    // 页面切换：先瞬间置透明（关闭过渡），下一帧由定时器恢复为 1 触发 200ms 淡入。
+    changed current-page => {
+        root.page-fade-enabled = false;
+        root.page-opacity = 0;
+        page-fade-timer.restart();
     }
 
     init => {

@@ -18,6 +18,7 @@ image = { workspace = true }
 open = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
+pinyin = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }

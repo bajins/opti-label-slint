@@ -13,13 +13,37 @@ use ol_core::dbpass::{DbPassConfig, DbPassStore};
 use ol_core::error::AppError;
 use ol_core::license_service::{LicenseValidator, SystemClock, TrialStore};
 use ol_core::service::auth::AuthService;
+use ol_core::service::database_query::DatabaseQueryService;
+use ol_core::service::ocr_label_field::OcrLabelFieldService;
+use ol_core::service::ocr_label_sup::OcrLabelSupService;
+use ol_core::service::ocr_label_sup_mtrl::OcrLabelSupMtrlService;
+use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use ol_core::service::system_config::SystemConfigService;
+use ol_core::service::user::UserService;
 
+use crate::ports::{EmptyPrinterLister, FolderWatchPort, PrinterLister, UnavailableFolderWatch};
 use crate::session::Session;
 use crate::tasks::{SessionEpoch, TaskRunner};
 
 /// 授权校验器共享的系统配置服务单元格；服务就绪前为空。
 pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
+
+/// 配置域业务服务集合：与认证服务在同一次服务初始化中装配。
+#[allow(dead_code)] // 各服务字段由任务 13–20 的页面读取，接入完成后移除本临时 allow。
+pub struct ConfigServices {
+    /// 标签模板服务。
+    pub tpl: Arc<OcrLabelTplService>,
+    /// 供应商服务。
+    pub sup: Arc<OcrLabelSupService>,
+    /// 供应商物料服务。
+    pub sup_mtrl: Arc<OcrLabelSupMtrlService>,
+    /// 目标字段服务。
+    pub field: Arc<OcrLabelFieldService>,
+    /// 用户管理服务。
+    pub user: Arc<UserService>,
+    /// 数据库元数据查询服务。
+    pub database_query: Arc<DatabaseQueryService>,
+}
 
 /// 应用运行期上下文，按启动进度逐步填充。
 pub struct AppContext {
@@ -37,6 +61,13 @@ pub struct AppContext {
     pub system_config: SystemConfigCell,
     /// 认证服务；与连接池同时填充。
     pub auth: OnceLock<Arc<AuthService>>,
+    /// 配置域业务服务集合；与认证服务同时填充。
+    pub config_services: OnceLock<Arc<ConfigServices>>,
+    /// 文件夹监控端口；P1 使用未接入占位实现。
+    pub watch_port: Arc<dyn FolderWatchPort>,
+    /// 打印机枚举端口；P1 使用空占位实现。
+    #[allow(dead_code)] // 由任务 20 的系统配置页读取，接入完成后移除本临时 allow。
+    pub printer_lister: Arc<dyn PrinterLister>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
     /// 后台任务执行器；阻塞型 I/O 与计算任务经它投递到线程池。
@@ -86,6 +117,31 @@ pub fn build_context(
     data_dir: PathBuf,
     fingerprint: String,
 ) -> Result<Arc<AppContext>, AppError> {
+    build_context_with_ports(
+        config,
+        data_dir,
+        fingerprint,
+        Arc::new(UnavailableFolderWatch),
+        Arc::new(EmptyPrinterLister),
+    )
+}
+
+/// 构建应用运行期上下文，并注入已采集的机器指纹与外部端口实现。
+///
+/// 形参 `config`：合并后的应用配置；
+/// 形参 `data_dir`：应用数据目录；
+/// 形参 `fingerprint`：本次启动采集的机器指纹；
+/// 形参 `watch_port`：文件夹监控端口；
+/// 形参 `printer_lister`：打印机枚举端口。
+///
+/// 返回错误表示后台任务运行时创建失败。
+pub fn build_context_with_ports(
+    config: Config,
+    data_dir: PathBuf,
+    fingerprint: String,
+    watch_port: Arc<dyn FolderWatchPort>,
+    printer_lister: Arc<dyn PrinterLister>,
+) -> Result<Arc<AppContext>, AppError> {
     let tasks = Arc::new(TaskRunner::new()?);
     let system_config: SystemConfigCell = Arc::new(OnceLock::new());
     let store: Arc<dyn TrialStore> = Arc::new(LazyTrialStore {
@@ -107,6 +163,9 @@ pub fn build_context(
         db_pool: OnceLock::new(),
         system_config,
         auth: OnceLock::new(),
+        config_services: OnceLock::new(),
+        watch_port,
+        printer_lister,
         session: RwLock::new(None),
         tasks,
         session_epoch: SessionEpoch::new(),
@@ -181,11 +240,14 @@ pub fn has_enabled_admin_in_configured_db(
     Ok(present)
 }
 
-/// 填充连接池、系统配置与认证服务；重复调用为无操作。
+/// 填充连接池、系统配置、配置域服务与认证服务；重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
+///
+/// 认证服务最后写入：早退条件同时检查认证服务与配置域服务，避免出现认证已就绪
+/// 而配置服务为空的半填充状态。
 pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
-    if context.auth.get().is_some() {
+    if context.auth.get().is_some() && context.config_services.get().is_some() {
         return Ok(());
     }
     let config = db_pass_config(context)
@@ -204,9 +266,24 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
 
     // OnceLock 并发写入失败表示已由其他路径填充，保留先写入的实例即可。
     let _ = context.db_pool.set(pool.clone());
-    let _ = context
-        .system_config
-        .set(Arc::new(SystemConfigService::new(pool.clone())));
+    let system_config = Arc::clone(
+        context
+            .system_config
+            .get_or_init(|| Arc::new(SystemConfigService::new(pool.clone()))),
+    );
+    let services = Arc::new(ConfigServices {
+        tpl: Arc::new(OcrLabelTplService::new(
+            pool.clone(),
+            Arc::clone(&system_config),
+        )),
+        sup: Arc::new(OcrLabelSupService::new(pool.clone())),
+        sup_mtrl: Arc::new(OcrLabelSupMtrlService::new(pool.clone())),
+        field: Arc::new(OcrLabelFieldService::new(pool.clone())),
+        user: Arc::new(UserService::new(pool.clone())),
+        database_query: Arc::new(DatabaseQueryService::new(pool.clone())),
+    });
+    let _ = context.config_services.set(services);
+    // 认证服务最后写入：它可见即代表本轮全部服务已装配完成。
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));
     Ok(())
 }

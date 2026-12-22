@@ -3,11 +3,11 @@
 //! 时间完全由调用方传入的 `Instant` 驱动，便于单元测试注入假时间；队列内部
 //! 按插入顺序保存条目，`expire` 负责清理到期项并返回是否有条目被移除。
 
-#![allow(dead_code)] // 生产路径由任务 12 接入，接入后必须移除本临时 allow。
-
 use std::time::{Duration, Instant};
 
 /// 通知类型，对应 Slint 侧的 `kind` 下标。
+// 生产路径当前仅构造 Error；Info/Success/Warning 由任务 13–20 的页面提示接入，接入完成后移除本临时 allow。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     /// 普通信息。

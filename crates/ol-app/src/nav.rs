@@ -4,6 +4,7 @@
 //! 直接从树中移除；搜索复用同一棵树，保证权限过滤后不会出现不可访问的页面。
 
 use ol_core::model::Role;
+use pinyin::ToPinyin;
 
 /// 主界面页面标识；编号同时用于 Slint 侧页面属性传递。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,6 +94,31 @@ impl PageId {
     pub fn is_admin_only(self) -> bool {
         matches!(self, Self::UserManage | Self::DatabaseQuery)
     }
+
+    /// 返回与源项目导航搜索对齐的简单类名。
+    pub fn class_name(self) -> &'static str {
+        match self {
+            PageId::OcrMatch => "OcrMatchView",
+            PageId::OcrLabelTpl => "OcrLabelTplView",
+            PageId::OcrLabelSup => "OcrLabelSupView",
+            PageId::OcrLabelSupMtrl => "OcrLabelSupMtrlView",
+            PageId::OcrLabelField => "OcrLabelFieldView",
+            PageId::OcrLog => "OcrLogView",
+            PageId::PrinterTpl => "PrinterTplView",
+            PageId::PrinterQuery => "PrinterQueryView",
+            PageId::UserManage => "UserManageView",
+            PageId::DatabaseQuery => "DatabaseQueryView",
+            PageId::SystemConfig => "SystemConfigView",
+        }
+    }
+
+    /// 返回页面额外的搜索关键词。
+    pub fn search_keywords(self) -> &'static [&'static str] {
+        match self {
+            PageId::SystemConfig => &["sys"],
+            _ => &[],
+        }
+    }
 }
 
 /// 判断指定角色能否访问目标页面。
@@ -103,6 +129,18 @@ impl PageId {
 /// 管理员可访问全部页面，操作员只能访问非管理员专属页面。
 pub fn can_access(role: Role, page: PageId) -> bool {
     role == Role::Admin || !page.is_admin_only()
+}
+
+/// 权限过滤入口：角色可访问时返回页面本身，否则返回 `None`。
+///
+/// 形参 `role`：当前登录角色；
+/// 形参 `page`：待访问的页面。
+pub fn accessible_page(role: Role, page: PageId) -> Option<PageId> {
+    if can_access(role, page) {
+        Some(page)
+    } else {
+        None
+    }
 }
 
 /// 导航树中的一个页面节点。
@@ -189,12 +227,66 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
     ]
 }
 
-/// 按标题关键字过滤当前角色可见的页面。
+/// 把文本转为拼音全拼（小写）；中文字符取无声调拼音，其余字符原样保留后整体小写。
+///
+/// 形参 `text`：待转换的标题、类名或关键词。
+fn pinyin_full(text: &str) -> String {
+    let mut result = String::new();
+    for ch in text.chars() {
+        if let Some(pinyin) = ch.to_pinyin() {
+            result.push_str(pinyin.plain());
+        } else {
+            result.push(ch);
+        }
+    }
+    result.to_lowercase()
+}
+
+/// 把文本中的中文字符转为拼音首字母（小写）；非中文字符不参与首字母拼接。
+///
+/// 形参 `text`：待转换的标题、类名或关键词。
+fn pinyin_initials(text: &str) -> String {
+    let mut result = String::new();
+    for ch in text.chars() {
+        if let Some(pinyin) = ch.to_pinyin()
+            && let Some(first) = pinyin.plain().chars().next()
+        {
+            result.push(first.to_ascii_lowercase());
+        }
+    }
+    result
+}
+
+/// 判断单段文本是否命中关键字：忽略大小写，覆盖原文、拼音全拼与首字母。
+///
+/// 形参 `needle`：已转小写的非空关键字；
+/// 形参 `text`：标题、类名或关键词候选文本。
+fn text_matches(needle: &str, text: &str) -> bool {
+    text.to_lowercase().contains(needle)
+        || pinyin_full(text).contains(needle)
+        || pinyin_initials(text).contains(needle)
+}
+
+/// 判断页面是否命中关键字：标题、类名与搜索关键词任一命中即匹配。
+///
+/// 形参 `needle`：已转小写的非空关键字；
+/// 形参 `item`：导航树中的页面节点。
+fn page_matches(needle: &str, item: &NavItem) -> bool {
+    text_matches(needle, item.title)
+        || text_matches(needle, item.page.class_name())
+        || item
+            .page
+            .search_keywords()
+            .iter()
+            .any(|keyword| text_matches(needle, keyword))
+}
+
+/// 按标题、类名、关键词与拼音（全拼/首字母）过滤当前角色可见的页面。
 ///
 /// 形参 `role`：当前登录用户角色；
-/// 形参 `query`：标题关键字，空字符串返回全部页面；匹配忽略大小写。
+/// 形参 `query`：搜索关键字，空字符串返回全部页面；匹配忽略大小写。
 ///
-/// 返回 `(分组标题, 页面标识, 页面标题)` 列表。
+/// 返回 `(分组标题, 页面标识, 页面标题)` 列表；权限过滤复用导航树结果。
 pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'static str)> {
     let needle = query.trim().to_lowercase();
     nav_tree(role)
@@ -203,9 +295,7 @@ pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'sta
             let needle = needle.clone();
             items
                 .into_iter()
-                .filter(move |item| {
-                    needle.is_empty() || item.title.to_lowercase().contains(&needle)
-                })
+                .filter(move |item| needle.is_empty() || page_matches(&needle, item))
                 .map(move |item| (group, item.page, item.title))
         })
         .collect()
@@ -215,7 +305,7 @@ pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'sta
 mod tests {
     use ol_core::model::Role;
 
-    use super::{NavItem, PageId, can_access, nav_tree, search_items};
+    use super::{NavItem, PageId, accessible_page, can_access, nav_tree, search_items};
 
     /// 从导航树中取出指定分组。
     fn group<'a>(tree: &'a [(&'static str, Vec<NavItem>)], title: &str) -> &'a [NavItem] {
@@ -349,5 +439,106 @@ mod tests {
         assert!(!operator_pages.contains(&PageId::UserManage));
         assert!(!operator_pages.contains(&PageId::DatabaseQuery));
         assert!(operator_pages.contains(&PageId::SystemConfig));
+    }
+
+    #[test]
+    fn should_allow_system_config_for_operator_and_deny_admin_pages() {
+        assert_eq!(
+            accessible_page(Role::Operator, PageId::SystemConfig),
+            Some(PageId::SystemConfig)
+        );
+        assert_eq!(accessible_page(Role::Operator, PageId::UserManage), None);
+        assert_eq!(accessible_page(Role::Operator, PageId::DatabaseQuery), None);
+        assert_eq!(
+            accessible_page(Role::Admin, PageId::UserManage),
+            Some(PageId::UserManage)
+        );
+        assert_eq!(
+            accessible_page(Role::Operator, PageId::OcrLabelSup),
+            Some(PageId::OcrLabelSup)
+        );
+    }
+
+    #[test]
+    fn should_search_by_title_class_keyword_and_pinyin() {
+        let group_pages = |role: Role, query: &str| -> Vec<(&'static str, PageId)> {
+            search_items(role, query)
+                .into_iter()
+                .map(|(group, page, _)| (group, page))
+                .collect()
+        };
+
+        // 标题“打印模板/打印机查询”的拼音全拼与首字母均可命中。
+        for query in ["dayin", "dy"] {
+            let results = group_pages(Role::Admin, query);
+            assert!(
+                results.contains(&("打印管理", PageId::PrinterTpl)),
+                "query={query} results={results:?}"
+            );
+            assert!(
+                results.contains(&("打印管理", PageId::PrinterQuery)),
+                "query={query} results={results:?}"
+            );
+        }
+
+        // 关键词 sys 仅命中系统配置。
+        assert_eq!(
+            group_pages(Role::Admin, "sys"),
+            vec![("系统管理", PageId::SystemConfig)]
+        );
+
+        // 类名匹配忽略大小写。
+        for query in ["OcrMatchView", "ocrmatchview"] {
+            let results = group_pages(Role::Admin, query);
+            assert!(
+                results.contains(&("智标OCR", PageId::OcrMatch)),
+                "query={query} results={results:?}"
+            );
+        }
+        let upper = group_pages(Role::Admin, "DAYIN");
+        assert!(upper.contains(&("打印管理", PageId::PrinterTpl)));
+        assert!(upper.contains(&("打印管理", PageId::PrinterQuery)));
+
+        // 权限过滤：操作员搜不到管理员页，空查询返回全部 9 个可见页。
+        assert!(search_items(Role::Operator, "UserManageView").is_empty());
+        let operator_all = group_pages(Role::Operator, "");
+        assert_eq!(operator_all.len(), 9);
+        assert!(
+            operator_all
+                .iter()
+                .all(|(_, page)| !matches!(page, PageId::UserManage | PageId::DatabaseQuery))
+        );
+        assert!(
+            group_pages(Role::Operator, "sys")
+                .iter()
+                .all(|(_, page)| !matches!(page, PageId::UserManage | PageId::DatabaseQuery))
+        );
+    }
+
+    #[test]
+    fn should_expose_page_class_names_and_keywords() {
+        let expected = [
+            (PageId::OcrMatch, "OcrMatchView"),
+            (PageId::OcrLabelTpl, "OcrLabelTplView"),
+            (PageId::OcrLabelSup, "OcrLabelSupView"),
+            (PageId::OcrLabelSupMtrl, "OcrLabelSupMtrlView"),
+            (PageId::OcrLabelField, "OcrLabelFieldView"),
+            (PageId::OcrLog, "OcrLogView"),
+            (PageId::PrinterTpl, "PrinterTplView"),
+            (PageId::PrinterQuery, "PrinterQueryView"),
+            (PageId::UserManage, "UserManageView"),
+            (PageId::DatabaseQuery, "DatabaseQueryView"),
+            (PageId::SystemConfig, "SystemConfigView"),
+        ];
+        assert_eq!(expected.len(), PageId::ALL.len());
+        for (page, class_name) in expected {
+            assert_eq!(page.class_name(), class_name);
+            let keywords = page.search_keywords();
+            if page == PageId::SystemConfig {
+                assert_eq!(keywords, &["sys"]);
+            } else {
+                assert!(keywords.is_empty(), "{page:?} 不应有关键词");
+            }
+        }
     }
 }

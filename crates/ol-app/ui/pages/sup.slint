@@ -1,0 +1,27 @@
+// 供应商管理页占位组件：显示页面标题与施工提示，后续任务替换为真实页面。
+
+import { Theme } from "../theme.slint";
+
+export component SupPage inherits Rectangle {
+    background: Theme.bg;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+
+        Text {
+            text: "供应商管理";
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: "页面施工中";
+            color: Theme.muted;
+            font-size: Theme.font-size-md;
+            horizontal-alignment: center;
+        }
+    }
+}

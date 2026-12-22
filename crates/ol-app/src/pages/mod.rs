@@ -5,6 +5,7 @@
 
 pub mod db_setup;
 pub mod developer;
+pub mod factory;
 pub mod license;
 pub mod login;
 
@@ -16,18 +17,19 @@ use std::time::Instant;
 
 use ol_core::error::AppError;
 use ol_core::model::{Role, User};
-use slint::{ComponentHandle, Weak};
+use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
-use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR};
+use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR, ToastItem, ToastState};
 use crate::context::{self, AppContext};
 use crate::dialog::DialogUiState;
 use crate::image_preview::PreviewState;
 use crate::session::Session;
 use crate::shell::{self, ShellState};
+use crate::slint_ids::toast_id_to_slint;
 use crate::startup::{StartupDestination, admin_repair_required, resolve_startup_destination};
 use crate::tasks::{PendingTasks, TaskHandler, deliver_task_outcome};
 use crate::theme::ThemePreferences;
-use crate::toast::ToastQueue;
+use crate::toast::{ToastKind, ToastQueue};
 
 /// 许可证激活页编号。
 pub const PAGE_LICENSE: i32 = 1;
@@ -229,8 +231,49 @@ impl StartupController {
         for (handler, outcome) in pending {
             handler(outcome);
         }
-        // 根轮询顺带清理到期的界面通知，通知展示接入后共用同一队列。
-        self.toast_queue.borrow_mut().expire(Instant::now());
+        // 根轮询顺带清理到期的界面通知并同步通知宿主。
+        let expired = self.toast_queue.borrow_mut().expire(Instant::now());
+        if expired {
+            self.refresh_toasts();
+        }
+    }
+
+    /// 推入一条界面通知并刷新通知宿主。
+    ///
+    /// 形参 `kind`：通知类型；
+    /// 形参 `message`：通知文案。
+    pub fn toast(&self, kind: ToastKind, message: impl Into<String>) {
+        self.toast_queue
+            .borrow_mut()
+            .push(Instant::now(), kind, message);
+        self.refresh_toasts();
+    }
+
+    /// 清空通知队列并同步通知宿主，供会话切换/结束时清理旧会话通知。
+    pub(crate) fn clear_toasts(&self) {
+        *self.toast_queue.borrow_mut() = ToastQueue::new();
+        self.refresh_toasts();
+    }
+
+    /// 把通知队列快照同步到 Slint 的 `ToastState.items`。
+    pub(crate) fn refresh_toasts(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let items: Vec<ToastItem> = self
+            .toast_queue
+            .borrow()
+            .items()
+            .into_iter()
+            .map(|item| ToastItem {
+                id: toast_id_to_slint(item.id),
+                kind: item.kind.index(),
+                message: item.message.into(),
+            })
+            .collect();
+        window
+            .global::<ToastState>()
+            .set_items(ModelRc::new(VecModel::from(items)));
     }
 
     /// 推进会话代际并清空待处理任务处理器，使旧会话的在途结果全部失效。
@@ -357,10 +400,12 @@ mod tests {
         initialize_database(&context.data_dir, &form).unwrap();
 
         assert!(context.auth.get().is_none());
+        assert!(context.config_services.get().is_none());
         prepare_services(&context).unwrap();
         assert!(context.auth.get().is_some());
         assert!(context.db_pool.get().is_some());
         assert!(context.system_config.get().is_some());
+        assert!(context.config_services.get().is_some());
         // 首装时间与启动时间已从 `.dbpass` 同步到系统配置。
         let system_config = context.system_config.get().unwrap();
         assert!(system_config.get("first_install_date").is_some());
@@ -369,6 +414,7 @@ mod tests {
         // 幂等：再次调用保持就绪且不报错。
         prepare_services(&context).unwrap();
         assert!(context.auth.get().is_some());
+        assert!(context.config_services.get().is_some());
 
         drop(context);
         remove_temp_dir(&dir);

@@ -3,7 +3,6 @@
 //! 会话域在每次登录成功后重建；登出或授权到期时清空当前会话、页面缓存与编辑态，
 //! 下一次登录按新角色重新构建导航树。
 
-use std::collections::HashMap;
 use std::env::{current_dir, var_os};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,29 +19,28 @@ use tracing::{error, warn};
 use crate::about::build_about_info;
 use crate::app::{
     AboutData, AppWindow, DialogState, MessageData, NavRow, PAGE_PLACEHOLDER, SearchResult,
-    ToastItem, ToastState, show_main_window,
+    ToastState, show_main_window,
 };
 use crate::context::AppContext;
 use crate::countdown::{self, CountdownLevel, header_countdown};
 use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSpec};
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
-use crate::pages::{StartupController, license, login};
+use crate::page_host::{PageCache, PageController, is_cacheable};
+use crate::pages::{StartupController, factory, license, login};
 use crate::session::Session;
-use crate::slint_ids::toast_id_to_slint;
 use crate::table;
 use crate::theme::{self, AccentColor};
 use crate::toast::ToastKind;
 
 /// 主界面会话内的界面状态。
-#[derive(Debug, Clone)]
 pub struct ShellState {
     /// 当前登录角色。
     pub role: Role,
     /// 当前页面；未选择页面时为 `None`。
     pub current_page: Option<PageId>,
-    /// 页面缓存占位；P0 阶段仅记录已访问页面，后续由各业务页填充实例。
-    pub cache: HashMap<PageId, ()>,
+    /// 页面控制器缓存；缓存页常驻，其余页面离开时移除。
+    pub cache: PageCache<Rc<dyn PageController>>,
 }
 
 impl ShellState {
@@ -53,7 +51,7 @@ impl ShellState {
         Self {
             role,
             current_page: None,
-            cache: HashMap::new(),
+            cache: PageCache::new(),
         }
     }
 
@@ -63,25 +61,20 @@ impl ShellState {
     ///
     /// 返回 `true` 表示页面已生效；`false` 表示角色无权访问且当前页面保持不变。
     pub fn set_current_page(&mut self, page: PageId) -> bool {
-        if !nav::can_access(self.role, page) {
+        if nav::accessible_page(self.role, page).is_none() {
             return false;
         }
         self.current_page = Some(page);
         true
     }
 
-    /// 记录一次页面切换：权限校验通过后更新当前页并写入页面缓存。
+    /// 记录一次页面切换：权限校验通过后更新当前页，不触碰页面缓存。
     ///
     /// 形参 `page`：待切换的页面。
     ///
     /// 返回 `true` 表示切换成功；`false` 表示越权被拒绝，状态保持不变。
     pub fn select_page(&mut self, page: PageId) -> bool {
-        if !self.set_current_page(page) {
-            return false;
-        }
-        // P0 只记录访问过的页面；后续由各业务页把实例放入缓存。
-        self.cache.insert(page, ());
-        true
+        self.set_current_page(page)
     }
 
     /// 清空当前页面与页面缓存；角色保留到下次登录重建。
@@ -89,6 +82,35 @@ impl ShellState {
         self.current_page = None;
         self.cache.clear();
     }
+}
+
+/// 按当前页面的控制器具体类型下转型并在闭包中访问。
+///
+/// 形参 `state`：主界面会话状态；
+/// 形参 `f`：拿到具体控制器引用后执行的闭包。
+///
+/// 当前页缺失、未缓存或控制器类型不匹配时返回 `None`。
+pub fn with_page<T: PageController + 'static, R>(
+    state: &ShellState,
+    f: impl FnOnce(&T) -> R,
+) -> Option<R> {
+    let page = state.current_page?;
+    let controller = state.cache.get(page)?;
+    controller.as_any().downcast_ref::<T>().map(f)
+}
+
+/// 在主界面当前页面的控制器上按类型下转型访问。
+///
+/// 形参 `controller`：启动流控制器，提供会话状态与页面缓存；
+/// 形参 `f`：拿到具体页面控制器引用后执行的闭包。
+///
+/// 当前页缺失、未缓存或类型不匹配时返回 `None`。
+#[allow(dead_code)] // 由任务 13–20 的页面 bind 回调统一使用，接入完成后移除本临时 allow。
+pub fn with_current_page<T: PageController + 'static, R>(
+    controller: &StartupController,
+    f: impl FnOnce(&T) -> R,
+) -> Option<R> {
+    with_page(&controller.shell.borrow(), f)
 }
 
 /// 清空会话并重置界面状态，供登出与授权到期共用。
@@ -172,6 +194,125 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         window.on_shell_fullscreen(move |fullscreen| set_fullscreen(&controller, fullscreen));
     }
+
+    bind_toast(controller);
+    bind_pages(controller);
+}
+
+/// 激活指定页面：校验权限、维护页面缓存并刷新内容区标题与页面编号。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：待切换的页面。
+///
+/// 返回 `true` 表示切换成功；`false` 表示越权被拒绝或窗口不可用，状态保持不变。
+pub fn activate_page(controller: &Rc<StartupController>, page: PageId) -> bool {
+    let Some(window) = controller.window.upgrade() else {
+        return false;
+    };
+    {
+        let mut state = controller.shell.borrow_mut();
+        let previous = state.current_page;
+        // 界面回调不可信：越权页面保持当前页与缓存不变，仅记录告警。
+        if !state.select_page(page) {
+            warn!(
+                "拒绝越权页面切换：角色 {} 无权访问「{}」",
+                state.role.as_str(),
+                page.title()
+            );
+            return false;
+        }
+        // 离开非缓存页时销毁实例，下次进入重新创建并加载。
+        if let Some(previous) = previous
+            && previous != page
+            && !is_cacheable(previous)
+        {
+            state.cache.remove(previous);
+        }
+    }
+    if let Some(instance) = factory::create(controller, page) {
+        // 缓存页复用既有实例；激活在释放会话状态借用后执行，避免页面回调重入借用。
+        let active = controller
+            .shell
+            .borrow_mut()
+            .cache
+            .get_or_insert_with(page, || instance)
+            .clone();
+        active.activate();
+    }
+    // 页面切换前关闭表格右键菜单，避免浮层跨页残留。
+    table::close_menu(&window);
+    window.set_shell_current_page(page.index());
+    window.set_shell_page_title(page.title().into());
+    true
+}
+
+/// 绑定通知宿主的关闭与悬停暂停回调。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn bind_toast(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+
+    {
+        let state = window.global::<ToastState>();
+        let controller = Rc::clone(controller);
+        state.on_dismiss(move |id| dismiss_toast(&controller, id));
+    }
+
+    {
+        let state = window.global::<ToastState>();
+        let controller = Rc::clone(controller);
+        state.on_hover_pause(move |id, hovered| hover_pause_toast(&controller, id, hovered));
+    }
+}
+
+/// 手动关闭通知：按编号移除队列条目并刷新通知宿主。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `id`：界面回传的通知编号。
+fn dismiss_toast(controller: &StartupController, id: i32) {
+    let Ok(id) = u64::try_from(id) else {
+        return;
+    };
+    controller.toast_queue.borrow_mut().dismiss(id);
+    controller.refresh_toasts();
+}
+
+/// 悬停时暂停通知倒计时，移出时恢复。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `id`：界面回传的通知编号；
+/// 形参 `hovered`：是否处于悬停状态。
+fn hover_pause_toast(controller: &StartupController, id: i32, hovered: bool) {
+    let Ok(id) = u64::try_from(id) else {
+        return;
+    };
+    let now = Instant::now();
+    let mut queue = controller.toast_queue.borrow_mut();
+    if hovered {
+        queue.pause(id, now);
+    } else {
+        queue.resume(id, now);
+    }
+}
+
+/// 绑定全部业务页面的界面回调；各页面任务在此注册各自的 `bind`。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn bind_pages(controller: &Rc<StartupController>) {
+    // 任务 13–20 逐页在此注册：`sup::bind(controller)`、`sup_mtrl::bind(controller)` 等。
+    let _ = controller;
+}
+
+/// 重置全部业务页面的 Slint 全局状态，避免重新登录时短暂显示旧会话数据。
+///
+/// 形参 `window`：主窗口组件实例。
+///
+/// 本任务尚无页面全局状态；任务 13–20 新增页面全局后在此追加逐页复位逻辑，
+/// 使列表、详情、编辑草稿、表单、错误、loading、选中与弹窗 flag 回到默认值。
+pub fn reset_page_globals(window: &AppWindow) {
+    let _ = window;
 }
 
 /// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。
@@ -376,7 +517,7 @@ pub fn open_image_preview(controller: &Rc<StartupController>, path: &Path) {
     let image = match Image::load_from_path(path) {
         Ok(image) => image,
         Err(error) => {
-            push_error_toast(controller, format!("图片预览加载失败: {error}"));
+            controller.toast(ToastKind::Error, format!("图片预览加载失败: {error}"));
             return;
         }
     };
@@ -524,35 +665,6 @@ fn reset_preview(controller: &StartupController) {
     state.set_preview_offset_y(preview.offset_y);
 }
 
-/// 推入错误通知并同步到界面通知列表。
-///
-/// 形参 `controller`：启动流控制器；
-/// 形参 `message`：通知文案。
-#[allow(dead_code)] // 仅被图片预览加载失败路径调用（入口由任务 16 接入）。
-fn push_error_toast(controller: &StartupController, message: impl Into<String>) {
-    controller
-        .toast_queue
-        .borrow_mut()
-        .push(Instant::now(), ToastKind::Error, message);
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
-    let items: Vec<ToastItem> = controller
-        .toast_queue
-        .borrow()
-        .items()
-        .into_iter()
-        .map(|item| ToastItem {
-            id: toast_id_to_slint(item.id),
-            kind: item.kind.index(),
-            message: item.message.into(),
-        })
-        .collect();
-    window
-        .global::<ToastState>()
-        .set_items(ModelRc::new(VecModel::from(items)));
-}
-
 /// 登录成功后初始化主界面壳：重建会话状态、导航树、用户信息、主题与倒计时。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -561,8 +673,8 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    // 新会话从干净的弹窗状态开始：旧会话弹窗与挂起回调不得带入新会话。
-    reset_dialogs(controller);
+    // 新会话从干净的弹窗、通知、页面全局状态与页面缓存开始：旧会话状态不得带入新会话。
+    clear_session_state(controller, &window);
 
     // 默认页为识别中心；每次登录重建会话状态与页面缓存。
     {
@@ -638,7 +750,7 @@ fn refresh_nav(controller: &StartupController, role: Role) {
     window.set_shell_nav_rows(ModelRc::new(VecModel::from(rows)));
 }
 
-/// 选择页面：更新当前页、写入页面缓存并刷新内容区标题。
+/// 选择页面回调：把界面传入的页面编号交给页面激活流程。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：界面传入的页面编号。
@@ -646,25 +758,7 @@ fn select_page(controller: &Rc<StartupController>, page: i32) {
     let Some(page) = PageId::from_index(page) else {
         return;
     };
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
-    {
-        let mut state = controller.shell.borrow_mut();
-        // 界面回调不可信：越权页面保持当前页与缓存不变，仅记录告警。
-        if !state.select_page(page) {
-            warn!(
-                "拒绝越权页面切换：角色 {} 无权访问「{}」",
-                state.role.as_str(),
-                page.title()
-            );
-            return;
-        }
-    }
-    // 页面切换前关闭表格右键菜单，避免浮层跨页残留。
-    table::close_menu(&window);
-    window.set_shell_current_page(page.index());
-    window.set_shell_page_title(page.title().into());
+    let _ = activate_page(controller, page);
 }
 
 /// 切换导航分组展开状态并重建导航行模型。
@@ -685,7 +779,7 @@ fn toggle_group(controller: &Rc<StartupController>, index: i32) {
     refresh_nav(controller, role);
 }
 
-/// 按关键字刷新搜索结果（P0 为标题包含匹配，忽略大小写）。
+/// 按关键字刷新搜索结果（匹配标题、类名、关键词与拼音）。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `query`：搜索关键字。
@@ -791,6 +885,19 @@ fn tick_countdown(controller: &Rc<StartupController>) {
     }
 }
 
+/// 会话切换/结束的公共清理：作废旧会话任务、清空通知与弹窗、停止文件夹监控并复位页面全局。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `window`：主窗口组件实例。
+fn clear_session_state(controller: &Rc<StartupController>, window: &AppWindow) {
+    // 推进会话代际并清理待处理任务：旧会话在途结果全部作废。
+    controller.reset_session_epoch();
+    controller.clear_toasts();
+    controller.context.watch_port.stop();
+    reset_page_globals(window);
+    reset_dialogs(controller);
+}
+
 /// 运行期到期守卫：失效授权缓存、清会话与页面缓存、恢复窗口并跳转许可证激活页。
 ///
 /// 形参 `controller`：启动流控制器。
@@ -811,11 +918,9 @@ fn enforce_expiry(controller: &Rc<StartupController>) {
     }
 
     controller.context.license.invalidate_cache();
-    // 推进会话代际并清理待处理任务：旧会话在途结果不再进入许可证激活页。
-    controller.reset_session_epoch();
+    clear_session_state(controller, &window);
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
-    reset_dialogs(controller);
     reset_shell_properties(&window);
     // 授权到期时恢复可能隐藏在托盘中的主窗口。
     show_main_window(&window);
@@ -829,11 +934,9 @@ fn logout_to_login(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    // 推进会话代际并清理待处理任务：登出后旧会话在途结果全部作废。
-    controller.reset_session_epoch();
+    clear_session_state(controller, &window);
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
-    reset_dialogs(controller);
     reset_shell_properties(&window);
     // 登录页沿用现有试用模式状态，试用进入时仍显示返回许可证激活页的箭头。
     login::show(controller);
@@ -903,6 +1006,7 @@ fn log_path() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::RwLock;
@@ -913,7 +1017,21 @@ mod tests {
     use crate::dialog::{DialogLayer, DialogUiState};
     use crate::image_preview::PreviewState;
     use crate::nav::PageId;
+    use crate::page_host::PageController;
     use crate::session::Session;
+
+    /// 仅用于验证会话清理与缓存语义的占位页面控制器。
+    struct DummyPage;
+
+    impl PageController for DummyPage {
+        /// 占位页面无需激活动作。
+        fn activate(&self) {}
+
+        /// 暴露自身供下转型使用。
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
 
     /// 构造指定角色的测试用户。
     fn user(role: Role) -> User {
@@ -939,7 +1057,10 @@ mod tests {
         }));
         let mut state = ShellState::for_role(Role::Admin);
         state.current_page = Some(PageId::UserManage);
-        state.cache.insert(PageId::OcrMatch, ());
+        state.cache.insert(
+            PageId::OcrMatch,
+            Rc::new(DummyPage) as Rc<dyn PageController>,
+        );
 
         reset_session(&session, &mut state);
 
@@ -957,7 +1078,8 @@ mod tests {
         assert!(!state.select_page(PageId::UserManage));
 
         assert_eq!(state.current_page, Some(PageId::OcrMatch));
-        assert!(!state.cache.contains_key(&PageId::UserManage));
+        assert!(state.cache.get(PageId::UserManage).is_none());
+        assert!(state.cache.is_empty());
     }
 
     #[test]
@@ -968,8 +1090,8 @@ mod tests {
         assert!(state.select_page(PageId::DatabaseQuery));
 
         assert_eq!(state.current_page, Some(PageId::DatabaseQuery));
-        assert!(state.cache.contains_key(&PageId::UserManage));
-        assert!(state.cache.contains_key(&PageId::DatabaseQuery));
+        // select_page 仅做权限与当前页记录，不触碰页面缓存。
+        assert!(state.cache.is_empty());
     }
 
     #[test]
@@ -979,6 +1101,27 @@ mod tests {
         assert!(state.select_page(PageId::SystemConfig));
 
         assert_eq!(state.current_page, Some(PageId::SystemConfig));
+        assert!(state.cache.is_empty());
+    }
+
+    #[test]
+    fn should_clear_page_cache_on_reset() {
+        let mut state = ShellState::for_role(Role::Admin);
+        state.cache.insert(
+            PageId::OcrMatch,
+            Rc::new(DummyPage) as Rc<dyn PageController>,
+        );
+        state.cache.insert(
+            PageId::OcrLabelTpl,
+            Rc::new(DummyPage) as Rc<dyn PageController>,
+        );
+        assert_eq!(state.cache.len(), 2);
+
+        state.reset();
+
+        assert!(state.current_page.is_none());
+        assert!(state.cache.is_empty());
+        assert_eq!(state.cache.len(), 0);
     }
 
     #[test]
