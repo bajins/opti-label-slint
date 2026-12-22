@@ -15,8 +15,9 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::SystemTime;
 
-use chrono::{Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use tracing::field::{Field, Visit};
@@ -121,6 +122,27 @@ fn list_rolled_files(dir: &Path) -> Vec<RolledFile> {
         .collect()
 }
 
+/// 推导活动日志内容所属的本地日期。
+///
+/// 活动文件非空且修改时间可读时使用修改时间对应的本地日期，
+/// 使上次运行遗留的日志在跨天后的首次写入时按正确日期归档；
+/// 文件为空或修改时间不可读时回退为当前本地日期。
+///
+/// 形参 `len`：活动文件字节数；
+/// 形参 `modified`：活动文件的修改时间，读取失败时为 `Err`；
+/// 形参 `now`：当前本地时间，用于回退；
+/// 返回值：活动日志内容所属的本地日期。
+fn initial_active_date(
+    len: u64,
+    modified: io::Result<SystemTime>,
+    now: DateTime<Local>,
+) -> NaiveDate {
+    match modified {
+        Ok(time) if len > 0 => DateTime::<Local>::from(time).date_naive(),
+        _ => now.date_naive(),
+    }
+}
+
 /// 追加写入 `optilabel.log` 的滚动日志写入器。
 ///
 /// 每次写入前检查自然日是否变化，写入后检查文件大小是否达到阈值，
@@ -133,7 +155,7 @@ pub struct RollingFileWriter {
     path: PathBuf,
     /// 活动文件句柄；滚动期间短暂为 `None`，确保 Windows 下可删除旧文件。
     file: Option<File>,
-    /// 当前活动文件内容所属的本地日期。
+    /// 当前活动文件内容所属的本地日期；构造时由非空活动文件的修改时间推导。
     date: NaiveDate,
     /// 滚动策略。
     policy: RollingPolicy,
@@ -154,14 +176,34 @@ impl RollingFileWriter {
     /// 形参 `policy`：滚动策略；
     /// 返回值：成功时返回已以追加模式打开 `optilabel.log` 的写入器，并完成一次清理。
     pub fn new_with_policy(dir: PathBuf, policy: RollingPolicy) -> io::Result<Self> {
+        Self::new_with_policy_at(dir, policy, Local::now())
+    }
+
+    /// 使用指定策略与注入的当前时间创建写入器。
+    ///
+    /// 形参 `dir`：日志目录，不存在时会创建；
+    /// 形参 `policy`：滚动策略；
+    /// 形参 `now`：当前本地时间，用于推导初始活动日期与回退；
+    /// 返回值：成功时返回已以追加模式打开 `optilabel.log` 的写入器，并完成一次清理。
+    fn new_with_policy_at(
+        dir: PathBuf,
+        policy: RollingPolicy,
+        now: DateTime<Local>,
+    ) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         let path = dir.join(LOG_FILE_NAME);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        // 元信息读取失败时按空文件处理并回退当前日期，不阻断日志初始化
+        let (len, modified) = match file.metadata() {
+            Ok(metadata) => (metadata.len(), metadata.modified()),
+            Err(error) => (0, Err(error)),
+        };
+        let date = initial_active_date(len, modified, now);
         let writer = Self {
             dir,
             path,
             file: Some(file),
-            date: Local::now().date_naive(),
+            date,
             policy,
         };
         writer.cleanup();
@@ -477,13 +519,14 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::SystemTime;
 
-    use chrono::{Local, TimeDelta};
+    use chrono::{Local, NaiveDate, TimeDelta, TimeZone};
     use flate2::read::GzDecoder;
     use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::layer::SubscriberExt;
 
-    use super::{OptiLabelEventFormat, RollingFileWriter, RollingPolicy};
+    use super::{OptiLabelEventFormat, RollingFileWriter, RollingPolicy, initial_active_date};
 
     /// 独立临时目录，测试结束时尽力清理。
     struct TempDir {
@@ -542,6 +585,166 @@ mod tests {
             decoder.read_to_end(&mut bytes).expect("解压滚动日志");
         }
         bytes
+    }
+
+    /// 把文件的本地修改时间设置为指定时刻。
+    ///
+    /// 形参 `path`：目标文件路径；
+    /// 形参 `time`：要写入的修改时间。
+    fn set_modified(path: &Path, time: SystemTime) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("打开待修改时间的文件");
+        file.set_modified(time).expect("设置文件修改时间");
+    }
+
+    /// 返回指定本地日期正午对应的 `SystemTime`，避免落在跨日边界上。
+    ///
+    /// 形参 `date`：本地日期；
+    /// 返回值：该日期 12:00 本地时间对应的系统时间。
+    fn local_noon(date: NaiveDate) -> SystemTime {
+        let naive = date.and_hms_opt(12, 0, 0).expect("构造正午时间");
+        let local = Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .expect("正午本地时间应唯一");
+        SystemTime::from(local)
+    }
+
+    #[test]
+    fn should_archive_existing_log_by_mtime_date_on_first_write() {
+        let temp = TempDir::new("mtime-roll");
+        let active = temp.path().join("optilabel.log");
+        std::fs::write(&active, b"old content").expect("写入旧活动日志");
+        let yesterday = (Local::now() - TimeDelta::days(1)).date_naive();
+        set_modified(&active, local_noon(yesterday));
+
+        let mut writer =
+            RollingFileWriter::new_with_policy(temp.path().to_path_buf(), RollingPolicy::default())
+                .expect("创建写入器");
+        writer.write_all(b"new content").expect("写入新日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        let expected = temp.path().join(format!("optilabel.{yesterday}.0.log.gz"));
+        let files = rolled_files(temp.path());
+        assert_eq!(files.len(), 1, "应只生成一个滚动文件: {files:?}");
+        assert!(expected.exists(), "旧内容应归档到 {expected:?}");
+        let file = std::fs::File::open(&expected).expect("打开滚动日志");
+        let mut decoder = GzDecoder::new(file);
+        let mut rolled_content = Vec::new();
+        decoder
+            .read_to_end(&mut rolled_content)
+            .expect("解压滚动日志");
+        assert_eq!(rolled_content, b"old content", "滚动文件应只含旧内容");
+        assert_eq!(
+            std::fs::read(&active).expect("读取活动日志"),
+            b"new content",
+            "新活动文件应只含新内容"
+        );
+    }
+
+    #[test]
+    fn should_not_archive_empty_active_log_by_mtime() {
+        let temp = TempDir::new("mtime-empty");
+        let active = temp.path().join("optilabel.log");
+        std::fs::write(&active, b"").expect("创建空活动日志");
+        let yesterday = (Local::now() - TimeDelta::days(1)).date_naive();
+        set_modified(&active, local_noon(yesterday));
+
+        let mut writer =
+            RollingFileWriter::new_with_policy(temp.path().to_path_buf(), RollingPolicy::default())
+                .expect("创建写入器");
+        writer.write_all(b"fresh").expect("写入新日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        assert!(
+            rolled_files(temp.path()).is_empty(),
+            "空文件不应按旧日期归档"
+        );
+        assert_eq!(
+            std::fs::read(&active).expect("读取活动日志"),
+            b"fresh",
+            "空文件应直接写入新内容"
+        );
+    }
+
+    #[test]
+    fn should_fall_back_to_today_when_active_log_missing() {
+        let temp = TempDir::new("missing");
+        let now = Local::now();
+        let mut writer = RollingFileWriter::new_with_policy_at(
+            temp.path().to_path_buf(),
+            RollingPolicy::default(),
+            now,
+        )
+        .expect("创建写入器");
+        assert_eq!(writer.date, now.date_naive(), "缺失文件应回退当前日期");
+
+        writer.write_all(b"first").expect("写入新日志");
+        writer.flush().expect("刷新日志");
+        drop(writer);
+
+        assert!(
+            rolled_files(temp.path()).is_empty(),
+            "缺失文件不应生成旧日期归档"
+        );
+        assert_eq!(
+            std::fs::read(temp.path().join("optilabel.log")).expect("读取活动日志"),
+            b"first",
+            "新活动文件应只含新内容"
+        );
+    }
+
+    #[test]
+    fn should_derive_initial_date_from_modified_time() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 22, 12, 0, 0)
+            .single()
+            .expect("构造当前时间");
+        let modified_at = Local
+            .with_ymd_and_hms(2026, 12, 21, 23, 59, 0)
+            .single()
+            .expect("构造修改时间");
+        let modified = SystemTime::from(modified_at);
+        assert_eq!(
+            initial_active_date(8, Ok(modified), now),
+            NaiveDate::from_ymd_opt(2026, 12, 21).expect("构造期望日期"),
+            "非空文件应使用 mtime 对应的本地日期"
+        );
+    }
+
+    #[test]
+    fn should_fall_back_to_today_when_modified_time_unreadable() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 22, 12, 0, 0)
+            .single()
+            .expect("构造当前时间");
+        let modified = Err(std::io::Error::other("mtime 不可读"));
+        assert_eq!(
+            initial_active_date(8, modified, now),
+            now.date_naive(),
+            "mtime 不可读时应回退当前日期"
+        );
+    }
+
+    #[test]
+    fn should_fall_back_to_today_for_empty_file_with_old_modified_time() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 22, 12, 0, 0)
+            .single()
+            .expect("构造当前时间");
+        let modified_at = Local
+            .with_ymd_and_hms(2026, 12, 21, 12, 0, 0)
+            .single()
+            .expect("构造修改时间");
+        assert_eq!(
+            initial_active_date(0, Ok(SystemTime::from(modified_at)), now),
+            now.date_naive(),
+            "空文件即使 mtime 较早也应回退当前日期"
+        );
     }
 
     #[test]
