@@ -15,6 +15,7 @@ pub mod license;
 pub mod login;
 pub mod sup;
 pub mod sup_mtrl;
+pub mod system_config;
 pub mod user;
 
 use std::any::Any;

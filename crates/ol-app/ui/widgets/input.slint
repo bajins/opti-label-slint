@@ -22,6 +22,17 @@ export component Input inherits Rectangle {
     callback accepted();
     // 用户编辑文本时触发；程序化回填 text 不触发。
     callback edited(string);
+    // 输入框失去键盘焦点时触发，供失焦自动保存场景使用。
+    callback blurred();
+
+    // 焦点镜像：仅在输入框由聚焦转为失焦时通知外部。
+    property <bool> focused: input.has-focus;
+
+    changed focused => {
+        if (!root.focused) {
+            root.blurred();
+        }
+    }
 
     // 把键盘焦点移动到输入框；供弹窗打开时设置初始焦点。
     public function take-focus() {
