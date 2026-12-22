@@ -328,6 +328,8 @@ export component AppWindow inherits Window {
     callback maximize();
     // 关闭按钮点击。
     callback close();
+    // 根轮询：回收后台任务结果并驱动通知过期，对所有页面持续生效。
+    callback app-poll-tasks();
     // 标题栏拖动。
     callback drag();
     // 关闭行为选择：最小化到托盘。
@@ -390,6 +392,15 @@ export component AppWindow inherits Window {
     preferred-height: 800px;
     min-width: 1024px;
     min-height: 680px;
+
+    // 根后台任务轮询：不依赖 Shell 是否实例化，登录页/数据库配置页期间同样工作。
+    Timer {
+        interval: 30ms;
+        running: true;
+        triggered => {
+            root.app-poll-tasks();
+        }
+    }
 
     VerticalLayout {
         // 主界面使用自带 HeaderBar，启动期页面继续使用标题栏。

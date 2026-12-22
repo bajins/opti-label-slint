@@ -14,6 +14,7 @@ mod session;
 mod shell;
 mod slint_ids;
 mod startup;
+mod tasks;
 mod theme;
 mod toast;
 mod tray;
@@ -54,8 +55,8 @@ fn main() -> ExitCode {
 
 /// 初始化日志、创建设置并运行主窗口事件循环。
 ///
-/// 返回 `slint::PlatformError` 表示窗口创建、显示或事件循环运行失败。
-fn run() -> Result<(), slint::PlatformError> {
+/// 返回 `Err(String)` 表示窗口创建、显示、上下文初始化或事件循环运行失败。
+fn run() -> Result<(), String> {
     let data_dir = PathBuf::from(DATA_DIR);
     // 日志初始化失败不阻断启动：界面仍可运行，错误输出到标准错误流。
     if let Err(error) = init_logging(&PathBuf::from(LOG_DIR), false) {
@@ -68,7 +69,7 @@ fn run() -> Result<(), slint::PlatformError> {
     let config = load_config(&data_dir, cli_port, env_port.as_deref());
     let preferences = theme::load_preferences(&data_dir);
 
-    let ui = AppWindowUi::new()?;
+    let ui = AppWindowUi::new().map_err(|error| error.to_string())?;
     // 主题偏好在首帧前应用，避免启动期闪烁。
     theme::apply_preferences(ui.window(), &preferences);
     ui.window().set_page(PAGE_LOADING);
@@ -84,22 +85,23 @@ fn run() -> Result<(), slint::PlatformError> {
                 "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。".into(),
             );
             ui.window().set_page(PAGE_STARTUP_ERROR);
-            ui.show()?;
+            ui.show().map_err(|error| error.to_string())?;
             app::apply_initial_window_geometry(ui.window().window());
             ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
-            return slint::run_event_loop_until_quit();
+            return slint::run_event_loop_until_quit().map_err(|error| error.to_string());
         }
     };
 
     // 指纹只采集一次，供授权校验与许可证激活页复用。
     let fingerprint = collect_hardware_fingerprint();
-    let context = build_context(config, data_dir, fingerprint);
+    let context =
+        build_context(config, data_dir, fingerprint).map_err(|error| error.to_string())?;
     // 系统配置服务稍后才就绪，这里先挂接单元格，服务就绪时由控制器刷新关闭行为。
     ui.attach_system_config(Arc::clone(&context.system_config));
     let controller = StartupController::new(&ui, context, preferences);
     controller.wire();
 
-    ui.show()?;
+    ui.show().map_err(|error| error.to_string())?;
     app::apply_initial_window_geometry(ui.window().window());
     // 窗口句柄通常在首轮事件循环后才可用，安装失败时内部会自动重试。
     ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
@@ -121,7 +123,7 @@ fn run() -> Result<(), slint::PlatformError> {
     let _controller = controller;
     let _guard = guard;
     // 隐藏到托盘后没有可见窗口，必须使用「直到显式退出」的事件循环，否则程序会自行结束。
-    slint::run_event_loop_until_quit()
+    slint::run_event_loop_until_quit().map_err(|error| error.to_string())
 }
 
 /// 解析 `--server-port <port>` 与 `--server-port=<port>` 命令行参数。

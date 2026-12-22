@@ -17,6 +17,7 @@ serde_json = { workspace = true }
 image = { workspace = true }
 open = { workspace = true }
 tracing = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }

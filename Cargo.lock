@@ -3886,6 +3886,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "tokio",
  "tracing",
  "tray-icon",
  "windows",

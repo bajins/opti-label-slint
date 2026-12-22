@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ol_core::db::{DbName, has_enabled_admin, open_pool, run_migrations};
@@ -18,7 +19,7 @@ use ol_core::license_service::{Clock, SystemClock, java_local_datetime_to_string
 use ol_core::service::auth::AuthService;
 use slint::{ComponentHandle, Timer};
 
-use super::{PAGE_DB_SETUP, StartupController, login};
+use super::{PAGE_DB_SETUP, StartupController, login, prepare_services};
 
 /// 删除半成品数据库文件的最大尝试次数；Windows 上连接池后台线程可能短暂持有句柄。
 const REMOVE_ATTEMPTS: u32 = 50;
@@ -295,7 +296,7 @@ fn show_with_notice(controller: &Rc<StartupController>, notice: &str, db_name: O
     window.set_page(PAGE_DB_SETUP);
 }
 
-/// 收集表单、执行原子初始化，成功后准备服务并在 1 秒后进入登录页。
+/// 收集表单并在后台线程执行原子初始化与服务准备，成功后 1 秒进入登录页。
 ///
 /// 形参 `controller`：启动流控制器。
 fn submit(controller: &Rc<StartupController>) {
@@ -327,32 +328,41 @@ fn submit(controller: &Rc<StartupController>) {
     window.set_db_setup_success(false);
     window.set_db_setup_error_text("".into());
 
-    if let Err(error) = initialize_database(&controller.context.data_dir, &form) {
-        window.set_db_setup_busy(false);
-        window.set_db_setup_error_text(format!("初始化失败: {error}").into());
-        return;
-    }
-
-    // 初始化成功后立刻准备服务，失败时保留在配置页并提示。
-    if let Err(error) = controller.activate_services_after_database() {
-        window.set_db_setup_busy(false);
-        window.set_db_setup_error_text(format!("初始化失败: {error}").into());
-        return;
-    }
-
-    window.set_db_setup_success(true);
-    let weak_window = window.as_weak();
-    let weak_controller = Rc::downgrade(controller);
-    // 成功提示展示 1 秒后进入登录页，与源项目行为一致。
-    Timer::single_shot(Duration::from_secs(1), move || {
-        if let Some(window) = weak_window.upgrade() {
-            window.set_db_setup_success(false);
-            window.set_db_setup_busy(false);
-            if let Some(controller) = weak_controller.upgrade() {
-                login::show(&controller);
+    let context = Arc::clone(&controller.context);
+    controller.spawn_task(
+        move || {
+            // 建库与服务准备在同一后台任务内完成：服务未就绪前界面不会看到成功状态。
+            initialize_database(&context.data_dir, &form)?;
+            prepare_services(&context)
+        },
+        |controller, result| {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            match result {
+                Ok(()) => {
+                    controller.app_state.refresh_close_action();
+                    // 成功提示展示期间保持 busy，直到 1 秒后的 Timer 一并复位并进入登录页。
+                    window.set_db_setup_success(true);
+                    let weak_window = window.as_weak();
+                    let weak_controller = Rc::downgrade(controller);
+                    Timer::single_shot(Duration::from_secs(1), move || {
+                        if let Some(window) = weak_window.upgrade() {
+                            window.set_db_setup_success(false);
+                            window.set_db_setup_busy(false);
+                            if let Some(controller) = weak_controller.upgrade() {
+                                login::show(&controller);
+                            }
+                        }
+                    });
+                }
+                Err(error) => {
+                    window.set_db_setup_busy(false);
+                    window.set_db_setup_error_text(format!("初始化失败: {error}").into());
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 #[cfg(test)]

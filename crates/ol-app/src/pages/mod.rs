@@ -8,6 +8,7 @@ pub mod developer;
 pub mod license;
 pub mod login;
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,7 +23,9 @@ use crate::context::{self, AppContext};
 use crate::session::Session;
 use crate::shell::{self, ShellState};
 use crate::startup::{StartupDestination, admin_repair_required, resolve_startup_destination};
+use crate::tasks::{PendingTasks, TaskHandler, deliver_task_outcome};
 use crate::theme::ThemePreferences;
+use crate::toast::ToastQueue;
 
 /// 许可证激活页编号。
 pub const PAGE_LICENSE: i32 = 1;
@@ -55,6 +58,14 @@ pub struct StartupController {
     pub trial_mode: Cell<bool>,
     /// 登录页最近记录的鼠标按键，用于识别「右右左右」开发者入口手势。
     pub mouse_events: RefCell<Vec<(login::MouseButton, Instant)>>,
+    /// 待回收结果的后台任务处理器表，按会话代际隔离。
+    pub pending_tasks: RefCell<PendingTasks>,
+    /// 登录认证是否仍在后台执行，用于忽略重复提交。
+    pub login_busy: Cell<bool>,
+    /// 登录请求令牌：每次进入登录页递增，用于丢弃旧认证结果。
+    pub login_request: Cell<u64>,
+    /// 全局通知队列，供界面通知展示与过期刷新共用。
+    pub toast_queue: RefCell<ToastQueue>,
 }
 
 impl StartupController {
@@ -68,6 +79,7 @@ impl StartupController {
         context: Arc<AppContext>,
         preferences: ThemePreferences,
     ) -> Rc<Self> {
+        let initial_generation = context.session_epoch.current();
         Rc::new(Self {
             context,
             window: ui.window().as_weak(),
@@ -78,11 +90,20 @@ impl StartupController {
             preferences: RefCell::new(preferences),
             trial_mode: Cell::new(false),
             mouse_events: RefCell::new(Vec::new()),
+            pending_tasks: RefCell::new(PendingTasks::new(initial_generation)),
+            login_busy: Cell::new(false),
+            login_request: Cell::new(0),
+            toast_queue: RefCell::new(ToastQueue::new()),
         })
     }
 
     /// 绑定全部启动页面与主界面壳的界面回调。
     pub fn wire(self: &Rc<Self>) {
+        // 根轮询独立于页面：登录页、数据库配置页与主界面壳期间都能回收后台任务。
+        if let Some(window) = self.window.upgrade() {
+            let controller = Rc::clone(self);
+            window.on_app_poll_tasks(move || controller.poll_tasks());
+        }
         license::bind(self);
         db_setup::bind(self);
         login::bind(self);
@@ -126,9 +147,7 @@ impl StartupController {
     ///
     /// 返回错误表示数据库可打开但服务初始化失败，由调用方决定提示方式。
     pub fn activate_services_after_database(&self) -> Result<(), AppError> {
-        context::ensure_services(&self.context)?;
-        self.context.license.sync_first_install_to_db();
-        self.context.license.record_boot_time();
+        prepare_services(&self.context)?;
         // 服务就绪后把持久化的关闭行为读入内存。
         self.app_state.refresh_close_action();
         Ok(())
@@ -138,10 +157,78 @@ impl StartupController {
     ///
     /// 形参 `user`：已通过认证的用户。
     pub fn login_succeeded(self: &Rc<Self>, user: User) {
+        // 新会话开始前清空启动阶段遗留的处理器：旧任务结果即使晚到也无处理器可执行。
+        self.pending_tasks
+            .borrow_mut()
+            .reset(self.context.session_epoch.current());
         if let Ok(mut session) = self.context.session.write() {
             *session = Some(Session { user: user.clone() });
         }
         shell::enter(self, &user);
+    }
+
+    /// 提交后台任务，并在界面线程轮询时把结果回调给 `on_done`。
+    ///
+    /// 形参 `self`：启动流控制器共享句柄；
+    /// 形参 `job`：在后台阻塞线程池执行的闭包，返回 `Result<T, AppError>`；
+    /// 形参 `on_done`：结果回到界面线程后的处理回调，仅在控制器仍存活时调用。
+    ///
+    /// 处理器只捕获控制器弱引用，避免控制器与处理器表互相持有形成引用环。
+    pub fn spawn_task<T, F>(
+        self: &Rc<Self>,
+        job: F,
+        on_done: impl FnOnce(&Rc<StartupController>, Result<T, AppError>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    {
+        let request_id = self.context.tasks.allocate_request_id();
+        let session_generation = self.context.session_epoch.current();
+        let weak_controller = Rc::downgrade(self);
+        let handler: TaskHandler = Box::new(move |outcome| {
+            if let Some(controller) = weak_controller.upgrade() {
+                deliver_task_outcome::<T>(outcome, |result| on_done(&controller, result));
+            }
+        });
+        self.pending_tasks
+            .borrow_mut()
+            .register(request_id, session_generation, handler);
+        self.context
+            .tasks
+            .spawn_blocking(request_id, session_generation, job);
+    }
+
+    /// 回收已完成的后台任务并在释放处理器表借用后逐个执行回调。
+    ///
+    /// 形参 `self`：启动流控制器共享句柄。
+    ///
+    /// 代际不一致或未知请求编号的结果被静默丢弃；先收集再执行保证回调内可再次
+    /// 提交任务或推进会话代际而不会触发 `RefCell` 重复借用。
+    pub fn poll_tasks(self: &Rc<Self>) {
+        let results = self.context.tasks.drain_completed();
+        let pending: Vec<(TaskHandler, Box<dyn Any + Send>)> = {
+            let mut pending_tasks = self.pending_tasks.borrow_mut();
+            results
+                .into_iter()
+                .filter_map(|result| {
+                    let handler = pending_tasks.take_handler(&result)?;
+                    Some((handler, result.outcome))
+                })
+                .collect()
+        };
+        // 借用已释放：回调中允许再次调用 spawn_task 或 reset_session_epoch。
+        for (handler, outcome) in pending {
+            handler(outcome);
+        }
+        // 根轮询顺带清理到期的界面通知，通知展示接入后共用同一队列。
+        self.toast_queue.borrow_mut().expire(Instant::now());
+    }
+
+    /// 推进会话代际并清空待处理任务处理器，使旧会话的在途结果全部失效。
+    pub fn reset_session_epoch(&self) -> u64 {
+        let new_generation = self.context.session_epoch.bump();
+        self.pending_tasks.borrow_mut().reset(new_generation);
+        new_generation
     }
 
     /// 显示启动错误页；该页属于启动期页面，关闭窗口直接退出。
@@ -196,5 +283,85 @@ impl StartupController {
                 false
             }
         }
+    }
+}
+
+/// 数据库可用后准备连接池与服务，并补写首装时间与本次启动时间。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn prepare_services(context: &AppContext) -> Result<(), AppError> {
+    context::ensure_services(context)?;
+    context.license.sync_first_install_to_db();
+    context.license.record_boot_time();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ol_core::config;
+
+    use super::db_setup::{DbSetupForm, initialize_database};
+    use super::prepare_services;
+    use crate::context::build_context;
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// 创建本测试独占的临时目录。
+    fn temp_dir() -> PathBuf {
+        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-app-pages-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 删除测试临时目录；连接池后台线程可能短暂持有文件句柄，故重试。
+    fn remove_temp_dir(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_prepare_services_after_database_initialization() {
+        let dir = temp_dir();
+        let context = build_context(config::defaults(), dir.clone(), "test-fp".to_owned()).unwrap();
+        let form = DbSetupForm {
+            db_name: "optilabel".to_owned(),
+            db_user: "sa".to_owned(),
+            db_password: "db-pass".to_owned(),
+            confirm_db_password: "db-pass".to_owned(),
+            file_password: "file-pass".to_owned(),
+            confirm_file_password: "file-pass".to_owned(),
+            admin_username: "admin".to_owned(),
+            admin_password: "admin-pass".to_owned(),
+            confirm_admin_password: "admin-pass".to_owned(),
+        };
+        initialize_database(&context.data_dir, &form).unwrap();
+
+        assert!(context.auth.get().is_none());
+        prepare_services(&context).unwrap();
+        assert!(context.auth.get().is_some());
+        assert!(context.db_pool.get().is_some());
+        assert!(context.system_config.get().is_some());
+        // 首装时间与启动时间已从 `.dbpass` 同步到系统配置。
+        let system_config = context.system_config.get().unwrap();
+        assert!(system_config.get("first_install_date").is_some());
+        assert!(system_config.get("last_boot_time").is_some());
+
+        // 幂等：再次调用保持就绪且不报错。
+        prepare_services(&context).unwrap();
+        assert!(context.auth.get().is_some());
+
+        drop(context);
+        remove_temp_dir(&dir);
     }
 }

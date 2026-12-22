@@ -16,6 +16,7 @@ use ol_core::service::auth::AuthService;
 use ol_core::service::system_config::SystemConfigService;
 
 use crate::session::Session;
+use crate::tasks::{SessionEpoch, TaskRunner};
 
 /// 授权校验器共享的系统配置服务单元格；服务就绪前为空。
 pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
@@ -38,6 +39,10 @@ pub struct AppContext {
     pub auth: OnceLock<Arc<AuthService>>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
+    /// 后台任务执行器；阻塞型 I/O 与计算任务经它投递到线程池。
+    pub tasks: Arc<TaskRunner>,
+    /// 会话代际号；登出或授权到期时推进，用于丢弃旧会话在途结果。
+    pub session_epoch: SessionEpoch,
 }
 
 /// 延迟绑定的试用期记录存储：服务未就绪时读取返回空、写入静默忽略。
@@ -74,7 +79,14 @@ impl TrialStore for LazyTrialStore {
 /// 形参 `config`：合并后的应用配置；
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `fingerprint`：本次启动采集的机器指纹。
-pub fn build_context(config: Config, data_dir: PathBuf, fingerprint: String) -> Arc<AppContext> {
+///
+/// 返回错误表示后台任务运行时创建失败。
+pub fn build_context(
+    config: Config,
+    data_dir: PathBuf,
+    fingerprint: String,
+) -> Result<Arc<AppContext>, AppError> {
+    let tasks = Arc::new(TaskRunner::new()?);
     let system_config: SystemConfigCell = Arc::new(OnceLock::new());
     let store: Arc<dyn TrialStore> = Arc::new(LazyTrialStore {
         cell: Arc::clone(&system_config),
@@ -87,7 +99,7 @@ pub fn build_context(config: Config, data_dir: PathBuf, fingerprint: String) -> 
     )
     .with_fingerprint(fingerprint.clone());
 
-    Arc::new(AppContext {
+    Ok(Arc::new(AppContext {
         config,
         data_dir,
         license: Arc::new(license),
@@ -96,7 +108,9 @@ pub fn build_context(config: Config, data_dir: PathBuf, fingerprint: String) -> 
         system_config,
         auth: OnceLock::new(),
         session: RwLock::new(None),
-    })
+        tasks,
+        session_epoch: SessionEpoch::new(),
+    }))
 }
 
 /// 读取并解密 `.dbpass`；文件缺失或解密失败返回 `None`。

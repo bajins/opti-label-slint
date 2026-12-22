@@ -418,6 +418,8 @@ fn enforce_expiry(controller: &Rc<StartupController>) {
     }
 
     controller.context.license.invalidate_cache();
+    // 推进会话代际并清理待处理任务：旧会话在途结果不再进入许可证激活页。
+    controller.reset_session_epoch();
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
     reset_shell_properties(&window);
@@ -433,6 +435,8 @@ fn logout_to_login(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    // 推进会话代际并清理待处理任务：登出后旧会话在途结果全部作废。
+    controller.reset_session_epoch();
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
     reset_shell_properties(&window);

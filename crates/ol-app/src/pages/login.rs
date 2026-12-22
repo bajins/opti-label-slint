@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{PAGE_LOGIN, StartupController, developer, license};
+use crate::tasks::is_current_login_request;
 
 /// 开发者入口手势允许的最大时间跨度。
 const GESTURE_WINDOW: Duration = Duration::from_secs(3);
@@ -115,20 +116,25 @@ pub fn bind(controller: &Rc<StartupController>) {
     }
 }
 
-/// 进入登录页：清空错误与密码，并按试用模式显示返回许可证页的箭头。
+/// 进入登录页：递增请求令牌、复位忙碌标记，清空错误与密码，并按试用模式显示返回箭头。
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    // 每次进入登录页都递增令牌：此前发出的认证结果即使晚到也因令牌不匹配被丢弃。
+    controller
+        .login_request
+        .set(controller.login_request.get().wrapping_add(1));
+    controller.login_busy.set(false);
     window.set_login_error_text("".into());
     window.set_login_password("".into());
     window.set_trial_mode(controller.trial_mode.get());
     window.set_page(PAGE_LOGIN);
 }
 
-/// 校验表单并执行认证；成功后写入会话并进入主界面占位页。
+/// 校验表单并在后台线程执行认证；成功后写入会话并进入主界面。
 ///
 /// 形参 `controller`：启动流控制器。
 fn submit(controller: &Rc<StartupController>) {
@@ -143,21 +149,45 @@ fn submit(controller: &Rc<StartupController>) {
         window.set_login_error_text(errors.join("\n").into());
         return;
     }
+    // 认证进行中忽略重复提交，避免并发认证与结果互相覆盖。
+    if controller.login_busy.get() {
+        return;
+    }
 
-    let Some(auth) = controller.context.auth.get() else {
+    let Some(auth) = controller.context.auth.get().cloned() else {
         window.set_login_error_text("系统尚未就绪，请重新启动应用".into());
         return;
     };
-    match auth.authenticate(&form.username, &form.password) {
-        Ok(user) => {
-            window.set_login_error_text("".into());
-            controller.login_succeeded(user);
-        }
-        Err(_) => {
-            window.set_login_error_text("用户名或密码错误".into());
-            window.set_login_password("".into());
-        }
-    }
+    controller.login_busy.set(true);
+    let request_token = controller.login_request.get();
+    let LoginForm { username, password } = form;
+    controller.spawn_task(
+        move || auth.authenticate(&username, &password),
+        move |controller, result| {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            // 旧令牌、已离开登录页或重新进入登录页：结果作废，不触碰当前忙碌状态与文案。
+            if !is_current_login_request(
+                window.get_page(),
+                request_token,
+                controller.login_request.get(),
+            ) {
+                return;
+            }
+            controller.login_busy.set(false);
+            match result {
+                Ok(user) => {
+                    window.set_login_error_text("".into());
+                    controller.login_succeeded(user);
+                }
+                Err(_) => {
+                    window.set_login_error_text("用户名或密码错误".into());
+                    window.set_login_password("".into());
+                }
+            }
+        },
+    );
 }
 
 /// 记录一次鼠标按键并检测「右右左右」手势；命中后打开开发者验证页。
