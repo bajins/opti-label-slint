@@ -26,6 +26,16 @@ Task 18（重依赖构建冒烟）已于 2026-12-21 完成，各 spike 的 PASS/
 - `%TEMP%/optilabel-tools/nasm/nasm.exe`（NASM 2.16.03，来自 nasm.us releasebuilds）
 - `%TEMP%/optilabel-tools/strawberry/perl/bin/perl.exe`（Strawberry Perl 5.42.3.2 portable，来自 StrawberryPerl/Perl-Dist-Strawberry Releases，压缩包约 291 MB）
 
+三个压缩包下载后先按脚本内置的固定 SHA256 校验再解压；校验不匹配或计算失败时，脚本清理对应暂存目录（不触碰已安装工具）并以非零退出：
+
+| 压缩包 | 版本 | SHA256 |
+| --- | --- | --- |
+| `cmake-3.31.6-windows-x86_64.zip` | 3.31.6 | `d163cd3ab4959b0a53fa8988f2ddbd2e6c501658201e6a154386bad9dbe4f836` |
+| `nasm-2.16.03-win64.zip` | 2.16.03 | `3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6` |
+| `strawberry-perl-5.42.3.2-64bit-portable.zip` | 5.42.3.2 | `102f1c85d0b12e3e03931e07bf755a12d556726fac2f1a5f18f64f09f74f1cca` |
+
+升级任一工具版本时，必须同步更新 `scripts/bootstrap-tools.sh` 的下载 URL、`CMAKE_SHA256` / `NASM_SHA256` / `STRAWBERRY_SHA256` 常量以及上表哈希；新哈希应优先取自官方发布校验文件或 GitHub Release 资产摘要，若官方未提供校验文件，则对官方 URL 下载的压缩包实测 `sha256sum` 固化，并校验压缩包可解压及版本正确。当前 CMake 哈希与官方 `cmake-3.31.6-SHA-256.txt` 一致，Strawberry Perl 哈希与 GitHub Release 资产 sha256 摘要一致；NASM 官方发布目录未提供校验文件，当前哈希由官方 URL 下载包实测得到（已解压确认 `nasm.exe -v` 为 2.16.03）。
+
 三个工具均幂等准备，已存在可执行文件时跳过下载。脚本仅准备目录并打印用法，**不修改系统 PATH**；在构建命令前临时导出：
 
 ```bash

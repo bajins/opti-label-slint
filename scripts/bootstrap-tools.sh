@@ -4,9 +4,11 @@
 # 设计要点：
 # - 只写入 %TEMP%/optilabel-tools，绝不修改系统 PATH 或写入其他目录。
 # - 已存在目标可执行文件时跳过下载，脚本可重复执行（幂等）。
+# - 三个压缩包下载后先按固定 SHA256 常量（CMAKE_SHA256 / NASM_SHA256 / STRAWBERRY_SHA256）校验再解压；
+#   下载、校验或解压失败时清理对应暂存目录（不触碰已安装工具），输出错误到 stderr 并以非零退出。
+# - 校验优先使用 sha256sum；回退到 PowerShell Get-FileHash -Algorithm SHA256，比较时统一小写。
 # - 优先使用 unzip；若本机未安装（如 Git Bash 默认环境），回退到 PowerShell Expand-Archive。
-# - 缺少工具时立即下载；Strawberry Perl 的下载/解压失败会清理其暂存目录，cmake/nasm 保持原有行为（重跑会先清空并重建暂存目录）。
-# - 仅准备目录并打印 PATH/PERL 用法，不修改系统 PATH。
+# - 缺少工具时立即下载；仅准备目录并打印 PATH/PERL 用法，不修改系统 PATH。
 set -euo pipefail
 
 CMAKE_VERSION="3.31.6"
@@ -15,6 +17,11 @@ STRAWBERRY_VERSION="5.42.3.2"
 CMAKE_URL="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-windows-x86_64.zip"
 NASM_URL="https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VERSION}/win64/nasm-${NASM_VERSION}-win64.zip"
 STRAWBERRY_URL="https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54232_64bit/strawberry-perl-${STRAWBERRY_VERSION}-64bit-portable.zip"
+
+# 三个固定版本压缩包的 SHA256（小写十六进制）；升级版本时须同步更新 URL、哈希与本仓库 docs/build-notes.md。
+CMAKE_SHA256="d163cd3ab4959b0a53fa8988f2ddbd2e6c501658201e6a154386bad9dbe4f836"
+NASM_SHA256="3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6"
+STRAWBERRY_SHA256="102f1c85d0b12e3e03931e07bf755a12d556726fac2f1a5f18f64f09f74f1cca"
 
 # Git Bash 下 TEMP 是 Windows 反斜杠路径（如 C:\Users\...\Temp），需要转成 POSIX 路径供 bash 使用。
 if command -v cygpath >/dev/null 2>&1; then
@@ -48,6 +55,47 @@ extract_zip() {
   fi
 }
 
+# 计算文件 SHA256 并输出小写十六进制摘要。
+# $1: 待校验文件路径；文件不存在或校验命令失败时返回非零。
+sha256_of() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  local digest
+  if command -v sha256sum >/dev/null 2>&1; then
+    # 经 stdin 读取，避免 Git Bash/Cygwin 对含反斜杠的文件名输出转义前缀（如 \hash *C:\...）。
+    digest="$(sha256sum < "$file" 2>/dev/null | awk '{print $1}')" || return 1
+  else
+    # PowerShell 需要 Windows 路径；单引号转义为双写以避免路径注入。
+    local ps_path
+    ps_path="$(win_path "$file")"
+    ps_path="${ps_path//\'/\'\'}"
+    digest="$(powershell -NoProfile -Command \
+      "(Get-FileHash -Algorithm SHA256 -LiteralPath '$ps_path').Hash" 2>/dev/null | tr -d '\r')" || return 1
+  fi
+  digest="$(printf '%s' "$digest" | tr 'A-F' 'a-f')"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$digest"
+}
+
+# 校验文件 SHA256（期望值与实际值统一转小写比较）。
+# $1: 待校验文件路径；$2: 期望的 SHA256；$3: 工具名称（用于错误信息）。
+# 计算失败或不匹配时输出错误到 stderr 并返回非零。
+verify_sha256() {
+  local file="$1"
+  local expected
+  expected="$(printf '%s' "$2" | tr 'A-F' 'a-f')"
+  local label="$3"
+  local actual
+  if ! actual="$(sha256_of "$file")"; then
+    echo "${label} SHA256 校验失败：无法计算摘要（$file）" >&2
+    return 1
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "${label} SHA256 不匹配：期望 $expected，实际 $actual（$file）" >&2
+    return 1
+  fi
+}
+
 # 准备便携版 CMake：压缩包内含单层顶级目录 cmake-<ver>-windows-x86_64，去掉该层后放到 cmake/。
 ensure_cmake() {
   if [ -f "$TOOLS_ROOT/cmake/bin/cmake.exe" ]; then
@@ -58,12 +106,25 @@ ensure_cmake() {
   rm -rf "$stage"
   mkdir -p "$stage"
   echo "下载 CMake ${CMAKE_VERSION} ..."
-  curl -fL --retry 3 -o "$stage/cmake.zip" "$CMAKE_URL"
-  extract_zip "$stage/cmake.zip" "$stage/unpacked"
+  if ! curl -fL --retry 3 -o "$stage/cmake.zip" "$CMAKE_URL"; then
+    rm -rf "$stage"
+    echo "CMake 下载失败" >&2
+    exit 1
+  fi
+  if ! verify_sha256 "$stage/cmake.zip" "$CMAKE_SHA256" "CMake"; then
+    rm -rf "$stage"
+    exit 1
+  fi
+  if ! extract_zip "$stage/cmake.zip" "$stage/unpacked"; then
+    rm -rf "$stage"
+    echo "CMake 解压失败" >&2
+    exit 1
+  fi
   # 压缩包顶层目录名为 cmake-<version>-windows-x86_64，定位后整体重命名为 TOOLS_ROOT/cmake。
   local inner
   inner="$(find "$stage/unpacked" -mindepth 1 -maxdepth 1 -type d -name 'cmake-*' | head -n 1)"
   if [ -z "$inner" ]; then
+    rm -rf "$stage"
     echo "CMake 压缩包结构异常：未找到顶层 cmake-* 目录" >&2
     exit 1
   fi
@@ -84,8 +145,20 @@ ensure_nasm() {
   rm -rf "$stage"
   mkdir -p "$stage"
   echo "下载 NASM ${NASM_VERSION} ..."
-  curl -fL --retry 3 -o "$stage/nasm.zip" "$NASM_URL"
-  extract_zip "$stage/nasm.zip" "$stage/unpacked"
+  if ! curl -fL --retry 3 -o "$stage/nasm.zip" "$NASM_URL"; then
+    rm -rf "$stage"
+    echo "NASM 下载失败" >&2
+    exit 1
+  fi
+  if ! verify_sha256 "$stage/nasm.zip" "$NASM_SHA256" "NASM"; then
+    rm -rf "$stage"
+    exit 1
+  fi
+  if ! extract_zip "$stage/nasm.zip" "$stage/unpacked"; then
+    rm -rf "$stage"
+    echo "NASM 解压失败" >&2
+    exit 1
+  fi
   rm -rf "$TOOLS_ROOT/nasm"
   if [ -f "$stage/unpacked/nasm.exe" ]; then
     mv "$stage/unpacked" "$TOOLS_ROOT/nasm"
@@ -116,6 +189,10 @@ ensure_strawberry() {
   if ! curl -fL --retry 3 -o "$stage/strawberry.zip" "$STRAWBERRY_URL"; then
     rm -rf "$stage"
     echo "Strawberry Perl 下载失败" >&2
+    exit 1
+  fi
+  if ! verify_sha256 "$stage/strawberry.zip" "$STRAWBERRY_SHA256" "Strawberry Perl"; then
+    rm -rf "$stage"
     exit 1
   fi
   if ! extract_zip "$stage/strawberry.zip" "$stage/unpacked"; then
