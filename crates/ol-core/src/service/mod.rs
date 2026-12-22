@@ -1,6 +1,9 @@
-//! P0 服务层：认证与系统配置。
+//! 服务层：认证、系统配置与配置域业务服务。
 
 pub mod auth;
+pub mod ocr_label_field;
+pub mod ocr_label_sup;
+pub mod ocr_label_sup_mtrl;
 pub mod system_config;
 
 #[cfg(test)]
