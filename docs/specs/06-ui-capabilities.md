@@ -99,7 +99,7 @@
 - 浅色/深色 + 强调色 + 内置主题（Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark）；持久化到 `data/preferences.json`（或配置目录），启动应用；ThemeDialog 点击即切换。
 - UI 缩放：保留离散档 50/75/80/90/100/110/125/150/175/200，作用于全局字号与间距 token（Rust 计算 scale 注入 Theme）；即时生效即可，无需重启。
 - UI 字体：打包 Inter（assets/fonts/Inter，OFL 授权）作为应用字体；打印字体目录为 `data/fonts`（见打印规格）。
-- 登录页/主窗口切换与页面切换淡入统一为 150–300ms（实现 200ms）；不要求与源慢动画一致。
+- 页面切换淡入 150–300ms（实现 200ms）；登录页/主窗口切换允许简化为 150–300ms 淡入（当前直接切换，未做专用转场）；不要求与源慢动画一致。
 
 ## 9. 会话域与页面缓存
 

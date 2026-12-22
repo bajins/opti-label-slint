@@ -28,14 +28,18 @@ pub enum CellAlign {
     Left,
     /// 居中。
     Center,
+    /// 右对齐。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    Right,
 }
 
 impl CellAlign {
-    /// 返回传给 Slint `TableColumn.align` 的对齐下标：左 0、中 1。
+    /// 返回传给 Slint `TableColumn.align` 的对齐下标：左 0、中 1、右 2。
     pub fn index(self) -> i32 {
         match self {
             CellAlign::Left => 0,
             CellAlign::Center => 1,
+            CellAlign::Right => 2,
         }
     }
 }
@@ -51,6 +55,9 @@ pub enum CellKind {
     DateTime,
     /// 数字（居中显示）。
     Number,
+    /// 状态（成功绿/失败红居中）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    Status,
     /// 可点击链接（主色文字）。
     Link,
 }
@@ -63,9 +70,28 @@ impl CellKind {
             CellKind::Enabled => 1,
             CellKind::DateTime => 2,
             CellKind::Number => 3,
+            CellKind::Status => 4,
             CellKind::Link => 5,
         }
     }
+}
+
+/// 表格列定义：排序键、标题、最小宽度权重、对齐、单元格类型与是否可排序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(dead_code, reason = "对齐设计契约的列定义，供后续阶段使用")]
+pub struct TableColumnSpec {
+    /// 排序键（由各仓储白名单解释）。
+    pub key: String,
+    /// 列头展示标题。
+    pub title: String,
+    /// 最小宽度权重（同时作为列宽比例平铺的权重）。
+    pub min_width: u32,
+    /// 单元格水平对齐方式。
+    pub align: CellAlign,
+    /// 单元格渲染类型。
+    pub kind: CellKind,
+    /// 是否允许点击列头排序。
+    pub sortable: bool,
 }
 
 /// 当前页勾选状态：未选中、部分选中（含当前页选中行数）或全选。
@@ -344,6 +370,12 @@ impl PagedTableState {
     /// 返回当前单列排序规则。
     pub fn sort(&self) -> Option<&SortSpec> {
         self.sort.as_ref()
+    }
+
+    /// 返回当前页行主键列表。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    pub fn page_ids(&self) -> &[i64] {
+        &self.page_ids
     }
 }
 
@@ -833,7 +865,7 @@ mod tests {
         assert_eq!(state.page_size(), 20);
         assert_eq!(state.total_pages(), 1);
         assert_eq!(state.total_elements(), 0);
-        assert!(state.page_ids.is_empty());
+        assert!(state.page_ids().is_empty());
         assert_eq!(state.selection_state(), SelectionState::None);
         assert_eq!(state.selection_text(), "未选中");
         assert!(state.selected_ids().is_empty());
@@ -944,19 +976,19 @@ mod tests {
         assert_eq!(state.apply_result((1..=20).collect(), 41), None);
         assert_eq!(state.total_pages(), 3);
         assert_eq!(state.page_index(), 0);
-        assert_eq!(state.page_ids.len(), 20);
+        assert_eq!(state.page_ids().len(), 20);
 
         // 第 3 页仅剩 1 条：应用该页结果后选中页内唯一行；正常重载清空选中且不触发回退。
         assert!(state.request_page(2));
         assert_eq!(state.apply_result(vec![41], 41), None);
         assert_eq!(state.page_index(), 2);
-        assert_eq!(state.page_ids.as_slice(), &[41]);
+        assert_eq!(state.page_ids(), &[41]);
         state.toggle_row(41);
         assert_eq!(state.selection_state(), SelectionState::All);
         assert_eq!(state.apply_result(vec![41], 41), None);
         assert_eq!(state.page_index(), 2);
         assert_eq!(state.selection_state(), SelectionState::None);
-        assert_eq!(state.page_ids.as_slice(), &[41]);
+        assert_eq!(state.page_ids(), &[41]);
 
         // 第 3 页唯一行被选中即构成当前页全选；删空后剩 40 条 → 2 页：回退到第 2 页并提示重查。
         state.toggle_row(41);
@@ -966,16 +998,13 @@ mod tests {
         assert_eq!(state.total_pages(), 2);
         assert_eq!(state.total_elements(), 40);
         assert_eq!(state.selection_state(), SelectionState::None);
-        assert!(state.page_ids.is_empty());
+        assert!(state.page_ids().is_empty());
 
         // 回退后的正常重载同样清空选中。
         assert_eq!(state.apply_result((1..=20).collect(), 40), None);
         assert_eq!(state.page_index(), 1);
         assert_eq!(state.selection_state(), SelectionState::None);
-        assert_eq!(
-            state.page_ids.as_slice(),
-            &(1..=20).collect::<Vec<i64>>()[..]
-        );
+        assert_eq!(state.page_ids(), &(1..=20).collect::<Vec<i64>>()[..]);
 
         // 总数清零时从末页回退到第 0 页。
         let mut state = PagedTableState::new();
@@ -1119,10 +1148,12 @@ mod tests {
     fn should_map_cell_and_selection_indices_for_slint() {
         assert_eq!(CellAlign::Left.index(), 0);
         assert_eq!(CellAlign::Center.index(), 1);
+        assert_eq!(CellAlign::Right.index(), 2);
         assert_eq!(CellKind::Text.index(), 0);
         assert_eq!(CellKind::Enabled.index(), 1);
         assert_eq!(CellKind::DateTime.index(), 2);
         assert_eq!(CellKind::Number.index(), 3);
+        assert_eq!(CellKind::Status.index(), 4);
         assert_eq!(CellKind::Link.index(), 5);
         assert_eq!(SelectionState::None.index(), 0);
         assert_eq!(SelectionState::Partial(2).index(), 1);

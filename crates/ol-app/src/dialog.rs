@@ -120,6 +120,15 @@ impl MessageSpec {
         }
     }
 
+    /// 附加可折叠详情文本（错误/警告的异常堆栈等）。
+    ///
+    /// 形参 `detail`：详情文本。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
     /// 主按钮文案：错误/警告为「关闭」，普通确认为「确认」，
     /// 危险确认为非空的自定义文案（`java_trim` 后非空）否则「确认」。
     pub fn confirm_button_text(&self) -> String {
@@ -275,6 +284,12 @@ impl DialogStack {
         self.layers.contains(&layer)
     }
 
+    /// 判断弹窗栈是否为空。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
     /// 清空弹窗栈。
     pub fn clear(&mut self) {
         self.layers.clear();
@@ -365,15 +380,16 @@ mod tests {
 
     #[test]
     fn should_attach_detail_and_toggle_visibility() {
-        let mut spec = MessageSpec::error("操作失败", "摘要");
-        spec.detail = Some("堆栈".to_owned());
+        let spec = MessageSpec::error("操作失败", "摘要").with_detail("堆栈");
         assert!(spec.detail_toggle_visible());
         assert_eq!(spec.detail.as_deref(), Some("堆栈"));
 
         assert!(!MessageSpec::error("操作失败", "摘要").detail_toggle_visible());
-        let mut blank = MessageSpec::error("操作失败", "摘要");
-        blank.detail = Some(String::new());
-        assert!(!blank.detail_toggle_visible());
+        assert!(
+            !MessageSpec::error("操作失败", "摘要")
+                .with_detail("")
+                .detail_toggle_visible()
+        );
     }
 
     #[test]
@@ -397,7 +413,7 @@ mod tests {
     #[test]
     fn should_push_and_pop_dialog_layers_in_order() {
         let mut stack = DialogStack::new();
-        assert!(stack.top().is_none());
+        assert!(stack.is_empty());
         assert_eq!(stack.top(), None);
         assert_eq!(stack.pop(), None);
 
@@ -413,11 +429,11 @@ mod tests {
         assert!(!stack.contains(DialogLayer::SupForm));
         assert_eq!(stack.pop(), Some(DialogLayer::Message));
         assert_eq!(stack.pop(), None);
-        assert!(stack.top().is_none());
+        assert!(stack.is_empty());
 
         stack.push(DialogLayer::About);
         stack.clear();
-        assert!(stack.top().is_none());
+        assert!(stack.is_empty());
 
         let kinds = [
             (DialogLayer::Message, 1),
@@ -436,7 +452,7 @@ mod tests {
         }
 
         let state = DialogUiState::new();
-        assert!(state.stack.top().is_none());
+        assert!(state.stack.is_empty());
         assert!(state.pending_confirm.is_none());
     }
 
@@ -454,7 +470,7 @@ mod tests {
 
         state.reset();
 
-        assert!(state.stack.top().is_none());
+        assert!(state.stack.is_empty());
         assert!(state.pending_confirm.is_none());
         assert!(!executed.get(), "挂起的确认回调应被丢弃而不是执行");
     }

@@ -64,6 +64,12 @@ pub const TPL_IMAGE_SAVE_ERROR_PREFIX: &str = "模板图保存失败: ";
 pub const TPL_IMAGE_PREVIEW_ERROR_PREFIX: &str = "图片预览加载失败: ";
 /// 从图生成无可用参考图时的警告文案。
 pub const RULEGEN_NO_IMAGE_WARNING: &str = "请先选择一张标签图片，再从图生成";
+/// 从图生成占位弹窗标题；与 Slint 弹窗标题保持一致，Task 17 接入标题状态后由页面使用。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "P1 公开契约，与占位弹窗标题对齐，供后续阶段使用")
+)]
+pub const RULEGEN_DIALOG_TITLE: &str = "从图生成 · 规则配置";
 /// 从图生成占位弹窗正文。
 pub const RULEGEN_PLACEHOLDER_TEXT: &str = "从图生成工作台将在后续版本提供";
 
@@ -3593,9 +3599,9 @@ mod tests {
     use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
 
     use super::{
-        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_NO_IMAGE_WARNING,
-        RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, SupRelDialogMode, TPL_DELETED_TOAST,
-        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
+        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_DIALOG_TITLE,
+        RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, SupRelDialogMode,
+        TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
         TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
         apply_mode, apply_sup_rel, clear_image, complete_row_action, detail_delete_confirm,
         has_image, image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
@@ -3984,6 +3990,7 @@ mod tests {
             assert_eq!(rulegen_action(true, mode), RuleGenAction::OpenPlaceholder);
         }
         assert_eq!(RULEGEN_NO_IMAGE_WARNING, "请先选择一张标签图片，再从图生成");
+        assert_eq!(RULEGEN_DIALOG_TITLE, "从图生成 · 规则配置");
         assert_eq!(RULEGEN_PLACEHOLDER_TEXT, "从图生成工作台将在后续版本提供");
     }
 

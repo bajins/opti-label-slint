@@ -5,9 +5,12 @@
 
 use std::time::{Duration, Instant};
 
-/// 通知类型，对应 Slint 侧的 `kind` 下标（1 成功、2 警告、3 错误）。
+/// 通知类型，对应 Slint 侧的 `kind` 下标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
+    /// 普通信息。
+    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
+    Info,
     /// 成功提示。
     Success,
     /// 警告提示。
@@ -20,15 +23,17 @@ impl ToastKind {
     /// 返回该类型通知的基线展示时长（毫秒）。
     pub fn baseline_ms(self) -> u64 {
         match self {
+            ToastKind::Info => 3000,
             ToastKind::Success => 3000,
             ToastKind::Warning => 6000,
             ToastKind::Error => 8000,
         }
     }
 
-    /// 返回传给 Slint 的类型下标（1..=3，与类型色映射保持一致）。
+    /// 返回传给 Slint 的类型下标（0..=3）。
     pub fn index(self) -> i32 {
         match self {
+            ToastKind::Info => 0,
             ToastKind::Success => 1,
             ToastKind::Warning => 2,
             ToastKind::Error => 3,
@@ -172,27 +177,27 @@ mod tests {
 
     #[test]
     fn should_compute_toast_duration_by_kind_and_message_length() {
-        assert_eq!(toast_duration_ms(ToastKind::Success, "短"), 3000);
+        assert_eq!(toast_duration_ms(ToastKind::Info, "短"), 3000);
         assert_eq!(toast_duration_ms(ToastKind::Success, "ok"), 3000);
         assert_eq!(toast_duration_ms(ToastKind::Warning, "短"), 6000);
         assert_eq!(toast_duration_ms(ToastKind::Error, "短"), 8000);
 
         let ascii_40 = "a".repeat(40);
-        assert_eq!(toast_duration_ms(ToastKind::Success, &ascii_40), 6000);
-        assert_eq!(toast_duration_ms(ToastKind::Success, "12345678"), 3000);
+        assert_eq!(toast_duration_ms(ToastKind::Info, &ascii_40), 6000);
+        assert_eq!(toast_duration_ms(ToastKind::Info, "12345678"), 3000);
 
         let ascii_200 = "b".repeat(200);
         assert_eq!(toast_duration_ms(ToastKind::Error, &ascii_200), 15000);
 
         let chinese_40 = "中".repeat(40);
-        assert_eq!(toast_duration_ms(ToastKind::Success, &chinese_40), 6000);
+        assert_eq!(toast_duration_ms(ToastKind::Info, &chinese_40), 6000);
     }
 
     #[test]
     fn should_pause_and_resume_toast_countdown() {
         let t0 = Instant::now();
         let mut queue = ToastQueue::new();
-        let id = queue.push(t0, ToastKind::Success, "短");
+        let id = queue.push(t0, ToastKind::Info, "短");
         assert_eq!(id, 1);
 
         queue.pause(id, t0 + Duration::from_secs(1));
@@ -215,7 +220,7 @@ mod tests {
     fn should_dismiss_toast_by_id() {
         let now = Instant::now();
         let mut queue = ToastQueue::new();
-        let first = queue.push(now, ToastKind::Success, "一");
+        let first = queue.push(now, ToastKind::Info, "一");
         let second = queue.push(now, ToastKind::Warning, "二");
         assert_eq!(first, 1);
         assert_eq!(second, 2);

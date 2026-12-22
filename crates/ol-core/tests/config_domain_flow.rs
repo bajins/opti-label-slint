@@ -75,6 +75,11 @@ fn business_message<T: Debug>(result: Result<T, AppError>) -> String {
 }
 
 /// 构造未持久化的供应商实体。
+///
+/// 形参 `code`：供应商编码；
+/// 形参 `name`：供应商名称；
+/// 形参 `enabled`：是否启用；
+/// 形参 `remark`：备注（`None` 表示无备注）。
 fn new_sup(code: &str, name: &str, enabled: bool, remark: Option<&str>) -> OcrLabelSup {
     OcrLabelSup {
         id: 0,
@@ -90,6 +95,11 @@ fn new_sup(code: &str, name: &str, enabled: bool, remark: Option<&str>) -> OcrLa
 }
 
 /// 构造未持久化的供应商物料实体。
+///
+/// 形参 `sup_id`：所属供应商主键；
+/// 形参 `sup_mtrl_code`：供应商物料编码；
+/// 形参 `mtrl_code`：标准物料编码；
+/// 形参 `remark`：备注（`None` 表示无备注）。
 fn new_mtrl(
     sup_id: i64,
     sup_mtrl_code: &str,
@@ -112,6 +122,11 @@ fn new_mtrl(
 }
 
 /// 构造未持久化的目标字段实体。
+///
+/// 形参 `code`：字段编码；
+/// 形参 `name`：字段名称；
+/// 形参 `enabled`：是否启用；
+/// 形参 `remark`：备注（`None` 表示无备注）。
 fn new_field(code: &str, name: &str, enabled: bool, remark: Option<&str>) -> OcrLabelField {
     OcrLabelField {
         id: 0,
@@ -127,6 +142,13 @@ fn new_field(code: &str, name: &str, enabled: bool, remark: Option<&str>) -> Ocr
 }
 
 /// 构造未持久化的标签模板规则实体。
+///
+/// 形参 `target_field`：目标字段编码；
+/// 形参 `ocr_expression`：文字轨提取表达式；
+/// 形参 `escape_expression`：替换规则表达式；
+/// 形参 `qrcode_expression`：二维码轨提取表达式；
+/// 形参 `enabled`：是否启用；
+/// 形参 `remark`：备注（`None` 表示无备注）。
 fn new_rule(
     target_field: &str,
     ocr_expression: Option<&str>,
@@ -152,6 +174,8 @@ fn new_rule(
 }
 
 /// 构造未持久化的模板-供应商关联实体。
+///
+/// 形参 `sup`：待关联的已持久化供应商实体，其主键写入 `sup_id` 并填充 `sup`。
 fn new_link(sup: &OcrLabelSup) -> OcrLabelTplSup {
     OcrLabelTplSup {
         id: 0,
@@ -170,6 +194,12 @@ fn new_link(sup: &OcrLabelSup) -> OcrLabelTplSup {
 }
 
 /// 构造供应商导入数据行。
+///
+/// 形参 `row_num`：Excel 实际行号；
+/// 形参 `code`：供应商编码；
+/// 形参 `name`：供应商名称；
+/// 形参 `enabled`：是否启用；
+/// 形参 `remark`：备注文本。
 fn sup_import_row(
     row_num: usize,
     code: &str,
@@ -187,6 +217,12 @@ fn sup_import_row(
 }
 
 /// 构造供应商物料导入数据行。
+///
+/// 形参 `row_num`：Excel 实际行号；
+/// 形参 `sup_code`：供应商编码；
+/// 形参 `sup_mtrl_code`：供应商物料编码；
+/// 形参 `mtrl_code`：标准物料编码；
+/// 形参 `remark`：备注文本。
 fn mtrl_import_row(
     row_num: usize,
     sup_code: &str,
@@ -204,6 +240,8 @@ fn mtrl_import_row(
 }
 
 /// 统计供应商表记录数。
+///
+/// 形参 `pool`：测试连接池。
 fn count_suppliers(pool: &DbPool) -> i64 {
     let conn = pool.get().unwrap();
     conn.query_row("SELECT COUNT(*) FROM ocr_label_sup", [], |row| row.get(0))
@@ -211,6 +249,8 @@ fn count_suppliers(pool: &DbPool) -> i64 {
 }
 
 /// 统计供应商物料表记录数。
+///
+/// 形参 `pool`：测试连接池。
 fn count_sup_mtrl(pool: &DbPool) -> i64 {
     let conn = pool.get().unwrap();
     conn.query_row("SELECT COUNT(*) FROM ocr_label_sup_mtrl", [], |row| {
