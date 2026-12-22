@@ -28,7 +28,8 @@ use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
 use crate::pages::{
-    StartupController, factory, field, label_tpl, license, login, sup, sup_mtrl, user,
+    StartupController, database_query, factory, field, label_tpl, license, login, sup, sup_mtrl,
+    user,
 };
 use crate::session::Session;
 use crate::table;
@@ -334,6 +335,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
     field::bind(controller);
     user::bind(controller);
     label_tpl::bind(controller);
+    database_query::bind(controller);
 }
 
 /// 重置全部业务页面的 Slint 全局状态，避免重新登录时短暂显示旧会话数据。
@@ -347,6 +349,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     field::reset_page_globals(window);
     user::reset_page_globals(window);
     label_tpl::reset_page_globals(window);
+    database_query::reset_page_globals(window);
 }
 
 /// 绑定通用弹窗的界面回调：`DialogState` 全部回调与根窗口品牌双击（打开关于弹窗）。

@@ -1,27 +1,685 @@
-// 数据库查询页占位组件：显示页面标题与施工提示，后续任务替换为真实页面。
+// 数据库查询页：工具栏（刷新）+ 左侧数据表列表 + 右侧字段详情表 + 可拖拽分隔条。
+// DatabaseQueryState 承载表清单、字段详情、选中项与右键菜单状态；
+// 页面只负责渲染与转发回调，右键菜单由 Rust 侧 context_menu::ContextMenuState 驱动。
 
 import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Splitter } from "../widgets/splitter.slint";
+import { PopupMenu } from "../widgets/context_menu.slint";
+import { EllipsisText } from "../widgets/ellipsis_text.slint";
+import { MenuItem } from "../widgets/types.slint";
+
+// 数据表列表项：表名与显示文案（表名或 表名 - 备注）。
+export struct TableItem {
+    // 表名（用于选中与复制）。
+    name: string,
+    // 列表显示文案。
+    label: string,
+}
+
+// 字段详情行：与六列表头一一对应的展示文本。
+export struct ColumnRow {
+    // 字段名。
+    name: string,
+    // 数据类型。
+    data-type: string,
+    // 可空（NULL / NOT NULL）。
+    nullable: string,
+    // 主键（PK / 空串）。
+    primary-key: string,
+    // 默认值（原样）。
+    default-value: string,
+    // 备注。
+    remark: string,
+}
+
+// 数据库查询页全局状态：由 Rust 填充并响应回调。
+export global DatabaseQueryState {
+    // 数据表列表。
+    in-out property <[TableItem]> tables;
+    // 当前选中表名；空串表示未选中。
+    in-out property <string> selected-table;
+    // 当前选中表的字段详情。
+    in-out property <[ColumnRow]> columns;
+    // 字段详情六列表头（由 Rust 按固定顺序写入）。
+    in-out property <[string]> headers: ["字段名", "数据类型", "可空", "主键", "默认值", "备注"];
+    // 选中单元格行下标；-1 表示未选中。
+    in-out property <int> selected-row: -1;
+    // 选中单元格列下标；-1 表示未选中。
+    in-out property <int> selected-col: -1;
+    // 是否正在加载表清单或字段详情。
+    in-out property <bool> loading: false;
+    // 当前键盘焦点区域：0 无、1 数据表列表、2 字段详情表。
+    in-out property <int> focus-zone: 0;
+
+    // 右键菜单是否打开。
+    in-out property <bool> popup-open: false;
+    // 右键菜单来源：0 无、1 数据表、2 单元格。
+    in-out property <int> popup-kind: 0;
+    // 右键菜单项列表。
+    in-out property <[MenuItem]> popup-items;
+    // 右键菜单打开位置（页面根坐标）。
+    in-out property <length> popup-x: 0px;
+    in-out property <length> popup-y: 0px;
+    // 右键菜单当前选中项下标；-1 表示无。
+    in-out property <int> popup-selected: -1;
+
+    // 工具栏：刷新。
+    callback refresh-clicked();
+    // 选中数据表。
+    callback table-selected(string);
+    // 选中字段详情单元格。
+    callback cell-selected(int, int);
+    // 数据表右键请求（打开「复制表名」菜单）。
+    callback copy-table-requested();
+    // 单元格右键请求（打开「复制」菜单）。
+    callback copy-cell-requested(int, int);
+    // 右键菜单激活指定项。
+    callback popup-select(int);
+    // 右键菜单键盘上下移动。
+    callback popup-move(int);
+    // 关闭右键菜单。
+    callback popup-close();
+    // 列表或表格焦点域 Ctrl+C。
+    callback key-copy();
+}
+
+// 表头单元格：按权重与水平拉伸铺满列宽，超出省略并提供提示。
+component HeaderCell inherits Rectangle {
+    // 表头文案。
+    in property <string> title;
+    // 列宽权重。
+    in property <float> weight: 1;
+    // 水平对齐：0 左、1 中。
+    in property <int> align: 0;
+
+    horizontal-stretch: root.weight;
+    min-width: 32px;
+    clip: true;
+    background: transparent;
+
+    EllipsisText {
+        x: 8px;
+        y: 0;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.title;
+        color: Theme.muted;
+        font-size: Theme.font-size-md;
+        align: root.align;
+    }
+}
+
+// 字段详情数据单元格：可点击选中、右键打开复制菜单，选中时高亮并在焦点域聚焦时显示焦点环。
+component DataCell inherits Rectangle {
+    // 展示文本。
+    in property <string> value;
+    // 无障碍标签（列标题 + 文本）。
+    in property <string> label;
+    // 列宽权重。
+    in property <float> weight: 1;
+    // 水平对齐：0 左、1 中。
+    in property <int> align: 0;
+    // 是否选中。
+    in property <bool> selected: false;
+    // 是否显示焦点环。
+    in property <bool> focus-ring: false;
+    // 点击选中。
+    callback clicked();
+    // 右键请求打开菜单，参数为指针相对窗口的绝对坐标。
+    callback context-menu(length, length);
+
+    horizontal-stretch: root.weight;
+    min-width: 32px;
+    clip: true;
+    background: root.selected ? Theme.primary.with-alpha(0.12) : (cell-touch.has-hover ? Theme.surface : transparent);
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    EllipsisText {
+        x: 8px;
+        y: 0;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.value;
+        color: root.selected ? Theme.primary : Theme.text;
+        font-size: Theme.font-size-md;
+        align: root.align;
+    }
+
+    if root.focus-ring : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        background: transparent;
+        border-width: 2px;
+        border-color: Theme.primary;
+        border-radius: Theme.radius-md;
+        accessible-role: none;
+    }
+
+    cell-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.context-menu(
+                    cell-touch.absolute-position.x + cell-touch.mouse-x,
+                    cell-touch.absolute-position.y + cell-touch.mouse-y
+                );
+            }
+        }
+    }
+}
 
 export component DatabaseQueryPage inherits Rectangle {
+    // 焦点区域镜像：用于绘制列表/表格焦点环并同步全局 focus-zone。
+    property <bool> list-focused: list-scope.has-focus;
+    property <bool> table-focused: table-scope.has-focus;
+
+    changed list-focused => {
+        if (root.list-focused) {
+            DatabaseQueryState.focus-zone = 1;
+        }
+    }
+    changed table-focused => {
+        if (root.table-focused) {
+            DatabaseQueryState.focus-zone = 2;
+        }
+    }
+
+    // 把指针绝对坐标换算为页面根坐标并打开数据表右键菜单。
+    // pointer_x/pointer_y 为指针相对窗口的绝对坐标；name 为右键命中的数据表名。
+    function open-table-menu(name: string, pointer_x: length, pointer_y: length) {
+        list-scope.focus();
+        DatabaseQueryState.popup-x = pointer_x - root.absolute-position.x;
+        DatabaseQueryState.popup-y = pointer_y - root.absolute-position.y;
+        DatabaseQueryState.table-selected(name);
+        DatabaseQueryState.copy-table-requested();
+    }
+
+    // 把指针绝对坐标换算为页面根坐标并打开单元格右键菜单。
+    // row/col 为右键命中的单元格下标；pointer_x/pointer_y 为指针相对窗口的绝对坐标。
+    function open-cell-menu(row: int, col: int, pointer_x: length, pointer_y: length) {
+        table-scope.focus();
+        DatabaseQueryState.popup-x = pointer_x - root.absolute-position.x;
+        DatabaseQueryState.popup-y = pointer_y - root.absolute-position.y;
+        DatabaseQueryState.copy-cell-requested(row, col);
+    }
+
+    // 菜单打开时处理键盘上下移动、回车激活与 Esc 关闭；返回 true 表示按键已被消费。
+    // key 为按键文本（Key.UpArrow 等特殊键常量或普通字符）。
+    function handle-popup-key(key: string) -> bool {
+        if (!DatabaseQueryState.popup-open) {
+            return false;
+        }
+        if (key == Key.UpArrow) {
+            DatabaseQueryState.popup-move(-1);
+            return true;
+        }
+        if (key == Key.DownArrow) {
+            DatabaseQueryState.popup-move(1);
+            return true;
+        }
+        if (key == Key.Return || key == Key.Space) {
+            DatabaseQueryState.popup-select(DatabaseQueryState.popup-selected);
+            return true;
+        }
+        if (key == Key.Escape) {
+            DatabaseQueryState.popup-close();
+            return true;
+        }
+        return false;
+    }
+
+    width: 100%;
+    height: 100%;
     background: Theme.bg;
 
     VerticalLayout {
-        alignment: center;
+        padding: 12px;
         spacing: 8px;
 
-        Text {
-            text: "数据库查询";
-            color: Theme.text;
-            font-size: 20px;
-            font-weight: 600;
-            horizontal-alignment: center;
+        // 顶部工具栏：仅刷新（描边按钮）。
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            Button {
+                text: "刷新";
+                variant: 2;
+                small: true;
+                enabled: !DatabaseQueryState.loading;
+                clicked => {
+                    DatabaseQueryState.refresh-clicked();
+                }
+            }
         }
 
-        Text {
-            text: "页面施工中";
-            color: Theme.muted;
-            font-size: Theme.font-size-md;
-            horizontal-alignment: center;
+        // 主体：左侧数据表 + 右侧字段详情 + 可拖拽分隔条。
+        split-root := Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            // 左右分栏比例（左栏占比），初始 0.3 并按左侧最小 280px 钳制。
+            property <float> split-ratio: 0.3;
+            // 左侧最小 280px 折算的比例下限。
+            property <float> min-left-ratio: self.width > 286px ? 280 / (self.width / 1px - 6) : 0.1;
+
+            // 容器宽度变化时把比例抬升到最小比例，保证左侧面板不窄于 280px。
+            changed width => {
+                let minimum = clamp(split-root.min-left-ratio, 0.1, 0.9);
+                if (split-root.split-ratio < minimum) {
+                    split-root.split-ratio = minimum;
+                }
+            }
+
+            // 左侧：数据表列表。
+            left-panel := Rectangle {
+                x: 0;
+                y: 0;
+                width: (split-root.width - 6px) * split-root.split-ratio;
+                height: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "数据表";
+                        color: Theme.primary;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        accessible-role: text;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg;
+                        border-width: root.list-focused ? 2px : 1px;
+                        border-color: root.list-focused ? Theme.primary : Theme.border;
+                        border-radius: Theme.radius-md;
+                        clip: true;
+                        accessible-role: list;
+                        accessible-label: "数据表列表";
+
+                        list-scope := FocusScope {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+
+                            key-pressed(event) => {
+                                if (root.handle-popup-key(event.text)) {
+                                    return accept;
+                                }
+                                if (event.modifiers.control && event.text == "c") {
+                                    DatabaseQueryState.key-copy();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            list-flick := Flickable {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                interactive: true;
+                                content-width: self.width;
+                                content-height: list-content.preferred-height;
+
+                                list-content := VerticalLayout {
+                                    width: list-flick.width;
+                                    spacing: 0px;
+
+                                    for item[index] in DatabaseQueryState.tables : Rectangle {
+                                        height: Theme.row-height;
+                                        background: item.name == DatabaseQueryState.selected-table
+                                            ? Theme.primary.with-alpha(0.12)
+                                            : (row-touch.has-hover ? Theme.surface : transparent);
+
+                                        accessible-role: list-item;
+                                        accessible-label: item.label;
+                                        accessible-action-default => {
+                                            list-scope.focus();
+                                            DatabaseQueryState.table-selected(item.name);
+                                        }
+
+                                        EllipsisText {
+                                            x: 10px;
+                                            y: 0;
+                                            width: parent.width - 20px;
+                                            height: parent.height;
+                                            text: item.label;
+                                            color: item.name == DatabaseQueryState.selected-table ? Theme.primary : Theme.text;
+                                            font-size: Theme.font-size-md;
+                                            align: 0;
+                                        }
+
+                                        row-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                list-scope.focus();
+                                                DatabaseQueryState.table-selected(item.name);
+                                            }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                    root.open-table-menu(
+                                                        item.name,
+                                                        row-touch.absolute-position.x + row-touch.mouse-x,
+                                                        row-touch.absolute-position.y + row-touch.mouse-y
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 空态/加载态占位：列表为空时显示。
+                        if DatabaseQueryState.tables.length == 0 : Text {
+                            text: DatabaseQueryState.loading ? "加载中..." : "暂无数据表";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-md;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+
+            // 右侧：字段详情六列表格。
+            right-panel := Rectangle {
+                x: left-panel.width + 6px;
+                y: 0;
+                width: split-root.width - left-panel.width - 6px;
+                height: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "字段详情";
+                        color: Theme.primary;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        accessible-role: text;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg;
+                        border-width: root.table-focused ? 2px : 1px;
+                        border-color: root.table-focused ? Theme.primary : Theme.border;
+                        border-radius: Theme.radius-md;
+                        clip: true;
+                        accessible-role: table;
+                        accessible-label: "字段详情表格";
+
+                        table-scope := FocusScope {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+
+                            key-pressed(event) => {
+                                if (root.handle-popup-key(event.text)) {
+                                    return accept;
+                                }
+                                if (event.modifiers.control && event.text == "c") {
+                                    DatabaseQueryState.key-copy();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            VerticalLayout {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                spacing: 0px;
+
+                                // 表头：六列标题由 Rust 按固定顺序写入。
+                                Rectangle {
+                                    height: Theme.row-height;
+                                    background: Theme.surface;
+
+                                    HorizontalLayout {
+                                        x: 0;
+                                        y: 0;
+                                        width: 100%;
+                                        height: 100%;
+                                        spacing: 0px;
+
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[0];
+                                            weight: 3;
+                                        }
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[1];
+                                            weight: 3;
+                                        }
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[2];
+                                            weight: 2;
+                                            align: 1;
+                                        }
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[3];
+                                            weight: 2;
+                                            align: 1;
+                                        }
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[4];
+                                            weight: 3;
+                                        }
+                                        HeaderCell {
+                                            title: DatabaseQueryState.headers[5];
+                                            weight: 3;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: Theme.border;
+                                        accessible-role: none;
+                                    }
+                                }
+
+                                // 数据区：纵向滚动，行内六列与表头同权重对齐。
+                                table-body := Rectangle {
+                                    vertical-stretch: 1;
+                                    background: Theme.bg;
+
+                                    table-flick := Flickable {
+                                        x: 0;
+                                        y: 0;
+                                        width: 100%;
+                                        height: 100%;
+                                        interactive: true;
+                                        content-width: self.width;
+                                        content-height: rows-layout.preferred-height;
+
+                                        rows-layout := VerticalLayout {
+                                            width: table-flick.width;
+                                            spacing: 0px;
+
+                                            for row[row-index] in DatabaseQueryState.columns : Rectangle {
+                                                height: Theme.row-height;
+                                                background: Math.mod(row-index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent;
+
+                                                HorizontalLayout {
+                                                    x: 0;
+                                                    y: 0;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    spacing: 0px;
+
+                                                    DataCell {
+                                                        value: row.name;
+                                                        label: "字段名：" + row.name;
+                                                        weight: 3;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 0;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 0;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 0);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 0, px, py);
+                                                        }
+                                                    }
+                                                    DataCell {
+                                                        value: row.data-type;
+                                                        label: "数据类型：" + row.data-type;
+                                                        weight: 3;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 1;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 1;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 1);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 1, px, py);
+                                                        }
+                                                    }
+                                                    DataCell {
+                                                        value: row.nullable;
+                                                        label: "可空：" + row.nullable;
+                                                        weight: 2;
+                                                        align: 1;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 2;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 2;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 2);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 2, px, py);
+                                                        }
+                                                    }
+                                                    DataCell {
+                                                        value: row.primary-key;
+                                                        label: "主键：" + row.primary-key;
+                                                        weight: 2;
+                                                        align: 1;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 3;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 3;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 3);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 3, px, py);
+                                                        }
+                                                    }
+                                                    DataCell {
+                                                        value: row.default-value;
+                                                        label: "默认值：" + row.default-value;
+                                                        weight: 3;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 4;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 4;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 4);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 4, px, py);
+                                                        }
+                                                    }
+                                                    DataCell {
+                                                        value: row.remark;
+                                                        label: "备注：" + row.remark;
+                                                        weight: 3;
+                                                        selected: DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 5;
+                                                        focus-ring: root.table-focused && DatabaseQueryState.selected-row == row-index && DatabaseQueryState.selected-col == 5;
+                                                        clicked => {
+                                                            table-scope.focus();
+                                                            DatabaseQueryState.cell-selected(row-index, 5);
+                                                        }
+                                                        context-menu(px, py) => {
+                                                            root.open-cell-menu(row-index, 5, px, py);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 空态/加载态占位：无字段时覆盖数据区显示。
+                                    if DatabaseQueryState.columns.length == 0 : Text {
+                                        text: DatabaseQueryState.loading ? "加载中..." : "请选择数据表";
+                                        color: Theme.muted;
+                                        font-size: Theme.font-size-md;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        accessible-role: text;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 分隔条：铺满主体容器，按 split-ratio 定位并支持拖拽与键盘左右微调。
+            splitter := Splitter {
+                width: 100%;
+                height: 100%;
+                direction: 0;
+                ratio <=> split-root.split-ratio;
+                ratio-changed(ratio) => {
+                    let minimum = clamp(split-root.min-left-ratio, 0.1, 0.9);
+                    if (ratio < minimum) {
+                        split-root.split-ratio = minimum;
+                    }
+                }
+            }
+        }
+    }
+
+    // 右键菜单浮层：作为页面根最后一个子元素铺满全页，按记录坐标定位并钳制。
+    // 菜单项、选中项与显隐均由 Rust ContextMenuState 经 DatabaseQueryState 驱动。
+    if DatabaseQueryState.popup-open : PopupMenu {
+        auto-focus: false;
+        x: DatabaseQueryState.popup-x;
+        y: DatabaseQueryState.popup-y;
+        items: DatabaseQueryState.popup-items;
+        selected: DatabaseQueryState.popup-selected;
+        select(index) => {
+            DatabaseQueryState.popup-select(index);
+        }
+        close => {
+            DatabaseQueryState.popup-close();
         }
     }
 }

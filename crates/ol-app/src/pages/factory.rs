@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::nav::PageId;
 use crate::page_host::PageController;
-use crate::pages::{StartupController, field, label_tpl, sup, sup_mtrl, user};
+use crate::pages::{StartupController, database_query, field, label_tpl, sup, sup_mtrl, user};
 
 /// 按页面标识创建页面控制器。
 ///
@@ -22,6 +22,7 @@ pub fn create(controller: &Rc<StartupController>, page: PageId) -> Option<Rc<dyn
         PageId::OcrLabelField => Some(field::create(controller)),
         PageId::OcrLabelTpl => Some(label_tpl::create(controller)),
         PageId::UserManage => Some(user::create(controller)),
+        PageId::DatabaseQuery => Some(database_query::create(controller)),
         _ => None,
     }
 }
