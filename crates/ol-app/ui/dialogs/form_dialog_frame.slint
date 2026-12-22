@@ -6,8 +6,11 @@
 // 焦点域/FocusScope 内，并在实例上设置 x/y 居中：
 //   frame := FormDialogFrame { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; ... }
 // 具体弹窗约定：
-// - 根 FocusScope 以 Tab/Backtab 焦点循环按声明顺序调用各输入控件 take-focus()，
-//   最后通过 frame.focus-item(0) / frame.focus-item(1) 聚焦本框架的主/次按钮；
+// - 根 FocusScope 用 capture-key-pressed 实现 Tab 焦点循环，按声明顺序调用各输入控件
+//   take-focus()，最后通过 frame.focus-item(0) / frame.focus-item(1) 聚焦本框架主/次按钮；
+// - Tab 循环必须同时判断 Key.Tab 与 Key.Backtab：Windows 上 Shift+Tab 以
+//   Key.Tab + event.modifiers.shift 到达，反向条件为
+//   `event.text == Key.Backtab || event.modifiers.shift`（不要只判断 Key.Backtab）；
 // - init 中调用 frame.take-focus() 设置初始焦点；
 // - 单行 Input.accepted 调用 frame.default-action()，与 Enter 默认动作保持一致。
 

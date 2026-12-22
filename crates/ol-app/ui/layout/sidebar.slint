@@ -149,10 +149,20 @@ export component Sidebar inherits Rectangle {
         padding: 12px;
         spacing: 8px;
 
-        // 品牌区：32px Logo + 应用名；双击打开关于弹窗。
+        // 品牌区：32px Logo + 应用名；双击打开关于弹窗，键盘聚焦后 Enter/Space 等价触发。
         brand := Rectangle {
             height: 40px;
             background: transparent;
+            border-radius: Theme.radius-md;
+            border-width: brand-focus.has-focus ? 2px : 0px;
+            border-color: Theme.primary;
+
+            accessible-role: button;
+            accessible-label: "关于 " + root.app-name;
+            accessible-action-default => {
+                root.brand-double-clicked();
+            }
+            forward-focus: brand-focus;
 
             HorizontalLayout {
                 width: 100%;
@@ -187,11 +197,27 @@ export component Sidebar inherits Rectangle {
                 }
             }
 
-            // 双击手势层：仅响应双击，不影响单行文本的显示。
+            // 键盘激活层：Tab 聚焦品牌区后 Enter/Space 打开关于弹窗。
+            brand-focus := FocusScope {
+                x: 0;
+                y: 0;
+                width: 0;
+                height: 0;
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == Key.Space {
+                        root.brand-double-clicked();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            // 双击手势层：仅响应双击，不影响单行文本的显示；同时把焦点移入品牌区。
             brand-touch := TouchArea {
                 width: 100%;
                 height: 100%;
                 double-clicked => {
+                    brand-focus.focus();
                     root.brand-double-clicked();
                 }
             }

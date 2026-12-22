@@ -321,6 +321,12 @@ impl DialogUiState {
             pending_confirm: None,
         }
     }
+
+    /// 清空弹窗栈并丢弃挂起的确认回调（会话结束或授权到期时调用）。
+    pub fn reset(&mut self) {
+        self.stack.clear();
+        self.pending_confirm = None;
+    }
 }
 
 #[cfg(test)]
@@ -448,5 +454,24 @@ mod tests {
         let state = DialogUiState::new();
         assert!(state.stack.is_empty());
         assert!(state.pending_confirm.is_none());
+    }
+
+    #[test]
+    fn should_reset_dialog_ui_state_clearing_stack_and_pending_confirm() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut state = DialogUiState::new();
+        state.stack.push(DialogLayer::About);
+        state.stack.push(DialogLayer::Message);
+        let executed = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&executed);
+        state.pending_confirm = Some(Box::new(move |_| flag.set(true)));
+
+        state.reset();
+
+        assert!(state.stack.is_empty());
+        assert!(state.pending_confirm.is_none());
+        assert!(!executed.get(), "挂起的确认回调应被丢弃而不是执行");
     }
 }

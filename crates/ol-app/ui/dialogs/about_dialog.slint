@@ -43,13 +43,19 @@ export component AboutDialog inherits Rectangle {
         accessible-role: region;
         accessible-label: "关于";
 
+        // 捕获阶段拦截 Tab/Shift+Tab：Windows 上 Shift+Tab 以 Key.Tab + modifiers.shift 到达，
+        // 与 Key.Backtab 一并处理，焦点始终保持在关闭按钮上。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close-button.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+
         key-pressed(event) => {
             if event.text == Key.Escape || event.text == Key.Return {
                 DialogState.about-close();
-                return accept;
-            }
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                close-button.take-focus();
                 return accept;
             }
             return reject;

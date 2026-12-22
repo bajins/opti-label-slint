@@ -95,9 +95,13 @@ pub fn build_about_info(
     validator: &LicenseValidator,
     rust_version: &str,
 ) -> AboutInfo {
-    // 先执行授权与试用判定：is_trial_active 可能记录首次启动时间并置位粘性回拨标记。
+    // 先判定正式授权；仅未正式有效时再探测试用，避免正式授权触发试用记录/回拨判定副作用。
     let valid = validator.is_valid();
-    let trial_active = validator.is_trial_active();
+    let trial_active = if valid {
+        false
+    } else {
+        validator.is_trial_active()
+    };
     let rollback = validator.is_clock_rollback_detected();
 
     let expiry = if rollback {
@@ -137,12 +141,18 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
 
-    use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+    use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, Utc};
     use ol_core::config;
+    use ol_core::crypto::b64_encode;
     use ol_core::dbpass::DbPassStore;
+    use ol_core::license::generate_license;
     use ol_core::license_service::{Clock, LicenseValidator, TrialStore};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use rsa::PrivateKey;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
 
     use super::{
         build_about_info, first_install_text, format_timestamp, license_status_text,
@@ -212,6 +222,24 @@ mod tests {
         NaiveDate::from_ymd_opt(year, month, day)
             .and_then(|date| date.and_hms_opt(hour, minute, second))
             .expect("测试日期字面量应合法")
+    }
+
+    /// 生成一次 RSA-2048 测试密钥对，返回 PKCS#8 私钥 DER 与公钥 Base64。
+    fn test_keypair() -> &'static (Vec<u8>, String) {
+        static KEYPAIR: OnceLock<(Vec<u8>, String)> = OnceLock::new();
+        KEYPAIR.get_or_init(|| {
+            let mut rng = StdRng::seed_from_u64(7);
+            let private = PrivateKey::new(&mut rng, 2048).unwrap();
+            let private_der = private.to_pkcs8_der().unwrap().as_bytes().to_vec();
+            let public_b64 = b64_encode(
+                private
+                    .to_public_key()
+                    .to_public_key_der()
+                    .unwrap()
+                    .as_bytes(),
+            );
+            (private_der, public_b64)
+        })
     }
 
     #[test]
@@ -323,5 +351,68 @@ mod tests {
 
         remove_temp_dir(&dir);
         remove_temp_dir(&rollback_dir);
+    }
+
+    #[test]
+    fn should_skip_trial_probe_for_valid_license_and_format_expiry_in_local_time() {
+        let dir = temp_dir();
+        let now = dt(2026, 12, 21, 10, 15, 0);
+        let (private_der, public_b64) = test_keypair();
+        let fingerprint = b64_encode(
+            concat!(
+                r#"{"cpu":"cpu-1","baseboard":"baseboard-1","system":"system-1","#,
+                r#""bios":"bios-1","mac":"mac-1","disk":"disk-1"}"#
+            )
+            .as_bytes(),
+        );
+        // 2100-01-01T00:00:00Z，远晚于固定时钟。
+        let expires_epoch = 4_102_444_800_i64;
+        let license = generate_license(
+            &fingerprint,
+            1,
+            expires_epoch,
+            1_700_000_000,
+            None,
+            private_der.as_slice(),
+        )
+        .unwrap();
+        let store = Arc::new(MemoryTrialStore::default());
+        // 若误调用 is_trial_active，会因未来启动时间置位回拨标记并改变授权状态。
+        store.set("last_boot_time", "2026-12-22T10:15:00");
+        let validator = LicenseValidator::new_with_pubkey(
+            dir.join("license.lic"),
+            DbPassStore::new(dir.join(".dbpass")),
+            store.clone(),
+            Arc::new(FixedClock { now }),
+            public_b64.clone(),
+        )
+        .with_fingerprint(fingerprint);
+        assert!(validator.activate_license(&license));
+
+        let info = build_about_info(&config::defaults(), &validator, "rustc formal");
+
+        assert_eq!(info.app_name, "图码通");
+        assert_eq!(info.version, "v1.0.0");
+        assert_eq!(info.license_status, "正式授权");
+        let expiry = DateTime::<Utc>::from_timestamp(expires_epoch, 0).unwrap();
+        let expected_local = expiry
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        assert_eq!(
+            info.expiry, expected_local,
+            "正式授权到期时间应由 UTC 转为本地时间"
+        );
+        assert_eq!(info.first_install, "—", "正式授权不应写入首次启动时间");
+        assert_eq!(info.rust_version, "rustc formal");
+        assert_eq!(store.get("first_install_date"), None);
+        assert_eq!(
+            store.get("last_boot_time").as_deref(),
+            Some("2026-12-22T10:15:00")
+        );
+        assert!(!validator.is_clock_rollback_detected());
+        assert!(!dir.join(".dbpass").exists());
+
+        remove_temp_dir(&dir);
     }
 }

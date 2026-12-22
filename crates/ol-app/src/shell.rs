@@ -24,7 +24,7 @@ use crate::app::{
 };
 use crate::context::AppContext;
 use crate::countdown::{self, CountdownLevel, header_countdown};
-use crate::dialog::{DialogConfirmCallback, DialogLayer, MessageSpec};
+use crate::dialog::{DialogConfirmCallback, DialogLayer, DialogUiState, MessageSpec};
 use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::pages::{StartupController, license, login};
@@ -282,6 +282,39 @@ pub fn close_top_dialog(controller: &Rc<StartupController>) {
     window.global::<DialogState>().set_kind(kind);
 }
 
+/// 会话结束时的弹窗纯逻辑清理：清空弹窗栈与挂起确认回调，并复位图片预览状态。
+///
+/// 形参 `dialogs`：弹窗界面状态；
+/// 形参 `preview`：图片预览缩放与平移状态。
+fn reset_dialog_state(dialogs: &mut DialogUiState, preview: &mut PreviewState) {
+    dialogs.reset();
+    *preview = PreviewState::new();
+}
+
+/// 重置全部通用弹窗界面状态：清理弹窗栈、挂起确认回调与预览状态，并同步 Slint 侧状态。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn reset_dialogs(controller: &StartupController) {
+    reset_dialog_state(
+        &mut controller.dialogs.borrow_mut(),
+        &mut controller.preview_state.borrow_mut(),
+    );
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let state = window.global::<DialogState>();
+    state.set_kind(0);
+    // 释放已加载图片并复位缩放/偏移，避免下一次会话短暂显示旧预览。
+    state.set_preview_image(Image::default());
+    state.set_preview_image_width(0.0);
+    state.set_preview_image_height(0.0);
+    state.set_image_path("".into());
+    state.set_image_title("".into());
+    state.set_preview_zoom(1.0);
+    state.set_preview_offset_x(0.0);
+    state.set_preview_offset_y(0.0);
+}
+
 /// 打开通用消息弹窗。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -525,6 +558,8 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    // 新会话从干净的弹窗状态开始：旧会话弹窗与挂起回调不得带入新会话。
+    reset_dialogs(controller);
 
     // 默认页为识别中心；每次登录重建会话状态与页面缓存。
     {
@@ -775,6 +810,7 @@ fn enforce_expiry(controller: &Rc<StartupController>) {
     controller.reset_session_epoch();
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
+    reset_dialogs(controller);
     reset_shell_properties(&window);
     // 授权到期时恢复可能隐藏在托盘中的主窗口。
     show_main_window(&window);
@@ -792,6 +828,7 @@ fn logout_to_login(controller: &Rc<StartupController>) {
     controller.reset_session_epoch();
     *controller.shell.borrow_mut() = logout(&controller.context);
     controller.nav_expanded.borrow_mut().clear();
+    reset_dialogs(controller);
     reset_shell_properties(&window);
     // 登录页沿用现有试用模式状态，试用进入时仍显示返回许可证激活页的箭头。
     login::show(controller);
@@ -861,11 +898,15 @@ fn log_path() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::RwLock;
 
     use ol_core::model::{Role, User};
 
-    use super::{ShellState, reset_session};
+    use super::{ShellState, reset_dialog_state, reset_session};
+    use crate::dialog::{DialogLayer, DialogUiState};
+    use crate::image_preview::PreviewState;
     use crate::nav::PageId;
     use crate::session::Session;
 
@@ -933,6 +974,27 @@ mod tests {
         assert!(state.select_page(PageId::SystemConfig));
 
         assert_eq!(state.current_page, Some(PageId::SystemConfig));
+    }
+
+    #[test]
+    fn should_reset_dialogs_and_preview_state_on_session_reset() {
+        let mut dialogs = DialogUiState::new();
+        dialogs.stack.push(DialogLayer::SupForm);
+        dialogs.stack.push(DialogLayer::Message);
+        let confirm_executed = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&confirm_executed);
+        dialogs.pending_confirm = Some(Box::new(move |_| flag.set(true)));
+        let mut preview = PreviewState::new();
+        preview.zoom = 2.5;
+        preview.offset_x = 12.0;
+        preview.offset_y = -8.0;
+
+        reset_dialog_state(&mut dialogs, &mut preview);
+
+        assert!(dialogs.stack.is_empty());
+        assert!(dialogs.pending_confirm.is_none());
+        assert!(!confirm_executed.get(), "挂起的确认回调应被丢弃而不是执行");
+        assert_eq!(preview, PreviewState::new());
     }
 
     #[test]

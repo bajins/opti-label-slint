@@ -200,8 +200,9 @@ export component MessageDialog inherits Rectangle {
                 }
 
                 // 底部按钮行：左侧详情折叠按钮、中间弹性空白、右侧主按钮与取消按钮。
+                // 使用 start 对齐配合 stretch 空白，避免 end 对齐压缩弹性空白导致详情按钮贴向右侧。
                 HorizontalLayout {
-                    alignment: end;
+                    alignment: start;
                     spacing: root.has-cancel ? 8px : 0px;
                     cross-axis-alignment: center;
 

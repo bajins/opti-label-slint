@@ -819,7 +819,7 @@ export component AppWindow inherits Window {
             }
             RuleGenPlaceholderDialog {
             }
-            FormDialogFrame {
+            frame := FormDialogFrame {
                 title: "probe";
                 error-text: "probe";
                 confirm => {
@@ -834,6 +834,9 @@ export component AppWindow inherits Window {
                 Input {
                     text: "probe";
                     read-only: true;
+                    accepted => {
+                        frame.default-action();
+                    }
                 }
             }
         }

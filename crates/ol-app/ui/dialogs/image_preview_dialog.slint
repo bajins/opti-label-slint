@@ -25,13 +25,19 @@ export component ImagePreviewDialog inherits Rectangle {
         accessible-role: region;
         accessible-label: DialogState.image-title;
 
+        // 捕获阶段拦截 Tab/Shift+Tab：Windows 上 Shift+Tab 以 Key.Tab + modifiers.shift 到达，
+        // 与 Key.Backtab 一并处理，焦点始终保持在头部关闭按钮上。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close-button.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+
         key-pressed(event) => {
             if event.text == Key.Escape {
                 // 持久弹窗：Esc 不关闭，吞掉以免触发全屏退出等底层快捷键。
-                return accept;
-            }
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                close-button.take-focus();
                 return accept;
             }
             return reject;

@@ -16,13 +16,19 @@ export component RuleGenPlaceholderDialog inherits Rectangle {
         accessible-role: region;
         accessible-label: "从图生成 · 规则配置";
 
+        // 捕获阶段拦截 Tab/Shift+Tab：Windows 上 Shift+Tab 以 Key.Tab + modifiers.shift 到达，
+        // 与 Key.Backtab 一并处理，焦点始终保持在关闭按钮上。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                close-button.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+
         key-pressed(event) => {
             if event.text == Key.Escape || event.text == Key.Return {
                 DialogState.rulegen-close();
-                return accept;
-            }
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                close-button.take-focus();
                 return accept;
             }
             return reject;
