@@ -6,8 +6,9 @@
 //! 设计意图：REST/WebSocket/文件夹监控等全部识别入口复用同一份查库、读盘、
 //! 容错与归档逻辑，避免各入口行为漂移。
 
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::path::{Component, Path, PathBuf, absolute};
 use std::sync::Arc;
 
 use r2d2::PooledConnection;
@@ -92,16 +93,24 @@ impl OcrImageService {
             return Some(image_path.to_owned());
         };
         let target = Self::resolve_unique(&archive_dir.join(file_name));
-        if let Err(error) =
-            fs::create_dir_all(&archive_dir).and_then(|()| fs::rename(source, &target))
-        {
+        if let Err(error) = fs::create_dir_all(&archive_dir) {
             // 归档为可选辅助操作，失败时回退按原路径识别，不中断核心识别流程。
-            // `fs::rename` 在 Windows 上按 `MoveFileEx` 覆盖语义移动；目标已由
-            // `resolve_unique` 保证唯一，因此不会覆盖既有归档文件。
             error!("归档失败,按原路径识别: {}: {error}", source.display());
             return Some(absolute_text(source).unwrap_or_else(|| image_path.to_owned()));
         }
-        Some(absolute_text(&target).unwrap_or_else(|| image_path.to_owned()))
+        match move_file(source, &target) {
+            Ok(()) => Some(absolute_text(&target).unwrap_or_else(|| image_path.to_owned())),
+            // 目标已存在（序号耗尽或并发创建）：不覆盖既有文件，按原路径继续识别。
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                warn!("归档目标已存在,跳过归档: {}", target.display());
+                Some(absolute_text(source).unwrap_or_else(|| image_path.to_owned()))
+            }
+            Err(error) => {
+                // `move_file` 内部已处理跨卷复制+删除，此处仅剩其他 IO 故障。
+                error!("归档失败,按原路径识别: {}: {error}", source.display());
+                Some(absolute_text(source).unwrap_or_else(|| image_path.to_owned()))
+            }
+        }
     }
 
     /// 解析当前配置的归档目录，归档落盘与读盘回退共用。
@@ -297,6 +306,58 @@ impl OcrImageService {
     }
 }
 
+/// 将源文件移动到目标路径，跨卷时回退复制+删除。
+///
+/// 形参 `source`：源文件路径；
+/// 形参 `target`：目标文件路径。
+fn move_file(source: &Path, target: &Path) -> io::Result<()> {
+    move_file_with(source, target, |source, target| fs::rename(source, target))
+}
+
+/// 以可注入的重命名实现移动文件；目标已存在时拒绝覆盖。
+///
+/// 对齐 Java `Files.move` 不带 `REPLACE_EXISTING` 的语义：目标先以 `create_new`
+/// 原子占位，并发场景下只有一个调用能取得目标名；随后优先重命名，跨卷失败
+/// （`CrossesDevices`）时把源内容复制到已占位目标再删除源文件。
+///
+/// 形参 `source`：源文件路径；
+/// 形参 `target`：目标文件路径；
+/// 形参 `rename`：重命名实现，生产使用 `fs::rename`，测试注入模拟跨卷错误。
+fn move_file_with<F>(source: &Path, target: &Path, rename: F) -> io::Result<()>
+where
+    F: FnOnce(&Path, &Path) -> io::Result<()>,
+{
+    // 原子占位：目标已存在（含序号耗尽或并发创建）时直接失败，绝不覆盖。
+    let mut placeholder = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    match rename(source, target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+            // 跨卷：目标卷上无法重命名，改为复制到占位文件后删除源文件。
+            let copied = File::open(source).and_then(|mut reader| {
+                io::copy(&mut reader, &mut placeholder)?;
+                placeholder.sync_all()
+            });
+            drop(placeholder);
+            match copied {
+                Ok(()) => fs::remove_file(source),
+                Err(error) => {
+                    // 复制中途失败时清理占位文件，避免残留半截归档。
+                    let _ = fs::remove_file(target);
+                    Err(error)
+                }
+            }
+        }
+        Err(error) => {
+            drop(placeholder);
+            let _ = fs::remove_file(target);
+            Err(error)
+        }
+    }
+}
+
 /// 读取普通文件全部字节；不存在、非普通文件或读取失败返回 `None`（失败记 `warn!`）。
 ///
 /// 形参 `path`：图片文件路径。
@@ -317,17 +378,17 @@ fn read_bytes_from_file(path: &Path) -> Option<Vec<u8>> {
 ///
 /// 形参 `path`：待转换的路径。
 fn absolute_text(path: &Path) -> Option<String> {
-    std::path::absolute(path)
+    absolute(path)
         .ok()
-        .map(|absolute| absolute.to_string_lossy().into_owned())
+        .map(|absolute_path| absolute_path.to_string_lossy().into_owned())
 }
 
 /// 将路径绝对化并按 `.`/`..` 做纯词法归一；不解析符号链接。
 ///
 /// 形参 `path`：待归一的路径。
 fn absolute_normalized(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    Some(normalize_lexically(&absolute))
+    let absolute_path = absolute(path).ok()?;
+    Some(normalize_lexically(&absolute_path))
 }
 
 /// 纯词法归一：去除 `.`，把 `..` 回退到上一级；绝对路径在根目录之上的 `..` 忽略。
@@ -353,12 +414,13 @@ fn normalize_lexically(path: &Path) -> PathBuf {
 mod tests {
     use std::fmt::Debug;
     use std::fs;
+    use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::{LoadedImage, OcrImageService};
+    use super::{LoadedImage, OcrImageService, move_file, move_file_with};
     use crate::error::{AppError, BusinessCode};
     use crate::model::ocr::{LogStatus, OcrLog};
     use crate::service::ocr_log::OcrLogService;
@@ -858,6 +920,63 @@ mod tests {
         drop(config);
         drop(pool);
         cleanup_database(&db_dir);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_fall_back_to_copy_delete_when_move_crosses_devices() {
+        let dir = temp_dir("cross-device");
+        let source = dir.join("src.png");
+        fs::write(&source, [1, 2, 3]).unwrap();
+        let target = dir.join("dst.png");
+
+        // 注入跨卷错误，验证复制+删除回退（无需真实第二卷）。
+        move_file_with(&source, &target, |_, _| {
+            Err(io::Error::new(
+                io::ErrorKind::CrossesDevices,
+                "模拟跨卷移动",
+            ))
+        })
+        .unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), [1, 2, 3]);
+
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_refuse_to_overwrite_existing_target_when_moving() {
+        let dir = temp_dir("no-overwrite");
+        let source = dir.join("src.png");
+        fs::write(&source, [1]).unwrap();
+        let target = dir.join("dst.png");
+        fs::write(&target, [9]).unwrap();
+
+        // 目标已存在时不得调用重命名，原目标内容与源文件均保留。
+        let error = move_file_with(&source, &target, |_, _| {
+            panic!("目标已存在时不得尝试移动");
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), [9]);
+        assert_eq!(fs::read(&source).unwrap(), [1]);
+
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_move_with_rename_when_target_absent() {
+        let dir = temp_dir("move");
+        let source = dir.join("src.png");
+        fs::write(&source, [5]).unwrap();
+        let target = dir.join("dst.png");
+
+        move_file(&source, &target).unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target).unwrap(), [5]);
+
         cleanup(&dir);
     }
 

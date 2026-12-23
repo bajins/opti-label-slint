@@ -2,8 +2,8 @@
 //!
 //! 核心逻辑：单表 `ocr_log` 读写；分页支持状态与识别号匹配方式组合筛选，
 //! 识别号匹配统一把绑定值转为 Locale.ROOT 小写并借助 SQLite `LOWER()` 列表达式
-//! 实现忽略大小写（非 ASCII 列的 `LOWER()` 与 P-14 口径一致）；排序按白名单映射列名，
-//! 非法键回退 `updated_at DESC, id DESC`。
+//! 实现忽略大小写（SQLite 仅折叠 ASCII 大小写，非 ASCII 列与 Java 存在已知差异）；
+//! 排序按白名单映射列名，非法键回退 `updated_at DESC, id DESC`。
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
@@ -262,7 +262,8 @@ fn status_filter(query: &PageQuery) -> Option<LogStatus> {
 /// 构造识别号匹配谓词与绑定值。
 ///
 /// MULTIPLE 按中英文逗号分割、`java_trim`、剔除空项并转 Locale.ROOT 小写；空列表生成恒假谓词。
-/// 单值模式绑定值统一转 Locale.ROOT 小写，列侧使用 SQLite `LOWER()`（非 ASCII 列行为与 P-14 口径一致）。
+/// 单值模式绑定值统一转 Locale.ROOT 小写，列侧使用 SQLite `LOWER()`（仅折叠 ASCII 大小写，
+/// 非 ASCII 大小写与 Java Locale.ROOT 存在已知差异）。
 ///
 /// 形参 `mode`：识别号匹配方式；
 /// 形参 `raw`：已裁剪且非空的识别号原始输入。
