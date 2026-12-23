@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# 准备 Opti-Label 构建所需的便携工具（cmake / nasm / Strawberry Perl）到 %TEMP%/optilabel-tools。
+# 准备 Opti-Label 构建所需的便携工具（cmake / nasm / Strawberry Perl / libclang）到 %TEMP%/optilabel-tools。
 #
 # 设计要点：
 # - 只写入 %TEMP%/optilabel-tools，绝不修改系统 PATH 或写入其他目录。
-# - 已存在目标可执行文件时跳过下载，脚本可重复执行（幂等）。
+# - 已存在目标可执行文件/动态库时跳过下载或安装，脚本可重复执行（幂等）。
 # - 三个压缩包下载后先按固定 SHA256 常量（CMAKE_SHA256 / NASM_SHA256 / STRAWBERRY_SHA256）校验再解压；
 #   下载、校验或解压失败时清理对应暂存目录（不触碰已安装工具），输出错误到 stderr 并以非零退出。
 # - 校验优先使用 sha256sum；回退到 PowerShell Get-FileHash -Algorithm SHA256，比较时统一小写。
 # - 优先使用 unzip；若本机未安装（如 Git Bash 默认环境），回退到 PowerShell Expand-Archive。
-# - 缺少工具时立即下载；仅准备目录并打印 PATH/PERL 用法，不修改系统 PATH。
+# - libclang 由 pip 按固定版本安装到独立目录（ocr-rs 的 bindgen 需要），不修改系统 Python 环境。
+# - 缺少工具时立即下载/安装；仅准备目录并打印 PATH/PERL/LIBCLANG_PATH 用法，不修改系统 PATH。
 set -euo pipefail
 
 CMAKE_VERSION="3.31.6"
 NASM_VERSION="2.16.03"
 STRAWBERRY_VERSION="5.42.3.2"
+LIBCLANG_VERSION="18.1.1"
 CMAKE_URL="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-windows-x86_64.zip"
 NASM_URL="https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VERSION}/win64/nasm-${NASM_VERSION}-win64.zip"
 STRAWBERRY_URL="https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/SP_54232_64bit/strawberry-perl-${STRAWBERRY_VERSION}-64bit-portable.zip"
@@ -229,9 +231,38 @@ ensure_strawberry() {
   echo "strawberry perl 已就绪：$TOOLS_ROOT/strawberry/perl/bin/perl.exe"
 }
 
+# 准备 libclang：ocr-rs 的 bindgen 需要 libclang.dll，按固定版本 pip 安装到独立目录。
+# PyPI 的 libclang 包把原生库放在 clang/native/ 下，故 LIBCLANG_PATH 指向该目录。
+ensure_libclang() {
+  local target="$TOOLS_ROOT/libclang/clang/native/libclang.dll"
+  if [ -f "$target" ]; then
+    echo "libclang 已就绪：$target"
+    return
+  fi
+  local python_cmd
+  if command -v python >/dev/null 2>&1; then
+    python_cmd=(python)
+  elif command -v py >/dev/null 2>&1; then
+    python_cmd=(py -3)
+  else
+    echo "libclang 安装失败：未找到 Python（python 或 py）" >&2
+    exit 1
+  fi
+  echo "安装 libclang ${LIBCLANG_VERSION} ..."
+  # pip 是原生 Windows 程序，--target 传 Windows 路径，避免 Git Bash 路径转换歧义。
+  if ! "${python_cmd[@]}" -m pip install --disable-pip-version-check --no-warn-script-location \
+    --target "$(win_path "$TOOLS_ROOT/libclang")" "libclang==${LIBCLANG_VERSION}"; then
+    echo "libclang 安装失败" >&2
+    exit 1
+  fi
+  [ -f "$target" ] || { echo "libclang 安装异常：未找到 clang/native/libclang.dll" >&2; exit 1; }
+  echo "libclang 已就绪：$target"
+}
+
 ensure_cmake
 ensure_nasm
 ensure_strawberry
+ensure_libclang
 
 cat <<EOF
 工具已就绪：$TOOLS_ROOT
@@ -239,8 +270,10 @@ cat <<EOF
 在构建命令前使用以下 PATH（仅当前 shell 生效，脚本不修改系统 PATH）：
 export PATH="\$TEMP/optilabel-tools/cmake/bin:\$TEMP/optilabel-tools/nasm:\$PATH"
 export PERL="\$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe"
+export LIBCLANG_PATH="\$TEMP/optilabel-tools/libclang/clang/native"
 
 Git Bash 中 \$TEMP 为 Windows 路径，请改用：
 export PATH="$TOOLS_ROOT/cmake/bin:$TOOLS_ROOT/nasm:\$PATH"
 export PERL="$TOOLS_ROOT/strawberry/perl/bin/perl.exe"
+export LIBCLANG_PATH="$TOOLS_ROOT/libclang/clang/native"
 EOF

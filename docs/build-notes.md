@@ -12,19 +12,20 @@ Task 18（重依赖构建冒烟）已于 2026-12-21 完成，各 spike 的 PASS/
 | Perl | **系统 Perl 不适用** | 需便携版 Strawberry Perl 5.42.3.2（`%TEMP%/optilabel-tools/strawberry`），通过 `PERL` 环境变量指定；Git for Windows Perl 缺模块、MSYS2 Perl 不产出 Windows 路径 |
 | CMake | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/cmake`（3.31.6） |
 | NASM | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/nasm`（2.16.03） |
-| libclang / LLVM | **系统未安装** | ocr-rs 的 bindgen 因此失败；备选为 `%TEMP%/optilabel-tools/llvm` + `LIBCLANG_PATH` |
+| libclang / LLVM | **已通过 pip 独立安装** | `%TEMP%/optilabel-tools/libclang`（PyPI `libclang==18.1.1`），`LIBCLANG_PATH=%TEMP%/optilabel-tools/libclang/clang/native`；`scripts/bootstrap-tools.sh` 幂等准备 |
 | WebView2 Runtime | 159 已安装 | HTML→PDF 打印依赖系统运行时 |
 | BarTender / CodeSoft | **本机未安装** | COM 自动化相关测试需 env-gate 或在目标机验证 |
 | 实体标签打印机 | **本机无** | 仅有 Microsoft Print to PDF / OneNote / WPS PDF 虚拟打印机 |
 | Cargo 镜像 | rsproxy-sparse（`~/.cargo/config.toml`） | registry 走 `sparse+https://rsproxy.cn/index/` |
 
-## 2. 便携工具目录（cmake / nasm / Strawberry Perl）
+## 2. 便携工具目录（cmake / nasm / Strawberry Perl / libclang）
 
 `scripts/bootstrap-tools.sh` 负责在缺少时从官方/GitHub Releases 下载便携 Windows x64 版本并解压到 `%TEMP%/optilabel-tools`：
 
 - `%TEMP%/optilabel-tools/cmake/bin/cmake.exe`（CMake 3.31.6，来自 Kitware/CMake GitHub Releases）
 - `%TEMP%/optilabel-tools/nasm/nasm.exe`（NASM 2.16.03，来自 nasm.us releasebuilds）
 - `%TEMP%/optilabel-tools/strawberry/perl/bin/perl.exe`（Strawberry Perl 5.42.3.2 portable，来自 StrawberryPerl/Perl-Dist-Strawberry Releases，压缩包约 291 MB）
+- `%TEMP%/optilabel-tools/libclang/clang/native/libclang.dll`（PyPI `libclang==18.1.1`，供 ocr-rs 的 bindgen 使用）
 
 三个压缩包下载后先按脚本内置的固定 SHA256 校验再解压；校验不匹配或计算失败时，脚本清理对应暂存目录（不触碰已安装工具）并以非零退出：
 
@@ -36,11 +37,20 @@ Task 18（重依赖构建冒烟）已于 2026-12-21 完成，各 spike 的 PASS/
 
 升级任一工具版本时，必须同步更新 `scripts/bootstrap-tools.sh` 的下载 URL、`CMAKE_SHA256` / `NASM_SHA256` / `STRAWBERRY_SHA256` 常量以及上表哈希；新哈希应优先取自官方发布校验文件或 GitHub Release 资产摘要，若官方未提供校验文件，则对官方 URL 下载的压缩包实测 `sha256sum` 固化，并校验压缩包可解压及版本正确。当前 CMake 哈希与官方 `cmake-3.31.6-SHA-256.txt` 一致，Strawberry Perl 哈希与 GitHub Release 资产 sha256 摘要一致；NASM 官方发布目录未提供校验文件，当前哈希由官方 URL 下载包实测得到（已解压确认 `nasm.exe -v` 为 2.16.03）。
 
-三个工具均幂等准备，已存在可执行文件时跳过下载。脚本仅准备目录并打印用法，**不修改系统 PATH**；在构建命令前临时导出：
+三个工具均幂等准备，已存在可执行文件时跳过下载。libclang 同样幂等：已存在 `libclang/clang/native/libclang.dll` 时跳过，否则按固定版本安装到独立目录（不污染系统 Python 环境）：
+
+```bash
+python -m pip install --disable-pip-version-check --no-warn-script-location \
+  --target "$TEMP/optilabel-tools/libclang" libclang==18.1.1
+export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
+```
+
+脚本仅准备目录并打印用法，**不修改系统 PATH**；在构建命令前临时导出：
 
 ```bash
 export PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH"
 export PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe"
+export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
 ```
 
 Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚本输出中会给出对应路径）。解压优先使用 `unzip`，本机 Git Bash 无 `unzip` 时自动回退到 PowerShell `Expand-Archive`；Strawberry Perl 压缩包若含单层顶级目录会自动展平。
@@ -49,9 +59,10 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 
 ### 3.1 ocr-rs
 
-> 状态：**FAIL（bindgen 缺 libclang）**；工程 `spikes/ocr-rs-smoke`，依赖 `ocr-rs = "2.4.1"`。
+> 状态：**Task 18 FAIL（bindgen 缺 libclang）→ Task 7 已修复并验证**；工程 `spikes/ocr-rs-smoke` 与 `crates/ol-ocr`，依赖 `ocr-rs = "2.4.1"`。
 
-- 结果：`cargo check` 在编译阶段失败，MNN 预编译包下载与 C++ wrapper 编译均已完成，最后卡在 bindgen 生成 Rust 绑定。
+- 修复方式：按 `scripts/bootstrap-tools.sh` 安装 PyPI `libclang==18.1.1`，设置 `LIBCLANG_PATH=%TEMP%/optilabel-tools/libclang/clang/native`。Task 7 实测 `cargo test -p ol-ocr`（含 MNN 预编译包下载与 bindgen 绑定生成）通过；rxing 扫描器与 Paddle 引擎池均可编译运行。
+- 原始失败结果：`cargo check` 在编译阶段失败，MNN 预编译包下载与 C++ wrapper 编译均已完成，最后卡在 bindgen 生成 Rust 绑定。
 - 确切错误：
 
   ```text
@@ -60,7 +71,7 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
   ```
 
 - MNN prebuilt：自动从 `https://github.com/zibo-chen/MNN-Prebuilds/releases/download/dev/mnn-dev-windows-x86_64.zip` 下载；压缩包约 12 MB，解压后约 114 MB。缓存优先级：先查 crate 源目录下的 `3rd_party/prebuilt/mnn-dev-windows-x86_64`（需含 `lib/` 与 `include/`，**首选的离线/vendored 路径**，上游不会自动创建），再查 `target/debug/build/ocr-rs/<hash>/out/prebuilt/mnn-dev-windows-x86_64`（按构建哈希隔离，仅复用同一构建目录）。默认 prebuilt 模式**不需要 cmake**，C++ wrapper 由 `cc` 调用 MSVC `cl.exe` 编译；`build-mnn-from-source` 特性才使用 cmake。上游把 `dev` 标签写死在 `build.rs`，不适合直接作为可复现构建依据。
-- libclang：本机系统级未安装。bindgen 被上游 `build.rs` 无条件调用，`mnn-dynamic` 特性**不能避开** libclang（它只改变 MNN 链接方式，且还需 `MNN_LIB_DIR`）。
+- libclang：Task 18 时系统级未安装。bindgen 被上游 `build.rs` 无条件调用，`mnn-dynamic` 特性**不能避开** libclang（它只改变 MNN 链接方式，且还需 `MNN_LIB_DIR`）。Task 7 改用 pip 独立安装（见第 2 节），无需系统级 LLVM。
 - 备选方案：
   1. 便携 LLVM 解压到 `%TEMP%/optilabel-tools/llvm`，设置 `LIBCLANG_PATH=%TEMP%/optilabel-tools/llvm/bin`（bindgen 错误信息明确指向该变量，**预期可修复**，无需系统级安装）；
   2. 给 vendor 版 `build.rs` 打补丁跳过 bindgen、提交生成的 `bindings.rs`（升级 MNN 头文件时需重新生成）；
@@ -113,13 +124,13 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 | --- | --- | --- |
 | `PATH`（前置） | 便携 cmake / nasm | `$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH` |
 | `PERL` | openssl-src（SQLCipher）调用的 Perl | `$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe` |
-| `LIBCLANG_PATH` | bindgen（ocr-rs） | 便携 LLVM 的 `bin` 目录（如 `$TEMP/optilabel-tools/llvm/bin`）；本机尚未安装 |
+| `LIBCLANG_PATH` | bindgen（ocr-rs） | `$TEMP/optilabel-tools/libclang/clang/native`（PyPI `libclang==18.1.1`，已实测） |
 | `MNN_LIB_DIR` / `MNN_INCLUDE_DIR` | ocr-rs 的 `mnn-dynamic` / `mnn-static` 模式 | 仅在不用默认 prebuilt 时需要 |
 | `OUT_DIR`（内部） | MNN prebuilt 缓存 | `target/debug/build/ocr-rs/<hash>/out/prebuilt/`，默认不跨工程复用 |
 
 ## 5. 备选方案汇总
 
-- ocr-rs 缺 libclang：便携 LLVM（`LIBCLANG_PATH`，首选）；vendor `build.rs` 跳过 bindgen 并提交生成绑定。`mnn-dynamic` 不能替代 libclang。
+- ocr-rs 缺 libclang：已通过 pip 安装 `libclang==18.1.1` 并设置 `LIBCLANG_PATH` 解决（首选）；备选仍是 vendor `build.rs` 跳过 bindgen 并提交生成绑定。`mnn-dynamic` 不能替代 libclang。
 - ocr-rs MNN prebuilt 使用上游 `dev` 标签：如需可复现/离线构建，优先预置 crate 源目录的 `3rd_party/prebuilt/mnn-dev-windows-x86_64`（含 `lib/`、`include/`），其次复用 `OUT_DIR/prebuilt`；长期方案是在 P2 固定压缩包版本或 patch 下载逻辑。
 - SQLCipher vendored OpenSSL 构建失败：应用层加密 + 普通 SQLite（需重新评审；不使用 libsql，其 encryption 非 SQLCipher 兼容）。
 - PDF 渲染：pdfium 动态库放在 `data/pdfium/` 或程序目录；若不便分发，可评估纯 Rust PDF 渲染（功能受限，需另行评审）。

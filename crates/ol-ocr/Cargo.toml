@@ -1,0 +1,18 @@
+[package]
+name = "ol-ocr"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ol-core = { path = "../ol-core" }
+image = { workspace = true }
+ocr-rs = { workspace = true }
+rxing = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# 仅测试使用：构造 ocr-rs 结果的矩形类型。
+imageproc = "0.25"
+
+[lints]
+workspace = true

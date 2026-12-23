@@ -1,7 +1,7 @@
 # 工作区根配置：统一 edition/版本与依赖版本表，成员 crate 通过 `dep.workspace = true` 引用。
 [workspace]
 resolver = "2"
-members = ["crates/ol-app", "crates/ol-core", "crates/ol-license-issuer"]
+members = ["crates/ol-app", "crates/ol-core", "crates/ol-license-issuer", "crates/ol-ocr"]
 # vendor 源码保持上游原样，不作为主工作区成员；排除后可在其目录内独立执行 cargo 命令。
 exclude = ["vendor/oneocr-rs"]
 
@@ -30,7 +30,7 @@ serde_json = "1"
 serde_yaml = "0.9"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 thiserror = "2"
 windows = "0.62"
 fs2 = "0.4"
@@ -42,8 +42,25 @@ muda = "0.22"
 rfd = "0.18"
 arboard = "3.7"
 hex = "0.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff", "webp"] }
 open = "5"
+ocr-rs = "=2.4.1"
+rxing = { version = "=0.9.4", default-features = false, features = [
+    "decoders",
+    "encoders",
+    "multi_barcode_readers",
+    "qrcode",
+    "datamatrix",
+    "aztec",
+    "pdf417",
+    "maxicode",
+    "oned",
+    # 解码/编码 QR、Data Matrix 的字符集转换依赖（rxing 要求二者之一或显式关闭字符集支持）。
+    "encoding_rs",
+] }
+oneocr-rs = { path = "vendor/oneocr-rs" }
+notify = "=9.0.0"
+axum = { version = "0.8", features = ["ws"] }
 calamine = "=0.38.0"
 rust_xlsxwriter = "=0.79.4"
 uuid = { version = "=1.29.3", features = ["v4"] }
