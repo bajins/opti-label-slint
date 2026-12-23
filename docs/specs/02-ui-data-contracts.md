@@ -23,6 +23,7 @@
 > - **DevTools 按钮**：替换为「诊断」入口（显示日志路径/版本/API 状态），非 ADMIN 隐藏。
 > - **会话域**：登出/授权到期采用单窗口清空全部会话态（页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`、`watch_port.stop()`），不销毁重建窗口；导航树按新会话角色重建（见 `06-ui-capabilities.md` §9）。
 > - **P1 裁决（配置域，2026-12-21）**：页面切换淡入由原 500 毫秒调整为 150–300ms（实现 200ms）；导航搜索匹配标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母（Rust 使用 `pinyin`，未包含源 Java 全限定类名）；弹窗按钮顺序为从左到右确认/编辑在前、取消/关闭在后，危险确认危险按钮在左、取消在右且取消为默认/初始焦点，查看可编辑 Enter=编辑，ImagePreview `persistent=true` 仅头部关闭按钮可关闭（Esc/遮罩不关闭）；供应商物料库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 按行级错误阻止整批导入（见 A5）；可空文本仅零长度空串写 NULL，表达式/标识/特征不 trim（见 A5）。
+> - **P2 识别中心/识别日志实现细节（2026-12-21）**：打印走 `UnavailablePrintPort` 占位（提示 `打印模块尚未接入`），仅校验打印机/模板/至少一个非空字段值，引擎类型、模板内容与模板文件存在性校验延后 P3c（P-37）；打印模板下拉仅显示模板名称，缺 `名称（ENGINE_TYPE）` 后缀（P-38）；识别完成事件对识别中心缓存页统一应用，页面不在前台也刷新并提示失败（P-39）；二维码输入框回车提交后未全选，下一枪覆盖体验不同（P-43）；识别日志表格仅「打印时间」列可排序（P-42）；日志详情只读字段不参与 Tab 焦点循环（P-51）；打印机与打印模板选项同任务加载，任一失败两者一起留空（P-50）。
 > - **快捷键/UI 缩放/控件契约**：见 `06-ui-capabilities.md`。
 > - **从图生成工作台**：见 `07-rulegen-workbench.md`（footer 为 测试/恢复/添加/取消/确认；viewOnly 仅 测试+关闭）。
 
@@ -121,14 +122,14 @@
 5. LoginView（卡片宽 380）：应用名标题、副标题「产品标签OCR识别与打印系统」、用户名、密码（眼睛）、错误红字（`用户名或密码错误` 并清空密码）、「登录」；trialMode 右上返回许可证箭头；隐藏入口开发者页（卡片 380）：「开发人员验证」/「请输入开发人员密码」/密码框/「验证」，密码=`SecurityKey.deriveKey().substring(0,8)`，错误 `密码错误`；通过后显示「数据库连接信息（已解密）」：数据库名称/账户/密码/文件密码/JDBC URL（Rust 版显示 SQLite 路径与配置）。
 
 ### B3 OCR 业务页
-- **OcrMatchView（识别中心，cacheable）**：顶部工具栏：[打印机下拉(180, 提示「选择打印机」)] [打印模板下拉(180, 提示「选择打印模板」，项显示 `名称（ENGINE_TYPE）`)] [打印(ACCENT)] Spacer [选择图片(ACCENT)] [重新识别(OUTLINED，无 currentImagePath 禁用)]。主体 SplitPane 0.6/0.4：
-  - 左栏：「图片预览」标题；ImageView fitWidth=面板宽-40 保持比例，透明 ScrollPane（无缩放/拖拽）；「二维码」标题+多行可编辑 TextArea(3 行, 提示「扫描或输入二维码内容后按回车」，点击全选，Enter 拦截换行)；折叠「识别内容」（默认收起）：metaLabel（`等待识别` / `命中模板: 名称 (code)\n匹配分数: %.2f` / `未识别到任何模板` / `识别失败: 原因` + `\nOCR 字符数: N`）+ 只读 OCR 原文 TextArea（提示「OCR 识别原文将显示在此，可与右侧提取字段对照」）。
+- **OcrMatchView（识别中心，cacheable）**：顶部工具栏：[打印机下拉(180, 提示「选择打印机」)] [打印模板下拉(180, 提示「选择打印模板」，项显示 `名称（ENGINE_TYPE）`；P2 仅显示名称，P-38)] [打印(ACCENT)] Spacer [选择图片(ACCENT)] [重新识别(OUTLINED，无 currentImagePath 禁用)]。主体 SplitPane 0.6/0.4：
+  - 左栏：「图片预览」标题；ImageView fitWidth=面板宽-40 保持比例，透明 ScrollPane（无缩放/拖拽）；「二维码」标题+多行可编辑 TextArea(3 行, 提示「扫描或输入二维码内容后按回车」，点击全选，Enter 拦截换行；P2 未实现点击/回车全选，P-43)；折叠「识别内容」（默认收起）：metaLabel（`等待识别` / `命中模板: 名称 (code)\n匹配分数: %.2f` / `未识别到任何模板` / `识别失败: 原因` + `\nOCR 字符数: N`）+ 只读 OCR 原文 TextArea（提示「OCR 识别原文将显示在此，可与右侧提取字段对照」）。
   - 右栏：「匹配数据」标题；识别号行 `识别号:` + 可点击复制 Label + 复制按钮（toast `已复制: xxx`）；`供应商编码:` + ComboBox(220，候选≥2 才启用)；`供应商名称:` + 只读 TextField(220)；字段滚动区。
-  - 事件：订阅 OcrDoneEvent 与 OcrLabelFieldChangedEvent；挂载时重取字段字典、后台重载打印机/模板选项（保留原选）、后台 getLatestResult 恢复最近记录。识别失败：错误 toast + 显示图/OCR 原文/清空二维码/清空供应商/字段空状态。历史恢复：元信息 `最近识别记录(历史)\nOCR 字符数: N`，供应商下拉禁用。
+  - 事件：订阅 OcrDoneEvent 与 OcrLabelFieldChangedEvent；挂载时重取字段字典、后台重载打印机/模板选项（保留原选）、后台 getLatestResult 恢复最近记录。识别失败：错误 toast + 显示图/OCR 原文/清空二维码/清空供应商/字段空状态。历史恢复：元信息 `最近识别记录(历史)\nOCR 字符数: N`，供应商下拉禁用。P2 事件对识别中心缓存页统一应用（页面不在前台也刷新并提示失败，P-39）。
   - 字段回填：以全部启用目标字段按 fieldCode 升序渲染 `编码（名称）` 标签+可编辑 TextField；按 targetField 回填（显示值：qrcodeValue 非空优先否则 ocrValue，控制字符转义显示为 `\x{XX}`）；字典外/禁用但有提取值字段追加末尾；无字段显示「无目标字段」。
   - 二维码展示：优先 selectedQrcode，否则 qrcode_result 全部 content 以 `"; "` 拼接；显示层转义。回车提交：反转义后，有 OCR 原文→`recognizeQrcode(content, ocrText, currentImagePath)`；无原文→`registerPendingScannedQrcode(content)`；异常弹 `二维码匹配失败: ...`。
   - 选择图片：过滤 `*.png;*.jpg;*.jpeg;*.bmp;*.tiff;*.tif`；先 invalidateCache，后台 archiveIfEnabled → recognize。重新识别：对 currentImagePath 同流程。
-  - 打印流程：启用=已选打印机且已选模板且非打印中；校验：无打印机/无模板/模板无引擎/内容空/非 OPTI_LABEL 且 templateContent 非存在文件/无任何字段输入非空 → 各自错误 toast；打印数据：`ocr_no`、`sup_code`、`sup_name`、`qrcode`(反转义)、全部字段输入(键=fieldCode)；别名：`lpn_qty`←`qty`、`rebo_old_mtrl_code`←`sup_mtrl_code`（仅目标为空时）；缺省补 `lpn=""`, `mtrl_name=""`, `mtrl_code=""`；后台用 `sup_mtrl_code` 在供应商范围（选中供应商否则全部候选）反查 `mtrl_code`（已有非空不覆盖）；调 `PrinterTplService.print(template, printer, [printData], ocrNo)`；成功后 `markPrinted(ocrNo)`；成功 toast=返回消息，失败 `打印失败: ...`。
+  - 打印流程：启用=已选打印机且已选模板且非打印中；校验：无打印机/无模板/模板无引擎/内容空/非 OPTI_LABEL 且 templateContent 非存在文件/无任何字段输入非空 → 各自错误 toast；打印数据：`ocr_no`、`sup_code`、`sup_name`、`qrcode`(反转义)、全部字段输入(键=fieldCode)；别名：`lpn_qty`←`qty`、`rebo_old_mtrl_code`←`sup_mtrl_code`（仅目标为空时）；缺省补 `lpn=""`, `mtrl_name=""`, `mtrl_code=""`；后台用 `sup_mtrl_code` 在供应商范围（选中供应商否则全部候选）反查 `mtrl_code`（已有非空不覆盖）；调 `PrinterTplService.print(template, printer, [printData], ocrNo)`；成功后 `markPrinted(ocrNo)`；成功 toast=返回消息，失败 `打印失败: ...`。P2 使用 `UnavailablePrintPort` 占位（提示「打印模块尚未接入」），仅校验打印机/模板/至少一个非空字段值，引擎类型、模板内容与模板文件校验延后 P3c（P-37）。
 - **OcrLabelTplView（cacheable）**：StackPane 列表+详情，sticky toolbar 按状态切换。
   - ListView：toolbar [新增][删除(DANGER)] Spacer；列：勾选、编码、名称、参考图（文件名 Hyperlink→ImagePreviewDialog）、规则数、供应商数、启用、备注、审计；双击查看/右键编辑/复制；删除确认 `确定要删除选中的 N 个标签模板吗?`/`此操作不可恢复`。
   - DetailView：基本信息卡+模板参考图卡+TabPane[规则|关联供应商]，状态机 VIEW/ADD/COPY/EDIT。toolbar：[新增][复制][编辑][保存][放弃][删除] Spacer [返回]；VIEW：新增/复制/编辑/删除可用；非 VIEW：保存/放弃可用，返回恒可用。
@@ -141,7 +142,7 @@
 - **OcrLabelSupView**：toolbar [新增][导入(ACCENT)][模板(OUTLINED)][删除(DANGER)] Spacer [关键字输入(`编码/名称`，Enter 查询)][查询]；列：勾选、编码、名称、启用、关联模板数、备注、审计；弹窗 新增/编辑/复制/查看：编码(复制留空 `请输入新编码`)、名称、启用、备注；toast `供应商保存成功`。导入确认 `确定导入 文件名 吗?已存在的供应商将按 Excel 更新,错误将阻止导入。`；成功 `导入完成: 新增 N 条, 更新 M 条`；失败弹窗「导入失败」+明细（超 20 行截断 `...共 X 条错误`）。模板：默认名 `供应商导入模板.xlsx`→`模板已保存`。
 - **OcrLabelSupMtrlView**：列：勾选、供应商编码、供应商名称、供应商物料编码、物料编码、备注、审计（排序键 `sup.code`/`sup.name`）；弹窗：供应商（可搜索下拉，editor 显示 code，下拉 `名称 (编码)`，候选=全部供应商；失焦与提交时按 code 精确 fromString 匹配并自动选中，无匹配保留手改文本且提交提示 `请从下拉选择供应商`；仅 VIEW 禁用供应商下拉，ADD/COPY/EDIT 可选并校验手改 editor）、供应商物料编码、物料编码、备注；复制时供应商与供应商物料编码留空，物料编码回填；校验 editor 文本==选中 code 否则 warning `请从下拉选择供应商`；toast `供应商物料保存成功`；导入确认 `确定导入 文件名 吗?重复数据将跳过,错误将阻止导入。`；成功 `导入完成: 新增 N 条, 跳过已存在 M 条`；模板默认名 `供应商物料导入模板.xlsx`。
 - **OcrLabelFieldView**：列：勾选、字段编码、字段名称、启用、备注、审计；弹窗：字段编码(trim 必填)、字段名称(trim 必填)、启用、备注；保存 toast `目标字段保存成功` 并发布事件刷新识别中心；删除被引用时错误 toast。
-- **OcrLogView**：toolbar [删除][刷新] Spacer `识别号` [匹配方式下拉][输入框(ALL 时清空并禁用)] `状态:` [全部/成功/失败] [查询]；列：勾选、识别号、图像路径、状态(成功绿/失败红)、OCR结果、二维码结果、匹配数据、打印时间(可排序)、审计；固定行高 32；双击→只读详情弹窗（识别号、图像路径、状态、OCR 结果(6 行)、二维码结果(3 行)、匹配数据(4 行)、打印时间、审计）。
+- **OcrLogView**：toolbar [删除][刷新] Spacer `识别号` [匹配方式下拉][输入框(ALL 时清空并禁用)] `状态:` [全部/成功/失败] [查询]；列：勾选、识别号、图像路径、状态(成功绿/失败红)、OCR结果、二维码结果、匹配数据、打印时间(可排序；P2 仅此列可排序，P-42)、审计；固定行高 32；双击→只读详情弹窗（识别号、图像路径、状态、OCR 结果(6 行)、二维码结果(3 行)、匹配数据(4 行)、打印时间、审计）。P2 详情弹窗只读字段不参与 Tab 焦点循环，Tab 始终回到「关闭」，Esc/Enter 关闭（P-51）。
 
 ### B4 打印业务页
 - **PrinterTplView（cacheable）**：StackPane 列表+详情。

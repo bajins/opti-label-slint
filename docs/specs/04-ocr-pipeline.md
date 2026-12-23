@@ -7,9 +7,14 @@
 > - **QrTemplateComposer 运行时函数**（`sanitizeQrContent`、`escapeControlForDisplay`/`unescapeControlFromDisplay`）归属 `ol-core::qrtext`，P2（识别管线）即实现；工作台合成部分 P5。
 > - **历史恢复 `getLatestResult`**（`OcrService.java:2114-2138`）：从最新 OcrLog 重建 OcrResult：template=null、score=0、candidates=[]、selectedSup 用 matchedData.sup 快照、fields/mtrlMatches/selectedQrcode 从 matchedData 反序列化、ocr/qrcode 原文取日志列；纳入 P2 与识别中心页。
 > - **目录监控补偿**（notify 事件映射）：递归注册目录树（跳过归档子树）；新建目录 → 注册 + 补扫；overflow/错误 → 全量重扫；重命名按目标路径处理；200ms 防抖 + size/mtime 二次快照；存量扫描按 image_path 查库去重。
-> - **ZBar 兜底**：先评估 `zbar` crate（原生 DLL 随包分发）恢复「主扫无二维码时 QR/SQCode 兜底」；不可行则作为 parity 项附对比样本经用户签收。BarLeader 不引入（源 `ENGINE=ZXING`）。
+> - **ZBar 兜底（已裁决）**：不引入 zbar/BarLeader 原生依赖；二维兜底由 rxing 的 QR/DataMatrix 瓦片网格扫描覆盖，不补扫 SQ-Code 等专有格式；主扫/网格去重与结果点舍入差异见 P-35/P-47。
 > - **小修正**：`getLatestResult` 的 selectedQrcode 在 OcrResult 携带（OcrMessage 无此字段，OcrMessage 16 字段）；物料反查返回「首个非空结果列表」的 `MtrlMatch` 列表；`pickBestTemplate` 入参 barcodes 已是 matrix-only；pending 扫码内容在 detected 已有 matrix 码时一律丢弃（以代码为准，源码注释陈旧）；`/ws/ocr` 连接即推最新，其余 WS 不推；预热（64×64 白图 + WARMUP QR）纳入 P2；打印别名与物料回填流程见 02 规格（交叉引用）。
-> - **路径边界**：归档/子路径判断统一 `normalize` 后比较，补相对路径、符号链接与大小写测试。
+> - **REST/WS 失败推送**：WS 订阅失败事件使用 `ApiResult.fail_with_data(OcrFailed=50003, errorMessage, OcrMessage)`，`data` 仍携带识别号/错误信息；HTTP `/api/ocr/recognize` 识别失败仍返回 200 + `ApiResult.ok(OcrMessage)`（`errorMessage` 承载原因）。
+> - **配置端口 Appx 感知**：P2 管线 `SystemConfigPort::one_ocr_available` 与系统配置页卡片 2 使用 `ol_ocr::engine::oneocr::is_available`（自带 Appx 查询与逐变体目录复制）；`SystemConfigService::is_ocr_engine_available` 保持 P1 只读语义（见 P-23/P-46）。
+> - **归档移动语义**：同卷 `fs::rename`；跨卷复制后删除；目标已存在拒绝覆盖；Windows 路径比较大小写敏感（见 P-45）。
+> - **识别日志排序**：P2 分页表仅 `printed_at` 可排序，源状态与审计列可排序（见 P-42，02 规格 B3）。
+> - **测试门控**：纯算法用录制 blocks/barcodes fixture；真实 Paddle/OneOCR 测试 `#[ignore]` + env（`OL_PADDLE_MODEL_DIR`/`OL_ONEOCR_DIR`/`OL_OCR_TEST_IMAGE`），默认 CI 跳过，显式配置但资源缺失直接失败（见 P-52）。
+> - **路径边界**：归档/子路径判断统一 `absolute` + 词法 `normalize` 后比较；已覆盖相对/绝对/`..`、归档目录等于或为监控根祖先等场景；Windows 大小写与符号链接差异登记 P-44/P-45。
 > - **引擎测试**：纯算法用录制的 blocks/barcodes fixtures；真实模型/OneOCR 测试 env-gate 或 `#[ignore]`，本机无模型/无 Appx 时 skip。
 
 > 根目录：`E:\projects\opti-label\src\main\java\com\bajins\optilabel\`。

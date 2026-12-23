@@ -52,6 +52,7 @@
 - 行：固定行高（默认 32，OcrLog 一致）；双击=查看；右键=编辑/复制（可空）；截断文本悬停 0.5 秒 Tooltip。
 - 列类型：文本、时间（`yyyy-MM-dd HH:mm:ss`）、启用（已启用/已禁用）、状态（成功绿/失败红居中）、数字居中。
 - 空态占位文案；加载中 Skeleton。
+- P2 识别日志页仅「打印时间」列可排序（源状态与审计列也可排序，见 `docs/parity/README.md` P-42）；其余列点击表头不改变排序。
 
 ## 5. 弹窗栈（DialogHost）
 
@@ -64,6 +65,7 @@
   - `MessageDialog`：ERROR/WARNING（单「关闭」）/CONFIRM（「确认」「取消」）/DANGER_CONFIRM（危险按钮在左、「取消」在右）；可折叠 detail。
   - `SearchDialog`（600×600）：输入即过滤，匹配标题、简单类名（如 `OcrMatchView`）、关键词（如 `sys`）与拼音全拼/首字母；结果 `父分组 › 页面名`，↓/Enter/双击/「打开」导航。
   - `ImagePreviewDialog`：标题=文件名，无 footer；`persistent=true` 仅头部关闭按钮可关闭，Esc/遮罩不关闭。
+  - `OcrLogDetailDialog`（识别日志只读详情，宽 600）：仅「关闭」按钮；初始焦点与 Tab 焦点均落在「关闭」（只读字段不参与 Tab 遍历），Esc/Enter 关闭；可见性由 `DialogState.kind == 11` 控制，`OcrLogDetailState.visible` 仅为状态镜像（P-51）。
   - `AboutDialog`（宽 420）：应用名、版本、OS、Rust 版本、授权状态、到期时间、首次启动。
   - 专用：CloseActionDialog、ThemeDialog（3 列缩略图）、PrintDialog（Chrome 式：左参数 300px + 右预览 544×420，防抖 300ms）、RuleGen 工作台（全幅 90%）。
 
@@ -106,3 +108,11 @@
 - 采用单窗口会话模型：登出/授权到期（`enforce_license_expiry`）时在现有窗口内一次性清空全部会话态：页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`，并调用 `watch_port.stop()`；不销毁重建窗口。导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
 - `cacheable` 页面（识别中心、标签模板、打印模板）仅在当前会话内常驻；会话结束即释放；缓存页 `activate()` 首次加载后幂等，重复进入不重复初始化。
 - 登出流程：清空 `UserSession` → 清空全部会话态（同上）→ 显示登录页（试用模式保留返回箭头）。
+
+## 10. P2 识别页面实现补充（2026-12-21）
+
+- 识别中心图片预览：`Flickable` + `Image(image-fit: contain)` 按面板宽度等比换算高度，过高时可在框内纵向拖动；不实现缩放（源 ScrollPane 亦无缩放）。
+- 二维码输入：`TextArea(submit-on-enter)` 回车提交并阻止换行；P2 不在提交后/识别回填后全选输入框（P-43）。
+- 「识别内容」默认收起；展开后显示识别元信息、只读 OCR 原文与「复制原文」按钮；「未识别到任何模板」/「识别失败: 原因」文案逐字对齐 02 规格。
+- 目标字段输入行带 `accessible-label`，编辑即时更新模型、失焦提交最终值；无字段显示「无目标字段」；供应商候选少于 2 家或历史恢复时下拉禁用。
+- 识别日志：匹配方式为「全部」时关键字输入清空并禁用；Enter 触发查询；筛选、分页、排序经服务端重查；双击行打开只读详情，删除前确认并在成功后清选中刷新。
