@@ -1,7 +1,13 @@
 # 工作区根配置：统一 edition/版本与依赖版本表，成员 crate 通过 `dep.workspace = true` 引用。
 [workspace]
 resolver = "2"
-members = ["crates/ol-app", "crates/ol-core", "crates/ol-license-issuer", "crates/ol-ocr"]
+members = [
+    "crates/ol-app",
+    "crates/ol-core",
+    "crates/ol-license-issuer",
+    "crates/ol-ocr",
+    "crates/ol-server",
+]
 # vendor 源码保持上游原样，不作为主工作区成员；排除后可在其目录内独立执行 cargo 命令。
 exclude = ["vendor/oneocr-rs"]
 
@@ -65,6 +71,10 @@ calamine = "=0.38.0"
 rust_xlsxwriter = "=0.79.4"
 uuid = { version = "=1.29.3", features = ["v4"] }
 pinyin = "=0.10.0"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+futures-util = "0.3"
 
 [workspace.lints.clippy]
 all = "deny"
