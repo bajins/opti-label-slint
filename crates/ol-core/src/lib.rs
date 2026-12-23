@@ -16,6 +16,8 @@ pub mod license;
 pub mod license_service;
 pub mod logging;
 pub mod model;
+pub mod ocr_no;
 pub mod paging;
+pub mod qrtext;
 pub mod service;
 pub mod single_instance;

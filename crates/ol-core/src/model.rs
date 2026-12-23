@@ -1,12 +1,14 @@
 //! 领域模型：用户角色、窗口关闭行为、可空文本归一、OCR 引擎与模型档位枚举、
-//! 用户实体、打印模板选项以及配置域实体（经 [`label`] 导出）。
+//! 用户实体、打印模板选项、配置域实体（经 [`label`] 导出）与 OCR 识别域模型（经 [`ocr`] 导出）。
 
 use std::fmt;
 
 use crate::javacompat::str::java_trim;
 
 pub mod label;
+pub mod ocr;
 pub use label::*;
+pub use ocr::*;
 
 /// 未登录或系统内部写入审计列时使用的操作人标识。
 pub const SYSTEM_ACTOR: &str = "system";

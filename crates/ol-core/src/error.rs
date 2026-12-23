@@ -117,7 +117,7 @@ pub struct ApiResult<T> {
     pub code: i32,
     /// 响应消息，成功时为 `BusinessCode::Success` 的默认文案。
     pub message: String,
-    /// 业务数据，失败或 `ok_unit` 时为 `None`。
+    /// 业务数据，未携带数据的失败响应或 `ok_unit` 时为 `None`。
     pub data: Option<T>,
 }
 
@@ -145,6 +145,33 @@ impl<T> ApiResult<T> {
             code: code.code(),
             message: message.into(),
             data: None,
+        }
+    }
+
+    /// 构造携带业务数据的失败响应。
+    ///
+    /// - `code`：业务错误码；
+    /// - `message`：错误消息，接受任意可转为 `String` 的文本；
+    /// - `data`：失败时仍需回传的业务数据（如识别号与错误明细）。
+    pub fn fail_with_data(code: BusinessCode, message: impl Into<String>, data: T) -> Self {
+        Self {
+            success: false,
+            code: code.code(),
+            message: message.into(),
+            data: Some(data),
+        }
+    }
+
+    /// 构造自定义提示消息的成功响应。
+    ///
+    /// - `message`：覆盖默认成功文案的提示消息；
+    /// - `data`：返回给调用方的业务数据。
+    pub fn ok_with_message(message: impl Into<String>, data: T) -> Self {
+        Self {
+            success: true,
+            code: BusinessCode::Success.code(),
+            message: message.into(),
+            data: Some(data),
         }
     }
 }
@@ -211,6 +238,29 @@ mod tests {
         assert_eq!(
             value.unwrap(),
             json!({"success": true, "code": 0, "message": "成功", "data": 7})
+        );
+    }
+
+    #[test]
+    fn should_fail_with_data_preserve_four_fields() {
+        let failed = ApiResult::fail_with_data(BusinessCode::OcrFailed, "原因", 7);
+        assert!(!failed.success);
+        assert_eq!(failed.code, 50003);
+        assert_eq!(failed.message, "原因");
+        assert_eq!(failed.data, Some(7));
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            r#"{"success":false,"code":50003,"message":"原因","data":7}"#
+        );
+
+        let ok = ApiResult::ok_with_message("已保存", 7);
+        assert!(ok.success);
+        assert_eq!(ok.code, 0);
+        assert_eq!(ok.message, "已保存");
+        assert_eq!(ok.data, Some(7));
+        assert_eq!(
+            serde_json::to_string(&ok).unwrap(),
+            r#"{"success":true,"code":0,"message":"已保存","data":7}"#
         );
     }
 
