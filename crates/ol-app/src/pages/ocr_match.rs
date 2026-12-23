@@ -20,9 +20,10 @@ use ol_core::db::repo_printer_tpl::PrinterTplRepo;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::{Utf16Str, java_is_blank, java_trim};
 use ol_core::model::ocr::{FieldExtraction, OcrResult};
-use ol_core::model::{OcrLabelField, OcrLabelSup, PrinterTplOption};
+use ol_core::model::{OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, PrinterTplOption};
 use ol_core::qrtext::{escape_control_for_display, unescape_control_from_display};
 use ol_ocr::events::OcrDoneEvent;
+use serde_json::Value;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use tracing::warn;
 
@@ -154,10 +155,10 @@ pub fn all_qrcode_contents(qrcode_result: Option<&str>) -> Option<String> {
     if java_is_blank(raw) {
         return None;
     }
-    let items: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let items: Vec<Value> = serde_json::from_str(raw).ok()?;
     let mut joined = String::new();
     for item in items {
-        let Some(content) = item.get("content").and_then(serde_json::Value::as_str) else {
+        let Some(content) = item.get("content").and_then(Value::as_str) else {
             continue;
         };
         if java_is_blank(content) {
@@ -631,6 +632,17 @@ impl PrintPort for UnavailablePrintPort {
     }
 }
 
+/// 取物料反查结果的首条命中；首条物料编码空白时视为未命中（对齐源 `matches.get(0)`）。
+///
+/// 形参 `matches`：供应商物料反查结果。
+fn first_mtrl_code(matches: Vec<OcrLabelSupMtrl>) -> Option<String> {
+    matches
+        .into_iter()
+        .next()
+        .map(|item| item.mtrl_code)
+        .filter(|code| !java_is_blank(code))
+}
+
 /// 目标变量不存在或值为空白时用来源值填充；操作员对同名字段的输入优先保留。
 ///
 /// 形参 `data`：打印数据；
@@ -698,6 +710,15 @@ pub fn build_print_data(
     data
 }
 
+/// 通过校验的打印请求：目标打印机与打印模板。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintRequestData {
+    /// 打印机名称。
+    pub printer: String,
+    /// 打印模板。
+    pub template: PrinterTplOption,
+}
+
 /// 校验打印输入：P2 只校验打印机、打印模板与至少一个非空字段值。
 ///
 /// 模板引擎类型、模板内容与文件存在性依赖完整打印模板实体（P3c 接入），本阶段不校验。
@@ -705,21 +726,26 @@ pub fn build_print_data(
 /// 形参 `printer`：选中的打印机名称；
 /// 形参 `template`：选中的打印模板选项；
 /// 形参 `fields`：全部字段输入值。
+///
+/// 返回校验通过的打印机名称与模板；失败返回首条错误文案。
 pub fn validate_print_inputs(
     printer: Option<&str>,
     template: Option<&PrinterTplOption>,
     fields: &[(String, String)],
-) -> Result<(), String> {
-    if printer.is_none_or(java_is_blank) {
+) -> Result<PrintRequestData, String> {
+    let Some(printer) = printer.filter(|value| !java_is_blank(value)) else {
         return Err(PRINT_SELECT_PRINTER.to_owned());
-    }
-    if template.is_none() {
+    };
+    let Some(template) = template else {
         return Err(PRINT_SELECT_TEMPLATE.to_owned());
-    }
+    };
     if !fields.iter().any(|(_, value)| !java_is_blank(value)) {
         return Err(PRINT_NO_FIELD_DATA.to_owned());
     }
-    Ok(())
+    Ok(PrintRequestData {
+        printer: printer.to_owned(),
+        template: template.clone(),
+    })
 }
 
 /// 打印机/模板选项加载结果。
@@ -1007,16 +1033,16 @@ impl OcrMatchPage {
             controller.toast(ToastKind::Error, "OCR 服务尚未就绪");
             return;
         };
-        let images = Arc::clone(&services.images);
-        let pipeline = Arc::clone(&services.pipeline);
+        let services = Arc::clone(services);
         let token = next_request_token();
         self.ocr_token.set(token);
         self.set_loading(true);
         controller.spawn_task(
             move || -> Result<OcrResult, AppError> {
                 // 归档（若启用）：先移动后识别；归档关闭/失败时原路径返回。
-                let archived = images.archive_if_enabled(Some(&image_path));
-                Ok(pipeline.recognize_blocking(archived))
+                let archived = services.images.archive_if_enabled(Some(&image_path));
+                // 经服务入口在独立线程上同步等待异步管线，保留识别并发信号量。
+                Ok(services.recognize_sync(archived))
             },
             move |controller, result| {
                 let current =
@@ -1692,18 +1718,19 @@ fn print_requested(controller: &Rc<StartupController>) {
     let Some(Some(snapshot)) = snapshot else {
         return;
     };
-    if let Err(message) = validate_print_inputs(
+    let request = match validate_print_inputs(
         snapshot.printer.as_deref(),
         snapshot.template.as_ref(),
         &snapshot.fields,
     ) {
-        controller.toast(ToastKind::Error, message);
-        return;
-    }
-    let (Some(printer), Some(template)) = (snapshot.printer.clone(), snapshot.template.clone())
-    else {
-        return;
+        Ok(request) => request,
+        Err(message) => {
+            controller.toast(ToastKind::Error, message);
+            return;
+        }
     };
+    let printer = request.printer;
+    let template = request.template;
     let Some(services) = controller.context.ocr_services.get() else {
         controller.toast(ToastKind::Error, "打印失败: OCR 服务尚未就绪".to_owned());
         return;
@@ -1741,10 +1768,8 @@ fn print_requested(controller: &Rc<StartupController>) {
                 };
                 let matches =
                     service.find_mtrl_by_sup_codes_and_sup_mtrl_code(&sup_codes, sup_mtrl_code)?;
-                Ok(matches
-                    .into_iter()
-                    .find(|item| !java_is_blank(&item.mtrl_code))
-                    .map(|item| item.mtrl_code))
+                // 对齐源行为：只取首条命中，首条物料编码空白时保持空串。
+                Ok(first_mtrl_code(matches))
             };
             let data = build_print_data(
                 ocr_no.as_deref(),
@@ -1780,15 +1805,18 @@ mod tests {
     use std::cell::Cell as StdCell;
     use std::collections::BTreeSet;
 
+    use ol_core::error::AppError;
     use ol_core::model::ocr::{FieldExtraction, OcrResult};
-    use ol_core::model::{OcrLabelField, OcrLabelSup, OcrLabelTpl, PrinterTplOption};
+    use ol_core::model::{
+        OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl, PrinterTplOption,
+    };
 
     use super::{
         HISTORY_META_PREFIX, META_WAITING, MatchState, NO_TARGET_FIELDS, PRINT_NO_FIELD_DATA,
-        PRINT_SELECT_PRINTER, PRINT_SELECT_TEMPLATE, PrintPort, UnavailablePrintPort,
-        all_qrcode_contents, build_meta_text, build_print_data, build_qrcode_display_text,
-        field_display_value, field_label_text, unescape_control_from_display,
-        validate_print_inputs,
+        PRINT_SELECT_PRINTER, PRINT_SELECT_TEMPLATE, PrintPort, PrintRequestData,
+        UnavailablePrintPort, all_qrcode_contents, build_meta_text, build_print_data,
+        build_qrcode_display_text, field_display_value, field_label_text, first_mtrl_code,
+        unescape_control_from_display, validate_print_inputs,
     };
 
     /// 构造启用的目标字段。
@@ -2138,7 +2166,7 @@ mod tests {
         // 反查异常或返回空白：保持空串，不阻断组装。
         let fields = pairs(&[("sup_mtrl_code", "SMT-1")]);
         let data = build_print_data(None, &fields, "", "", "", |_| {
-            Err(ol_core::error::AppError::internal("db down"))
+            Err(AppError::internal("db down"))
         });
         assert_eq!(data.get("mtrl_code").map(String::as_str), Some(""));
         let data = build_print_data(None, &fields, "", "", "", |_| Ok(Some("  ".to_owned())));
@@ -2173,8 +2201,42 @@ mod tests {
         );
         assert_eq!(
             validate_print_inputs(Some("Zebra"), Some(&template), &fields),
-            Ok(())
+            Ok(PrintRequestData {
+                printer: "Zebra".to_owned(),
+                template: template.clone(),
+            })
         );
+    }
+
+    #[test]
+    fn should_use_first_mtrl_match_only() {
+        /// 构造供应商物料反查结果。
+        ///
+        /// 形参 `mtrl_code`：本系统物料编码。
+        fn mtrl(mtrl_code: &str) -> OcrLabelSupMtrl {
+            OcrLabelSupMtrl {
+                id: 0,
+                sup_id: 0,
+                sup_code: "S1".to_owned(),
+                sup_name: "供应A".to_owned(),
+                sup_mtrl_code: "SMT-1".to_owned(),
+                mtrl_code: mtrl_code.to_owned(),
+                remark: None,
+                created_by: String::new(),
+                created_at: String::new(),
+                updated_by: String::new(),
+                updated_at: String::new(),
+            }
+        }
+
+        // 首条非空：取首条。
+        assert_eq!(
+            first_mtrl_code(vec![mtrl("MC-1"), mtrl("MC-2")]),
+            Some("MC-1".to_owned())
+        );
+        // 首条空白：不回退后续行（对齐源 matches.get(0)）。
+        assert_eq!(first_mtrl_code(vec![mtrl("  "), mtrl("MC-2")]), None);
+        assert_eq!(first_mtrl_code(Vec::new()), None);
     }
 
     #[test]

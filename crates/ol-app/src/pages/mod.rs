@@ -34,6 +34,7 @@ use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR, ToastItem
 use crate::context::{self, AppContext};
 use crate::dialog::DialogUiState;
 use crate::image_preview::PreviewState;
+use crate::nav::PageId;
 use crate::session::Session;
 use crate::shell::{self, ShellState};
 use crate::slint_ids::toast_id_to_slint;
@@ -287,16 +288,13 @@ impl StartupController {
         }
         // OCR 完成事件交给识别中心缓存页消费；页面尚未创建时保留在服务队列，
         // 避免登录前或页面未激活时静默丢弃事件。
-        let _ = shell::with_cached_page(
-            self,
-            crate::nav::PageId::OcrMatch,
-            |page: &ocr_match::OcrMatchPage| {
+        let _ =
+            shell::with_cached_page(self, PageId::OcrMatch, |page: &ocr_match::OcrMatchPage| {
                 let events = self.drain_ocr_events();
                 if !events.is_empty() {
                     page.handle_ocr_events(events);
                 }
-            },
-        );
+            });
     }
 
     /// 取出全部已桥接到界面线程的 OCR 完成事件，保持投递顺序。

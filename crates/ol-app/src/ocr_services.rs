@@ -9,9 +9,11 @@
 //! 不影响桌面端其他功能。
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::Duration;
 
 use ol_core::db::DbPool;
@@ -33,6 +35,7 @@ use ol_ocr::watch::{
     FolderWatchService, FolderWatchStarter, WatchArchive, WatchDedup, WatchPipeline,
 };
 use ol_server::{OcrApiState, OcrServerHandle, new_channel, start as start_ocr_server};
+use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
@@ -44,6 +47,29 @@ pub const UI_EVENT_QUEUE_CAPACITY: usize = 64;
 
 /// HTTP 服务启动等待上限：绑定通常瞬时完成，超时视为启动失败并保持桌面端可用。
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 在新标准线程上阻塞等待异步任务，避免在 tokio 阻塞线程内嵌套 `block_on`。
+///
+/// 形参 `runtime`：共享运行时句柄；
+/// 形参 `future`：待执行的异步任务。
+///
+/// 线程创建失败或线程异常结束时返回内部错误。
+fn run_on_fresh_thread<T, F>(runtime: Handle, future: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    let (sender, receiver) = channel();
+    thread::Builder::new()
+        .name("ol-ocr-sync".to_owned())
+        .spawn(move || {
+            let _ = sender.send(runtime.block_on(future));
+        })
+        .map_err(|error| AppError::internal(format!("启动同步识别线程失败：{error}")))?;
+    receiver
+        .recv()
+        .map_err(|error| AppError::internal(format!("同步识别线程异常结束：{error}")))
+}
 
 /// 加锁并吞掉中毒错误：事件队列不维护跨线程不变式，毒化后仍可继续投递与清空。
 ///
@@ -217,7 +243,7 @@ impl OcrServices {
             Arc::clone(&self.images),
             self.events.clone(),
         ));
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) = channel();
         self.tasks.spawn_detached(async move {
             let _ = sender.send(start_ocr_server(port, state).await);
         });
@@ -241,6 +267,26 @@ impl OcrServices {
             .lock()
             .map(|guard| guard.is_some())
             .unwrap_or(false)
+    }
+
+    /// 同步执行一次识别：在新标准线程上等待异步管线，保留识别并发信号量。
+    ///
+    /// 形参 `image_path`：待识别图片路径。
+    ///
+    /// 线程创建失败或异常结束时发布失败事件并返回失败结果，调用方无需区分错误类型。
+    pub fn recognize_sync(&self, image_path: Option<String>) -> OcrResult {
+        let pipeline = Arc::clone(&self.pipeline);
+        let runtime = self.tasks.runtime_handle();
+        let fallback_path = image_path.clone();
+        match run_on_fresh_thread(runtime, async move { pipeline.recognize(image_path).await }) {
+            Ok(result) => result,
+            Err(error) => {
+                warn!("同步识别线程异常: {error}");
+                let message = error.to_string();
+                self.pipeline
+                    .publish_failure_external(fallback_path.as_deref(), "", &message)
+            }
+        }
     }
 
     /// 取出全部已桥接到界面线程的识别完成事件，保持投递顺序。
@@ -350,7 +396,7 @@ mod tests {
 
     use super::{
         UI_EVENT_QUEUE_CAPACITY, clear_ui_events, drain_ui_events, push_ui_event,
-        spawn_ui_event_bridge,
+        run_on_fresh_thread, spawn_ui_event_bridge,
     };
     use crate::tasks::TaskRunner;
 
@@ -377,6 +423,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         predicate()
+    }
+
+    #[test]
+    fn should_run_async_work_on_fresh_standard_thread() {
+        let runner = TaskRunner::new_with_threads(1).expect("创建任务运行时");
+        let thread_name = run_on_fresh_thread(runner.runtime_handle(), async {
+            std::thread::current().name().map(str::to_owned)
+        })
+        .expect("同步线程应正常返回");
+
+        // 任务必须在专用的新标准线程上执行，而非 tokio 运行时工作线程。
+        assert_eq!(thread_name.as_deref(), Some("ol-ocr-sync"));
     }
 
     #[test]
