@@ -252,6 +252,32 @@ pub struct QrCodeItem {
     pub content: String,
 }
 
+/// 条码位置的轴对齐外接矩形，对应源 `java.awt.Rectangle` 的几何字段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarcodeBbox {
+    /// 左上角 x 坐标。
+    pub left: i32,
+    /// 左上角 y 坐标。
+    pub top: i32,
+    /// 宽度。
+    pub width: i32,
+    /// 高度。
+    pub height: i32,
+}
+
+/// 条码识别明细，对应源 `QrCodeScanner.Barcode`（含类型、内容、矩阵码标志与可选位置）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Barcode {
+    /// 条码格式名（识别器原始值）。
+    pub r#type: String,
+    /// 条码内容原文。
+    pub content: String,
+    /// 是否为二维矩阵码（`false` 表示一维条码）。
+    pub matrix: bool,
+    /// 外接矩形；`None` 表示识别器未提供位置。
+    pub bbox: Option<BarcodeBbox>,
+}
+
 /// 单条供应商物料反查匹配结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
