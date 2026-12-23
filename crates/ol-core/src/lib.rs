@@ -19,5 +19,6 @@ pub mod model;
 pub mod ocr_no;
 pub mod paging;
 pub mod qrtext;
+pub mod rule;
 pub mod service;
 pub mod single_instance;
