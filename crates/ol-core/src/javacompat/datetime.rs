@@ -50,6 +50,36 @@ pub struct JavaTz {
     pub offset_seconds: i32,
 }
 
+/// 纯数字自动识别梯队模式串（按梯队优先级顺序）。
+const COMPACT_NUMERIC_PATTERN_LIST: [&str; 8] = [
+    "yyyyMMddHHmmss",
+    "yyyyMMddHHmm",
+    "yyyyMMdd",
+    "yyMMdd",
+    "yyyyMM",
+    "yyMM",
+    "yyyyww",
+    "yyww",
+];
+
+/// 日期指令显式源的时间戳关键字（秒级/毫秒级）。
+const EPOCH_SOURCE_KEYWORDS: [&str; 2] = ["epoch", "epoch_ms"];
+
+/// 返回自动识别使用的含分隔符日期模式列表（28 条，按优先级顺序）。
+pub fn auto_detect_patterns() -> &'static [&'static str] {
+    &AUTO_DETECT_PATTERN_LIST
+}
+
+/// 返回自动识别使用的纯数字紧凑日期模式列表（按梯队顺序）。
+pub fn compact_numeric_patterns() -> &'static [&'static str] {
+    &COMPACT_NUMERIC_PATTERN_LIST
+}
+
+/// 返回日期指令显式源的时间戳关键字列表。
+pub fn epoch_source_keywords() -> &'static [&'static str] {
+    &EPOCH_SOURCE_KEYWORDS
+}
+
 /// 模式中的字段类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldKind {
@@ -1197,5 +1227,28 @@ mod tests {
             Some(dt(2024, 1, 5, 0, 0, 0, 0))
         );
         assert_eq!(parse_and_normalize("yyyy-MM-dd", "2024-01-05x"), None);
+    }
+
+    #[test]
+    fn should_expose_supported_pattern_metadata() {
+        let auto = auto_detect_patterns();
+        assert_eq!(auto.len(), 28);
+        assert_eq!(auto[0], "yyyy-M-d H:m:s[.S]");
+        assert_eq!(auto[27], "yy.w");
+        assert_eq!(
+            compact_numeric_patterns(),
+            [
+                "yyyyMMddHHmmss",
+                "yyyyMMddHHmm",
+                "yyyyMMdd",
+                "yyMMdd",
+                "yyyyMM",
+                "yyMM",
+                "yyyyww",
+                "yyww"
+            ]
+            .as_slice()
+        );
+        assert_eq!(epoch_source_keywords(), ["epoch", "epoch_ms"].as_slice());
     }
 }

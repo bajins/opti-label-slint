@@ -50,6 +50,44 @@ pub fn java_is_blank(s: &str) -> bool {
     s.chars().all(java_is_whitespace)
 }
 
+/// 按 Java `String.split("\\R")` 语义切分行。
+///
+/// 换行点包括 `\r\n`（作为一个换行）、`\n`、`\r`、`\u{000B}`、`\u{000C}`、
+/// `\u{0085}`、`\u{2028}`、`\u{2029}`；与 Java `split` 默认 limit=0 一致，
+/// 尾随空串被丢弃，空输入返回单个空串。
+///
+/// 形参 `s`：待切分的字符串。
+pub fn split_java_lines(s: &str) -> Vec<&str> {
+    if s.is_empty() {
+        return vec![s];
+    }
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        let is_break = matches!(
+            ch,
+            '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        );
+        if !is_break {
+            continue;
+        }
+        lines.push(&s[start..idx]);
+        // CRLF 作为一个换行整体消费。
+        if ch == '\r' && chars.peek().is_some_and(|&(_, next)| next == '\n') {
+            chars.next();
+        }
+        start = chars.peek().map_or(s.len(), |&(next_idx, _)| next_idx);
+    }
+    if start < s.len() {
+        lines.push(&s[start..]);
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
 /// 判断字符串是否非空且全部为 ASCII 数字 `0-9`。
 ///
 /// 形参 `s`：待判定的字符串。
@@ -266,5 +304,21 @@ mod tests {
     fn should_lower_case_with_turkish_dotted_i_without_locale() {
         assert_eq!(to_lower_root("\u{0130}"), "i\u{0307}");
         assert!(!contains_ignore_case("I", "\u{0131}"));
+    }
+
+    #[test]
+    fn should_split_lines_like_java_regex_linebreak() {
+        // Java String.split("\\R"):空串保留一个空元素;尾随空串丢弃。
+        assert_eq!(split_java_lines(""), vec![""]);
+        assert!(split_java_lines("\n").is_empty());
+        assert_eq!(split_java_lines("a\n"), vec!["a"]);
+        assert_eq!(split_java_lines("a\r\n\r\nb"), vec!["a", "", "b"]);
+        assert_eq!(split_java_lines("a\r\rb"), vec!["a", "", "b"]);
+        // 全部 Java line break 种类,CRLF 只算一个换行。
+        assert_eq!(
+            split_java_lines("a\r\nb\nc\rd\u{000B}e\u{000C}f\u{0085}g\u{2028}h\u{2029}i"),
+            vec!["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+        );
+        assert_eq!(split_java_lines("一行"), vec!["一行"]);
     }
 }

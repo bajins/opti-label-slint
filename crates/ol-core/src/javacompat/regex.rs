@@ -99,6 +99,25 @@ impl JavaRegex {
             _ => None,
         }
     }
+
+    /// 返回捕获组数量（不含组 0），对齐 Java `Matcher.groupCount()`。
+    pub fn capture_count(&self) -> usize {
+        self.inner.capture_names().len().saturating_sub(1)
+    }
+
+    /// 返回全部命名捕获组名称，按字典序升序排列以保证输出稳定。
+    pub fn named_group_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.named_groups.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// 返回正则编译错误描述：合法返回 `None`，非法返回 PCRE2 错误描述。
+    ///
+    /// 形参 `pattern`：待检测的正则表达式字符串。
+    pub fn compile_error_description(pattern: &str) -> Option<String> {
+        Self::compile(pattern).err().map(|err| err.0)
+    }
 }
 
 /// 单次匹配的只读视图，持有文本引用与各捕获组的位置信息。
@@ -545,5 +564,30 @@ mod tests {
         let lit = JavaRegex::compile("a").expect("pattern compiles");
         let m = lit.find("abc").expect("match exists");
         assert_eq!(replace_group_refs("copied $ x", &m), "copied $ x");
+    }
+
+    #[test]
+    fn should_expose_capture_metadata_for_validation() {
+        let re = JavaRegex::compile(r"PN:(?<code>\S+)-(?<num>\d+)").expect("pattern compiles");
+        assert_eq!(re.capture_count(), 2);
+        assert_eq!(
+            re.named_group_names(),
+            vec!["code".to_string(), "num".to_string()]
+        );
+
+        let plain = JavaRegex::compile(r"\d+").expect("pattern compiles");
+        assert_eq!(plain.capture_count(), 0);
+        assert!(plain.named_group_names().is_empty());
+
+        // 命名组名排序稳定,且重名只记录一次。
+        let ordered = JavaRegex::compile(r"(?<z>a)(?<a>b)(?<m>c)").expect("pattern compiles");
+        assert_eq!(
+            ordered.named_group_names(),
+            vec!["a".to_string(), "m".to_string(), "z".to_string()]
+        );
+        assert_eq!(ordered.capture_count(), 3);
+
+        assert_eq!(JavaRegex::compile_error_description(r"\d+"), None);
+        assert!(JavaRegex::compile_error_description("(").is_some());
     }
 }
