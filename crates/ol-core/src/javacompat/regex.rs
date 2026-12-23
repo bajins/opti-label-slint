@@ -1,13 +1,14 @@
 //! Java 兼容正则层：基于 PCRE2（8-bit UTF 模式、不启用 UCP）封装查找与替换。
 //!
 //! 核心逻辑：`JavaRegex` 编译并执行 PCRE2 正则，匹配结果以 `JavaMatch` 暴露
-//! Java `Matcher` 风格的访问接口（组 0 为整段匹配）。`java_replace_all` 按 Java
-//! `Matcher.appendReplacement` 规则解析替换串并做全局替换；`replace_group_refs`
+//! Java `Matcher` 风格的访问接口（组 0 为整段匹配）；`MatchSnapshot` 把一次匹配的
+//! 分组文本整体拷贝出来，供需要跨表达式复用捕获组的纯函数使用；`java_replace_all`
+//! 按 Java `Matcher.appendReplacement` 规则解析替换串并做全局替换；`replace_group_refs`
 //! 实现一次性分组引用扫描，等价于 token 正则 `\$\$|\$(?:(\d+)|([A-Za-z][A-Za-z0-9]*))`。
 //! 设计意图：不启用 UCP 以保持 `\d \w \s \b` 为 ASCII 语义，且不加
 //! `PCRE2_DOLLAR_ENDONLY` 以使 `$` 可匹配末尾换行之前，与 Java 默认行为对齐。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -48,6 +49,44 @@ impl fmt::Display for JavaReplaceError {
 }
 
 impl std::error::Error for JavaReplaceError {}
+
+/// 一次匹配的捕获组文本快照，供跨表达式复用分组引用。
+///
+/// `full` 为组 0（整段匹配），`groups[i]` 对应编号 `i + 1` 的捕获组；
+/// `named_groups` 只收录正则中出现的命名组，未参与匹配时值为 `None`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchSnapshot {
+    /// 整段匹配文本（组 0）。
+    pub full: String,
+    /// 编号 1..=group_count 的捕获组文本，未参与匹配为 `None`。
+    pub groups: Vec<Option<String>>,
+    /// 命名捕获组文本，未参与匹配为 `None`。
+    pub named_groups: BTreeMap<String, Option<String>>,
+}
+
+impl MatchSnapshot {
+    /// 按编号取捕获组文本：编号 0 为整段匹配；越界或未参与匹配时返回 `None`。
+    ///
+    /// 形参 `idx`：捕获组编号。
+    pub fn group(&self, idx: usize) -> Option<&str> {
+        if idx == 0 {
+            return Some(self.full.as_str());
+        }
+        self.groups.get(idx - 1).and_then(Option::as_deref)
+    }
+
+    /// 按名称取捕获组文本：未知名称或未参与匹配时返回 `None`。
+    ///
+    /// 形参 `name`：分组名称。
+    pub fn group_named(&self, name: &str) -> Option<&str> {
+        self.named_groups.get(name).and_then(Option::as_deref)
+    }
+
+    /// 返回整段匹配文本（等价于组 0）。
+    pub fn full(&self) -> &str {
+        &self.full
+    }
+}
 
 /// 已编译的 Java 兼容正则。
 #[derive(Debug, Clone)]
@@ -95,6 +134,37 @@ impl JavaRegex {
         let mut locs = self.inner.capture_locations();
         match self.inner.captures_read(&mut locs, text.as_bytes()) {
             Ok(Some(_)) => Some(JavaMatch::from_locations(text, locs, &self.named_groups)),
+            // 未命中或引擎报错（如超出匹配限制）均按未命中处理。
+            _ => None,
+        }
+    }
+
+    /// 返回文本中最靠左的首个匹配快照（与 [`Self::find`] 同语义，匹配或引擎错误时返回 `None`）。
+    ///
+    /// 形参 `text`：待搜索的文本。
+    pub fn find_snapshot(&self, text: &str) -> Option<MatchSnapshot> {
+        let mut locs = self.inner.capture_locations();
+        match self.inner.captures_read(&mut locs, text.as_bytes()) {
+            Ok(Some(_)) => {
+                let group_text = |idx: usize| {
+                    locs.get(idx)
+                        .and_then(|(start, end)| text.get(start..end))
+                        .map(str::to_owned)
+                };
+                let group_count = locs.len().saturating_sub(1);
+                let groups = (1..=group_count).map(group_text).collect();
+                // 命名组按名称排序输出，保证快照比较与序列化稳定。
+                let named_groups = self
+                    .named_groups
+                    .iter()
+                    .map(|(name, &idx)| (name.clone(), group_text(idx)))
+                    .collect();
+                Some(MatchSnapshot {
+                    full: group_text(0).unwrap_or_default(),
+                    groups,
+                    named_groups,
+                })
+            }
             // 未命中或引擎报错（如超出匹配限制）均按未命中处理。
             _ => None,
         }
@@ -396,6 +466,69 @@ pub fn replace_group_refs(expr: &str, m: &JavaMatch<'_>) -> String {
     out
 }
 
+/// 按分组引用语法一次性展开表达式（作用于匹配快照，不二次扫描）。
+///
+/// token 语义与 [`replace_group_refs`] 完全一致：`$$` 输出字面 `$`；`$n` 解析失败、
+/// 超出分组数量或未参与匹配时输出空串；`$name` 未知或未参与匹配时输出空串；
+/// 其余字符原样复制（含未被 token 匹配的孤立 `$`）。
+///
+/// 形参 `expr`：含分组引用的表达式；
+/// 形参 `snapshot`：匹配快照，用于按编号或名称读取分组文本。
+pub fn replace_group_refs_snapshot(expr: &str, snapshot: &MatchSnapshot) -> String {
+    let bytes = expr.as_bytes();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &expr[i..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch != '$' {
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let after = &rest[1..];
+        match after.as_bytes().first() {
+            // `$$` → 字面 `$`。
+            Some(b'$') => {
+                out.push('$');
+                i += 2;
+            }
+            // `$n`：解析失败、越界或分组未参与 → 空串。
+            Some(byte) if byte.is_ascii_digit() => {
+                let len = after.bytes().take_while(u8::is_ascii_digit).count();
+                let digits = &after[..len];
+                let group_count = snapshot.groups.len();
+                if let Some(g) = digits
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n <= group_count)
+                    .and_then(|n| snapshot.group(n))
+                {
+                    out.push_str(g);
+                }
+                i += 1 + len;
+            }
+            // `$name`：名称未知或分组未参与 → 空串。
+            Some(byte) if byte.is_ascii_alphabetic() => {
+                let len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
+                let name = &after[..len];
+                if let Some(g) = snapshot.group_named(name) {
+                    out.push_str(g);
+                }
+                i += 1 + len;
+            }
+            // 未构成 token 的 `$` 原样复制。
+            _ => {
+                out.push('$');
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// 判断正则表达式是否可编译通过。
 ///
 /// 形参 `pattern`：待校验的正则表达式字符串。
@@ -564,6 +697,71 @@ mod tests {
         let lit = JavaRegex::compile("a").expect("pattern compiles");
         let m = lit.find("abc").expect("match exists");
         assert_eq!(replace_group_refs("copied $ x", &m), "copied $ x");
+    }
+
+    #[test]
+    fn should_snapshot_groups_named_groups_and_replace_refs() {
+        let re = JavaRegex::compile(r"(?<a>X)(Y)?(\d+)").expect("pattern compiles");
+        let snapshot = re.find_snapshot("X12").expect("match exists");
+        assert_eq!(snapshot.full, "X12");
+        assert_eq!(snapshot.full(), "X12");
+        assert_eq!(
+            snapshot.groups,
+            vec![Some("X".to_string()), None, Some("12".to_string())]
+        );
+        assert_eq!(
+            snapshot.named_groups,
+            BTreeMap::from([("a".to_string(), Some("X".to_string()))])
+        );
+        assert_eq!(snapshot.group(0), Some("X12"));
+        assert_eq!(snapshot.group(1), Some("X"));
+        assert_eq!(snapshot.group(2), None);
+        assert_eq!(snapshot.group(4), None);
+        assert_eq!(snapshot.group_named("a"), Some("X"));
+        assert_eq!(snapshot.group_named("missing"), None);
+
+        // 命名组只收录正则中出现的名称；未参与匹配为 None。
+        let alt = JavaRegex::compile(r"(?<a>X)|(?<b>Y)").expect("pattern compiles");
+        let snapshot = alt.find_snapshot("Y").expect("match exists");
+        assert_eq!(snapshot.full, "Y");
+        assert_eq!(snapshot.group_named("a"), None);
+        assert_eq!(snapshot.group_named("b"), Some("Y"));
+        assert_eq!(
+            snapshot.named_groups,
+            BTreeMap::from([
+                ("a".to_string(), None),
+                ("b".to_string(), Some("Y".to_string())),
+            ])
+        );
+
+        // 与 find 一致：未命中不产快照；零宽匹配的 full 为空串。
+        assert_eq!(re.find_snapshot("abc"), None);
+        let zero = JavaRegex::compile(r"(?=(?<code>\d{4}))").expect("pattern compiles");
+        let snapshot = zero.find_snapshot("AB1234").expect("match exists");
+        assert_eq!(snapshot.full, "");
+        assert_eq!(snapshot.groups, vec![Some("1234".to_string())]);
+        assert_eq!(snapshot.group_named("code"), Some("1234"));
+
+        // 与 replace_group_refs 同一 token 语义：越界/未参与/未知名称均输出空串。
+        assert_eq!(
+            replace_group_refs_snapshot("$a-$3-$2-$$-$9-$zz", &snapshot_named_x()),
+            "X-12--$--"
+        );
+        let snapshot = snapshot_named_x();
+        assert_eq!(replace_group_refs_snapshot("$0", &snapshot), "X12");
+        assert_eq!(replace_group_refs_snapshot("$01", &snapshot), "X");
+        assert_eq!(
+            replace_group_refs_snapshot("copied $ x", &snapshot),
+            "copied $ x"
+        );
+    }
+
+    /// 构造 `(?<a>X)(Y)?(\d+)` 在 "X12" 上的快照，供分组引用断言复用。
+    fn snapshot_named_x() -> MatchSnapshot {
+        JavaRegex::compile(r"(?<a>X)(Y)?(\d+)")
+            .expect("pattern compiles")
+            .find_snapshot("X12")
+            .expect("match exists")
     }
 
     #[test]

@@ -4,4 +4,5 @@ pub mod anchor;
 pub mod block;
 pub mod escape;
 pub mod fuzzy;
+pub mod template;
 pub mod validator;
