@@ -293,7 +293,7 @@ impl StartupController {
     /// OCR 服务尚未装配时返回空列表；识别中心页面（后续接入）在页面轮询中调用本方法
     /// 并刷新界面，未消费事件由服务队列按容量丢弃最旧条目。
     // 识别中心页面接入后由 `poll_tasks` 消费。
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "供 Task 13 识别中心页面在轮询中消费事件")]
     pub fn drain_ocr_events(&self) -> Vec<OcrDoneEvent> {
         self.context
             .ocr_services
@@ -430,6 +430,7 @@ mod tests {
     use super::db_setup::{DbSetupForm, initialize_database};
     use super::{prepare_services, reconcile_toast_model};
     use crate::context::build_context;
+    use crate::ports::FolderWatchPort;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -456,7 +457,10 @@ mod tests {
     #[test]
     fn should_prepare_services_after_database_initialization() {
         let dir = temp_dir();
-        let context = build_context(config::defaults(), dir.clone(), "test-fp".to_owned()).unwrap();
+        // 测试使用内核分配端口，避免监听固定 8080 与并行测试或本机进程冲突。
+        let mut config = config::defaults();
+        config.server.port = 0;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
         let form = DbSetupForm {
             db_name: "optilabel".to_owned(),
             db_user: "sa".to_owned(),
@@ -479,6 +483,23 @@ mod tests {
         assert!(context.config_services.get().is_some());
         // OCR 服务与监控端口在同一次装配中填充：引擎池构造不加载模型。
         assert!(context.ocr_services.get().is_some());
+        let ocr = context.ocr_services.get().expect("OCR 服务应已装配");
+        assert!(ocr.is_server_running());
+        let bound_port = ocr
+            .server
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|handle| handle.addr.port()));
+        assert!(
+            bound_port.is_some_and(|port| port != 0),
+            "端口 0 应由内核分配实际端口：{bound_port:?}"
+        );
+        // 可替换监控句柄已绑定真实服务：启动/停止即时生效。
+        assert!(!context.watch.is_watching());
+        context.watch.start(&dir).expect("监控应可启动");
+        assert!(context.watch.is_watching());
+        context.watch.stop();
+        assert!(!context.watch.is_watching());
         // 首装时间与启动时间已从 `.dbpass` 同步到系统配置。
         let system_config = context.system_config.get().unwrap();
         assert!(system_config.get("first_install_date").is_some());

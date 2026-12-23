@@ -145,7 +145,10 @@ pub fn build_context(
 /// 返回错误表示后台任务运行时创建失败。自定义监控端口不参与服务装配后的
 /// [`AppContext::watch`] 替换，该字段只保留一个尚未绑定的空句柄。
 // 生产启动统一走 `build_context`；本入口保留给需要注入端口的测试与后续装配场景。
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "保留端口注入入口给兼容测试与后续装配场景")
+)]
 pub fn build_context_with_ports(
     config: Config,
     data_dir: PathBuf,
@@ -362,15 +365,20 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use ol_core::config;
     use ol_core::db::repo_users::UserRepo;
     use ol_core::db::{open_pool, run_migrations};
     use ol_core::dbpass::DbPassConfig;
     use ol_core::model::Role;
     use ol_core::service::auth::AuthService;
 
-    use super::{has_enabled_admin_in_configured_db, has_enabled_admin_in_pool};
+    use super::{
+        build_context_with_ports, has_enabled_admin_in_configured_db, has_enabled_admin_in_pool,
+    };
+    use crate::ports::{EmptyPrinterLister, FolderWatchPort, UnavailableFolderWatch};
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -392,6 +400,28 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_keep_custom_watch_port_when_building_context_with_ports() {
+        let dir = temp_dir();
+        let custom: Arc<dyn FolderWatchPort> = Arc::new(UnavailableFolderWatch);
+        let context = build_context_with_ports(
+            config::defaults(),
+            dir.clone(),
+            "test-fp".to_owned(),
+            custom,
+            Arc::new(EmptyPrinterLister),
+        )
+        .unwrap();
+
+        // 自定义端口与可替换句柄解耦：句柄保持未绑定，端口保持 P1 未接入语义。
+        assert!(!context.watch.is_watching());
+        assert!(!context.watch_port.is_watching());
+        assert!(context.watch_port.start(Path::new("C:/watch")).is_err());
+
+        drop(context);
+        remove_temp_dir(&dir);
     }
 
     #[test]

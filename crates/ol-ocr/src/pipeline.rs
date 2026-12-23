@@ -43,7 +43,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::warn;
 
 use crate::engine::{
-    BarcodeScannerBackend, EngineSelection, OneOcrPool, PaddlePool, effective_engine,
+    BarcodeScannerBackend, EngineSelection, OneOcrPool, PaddlePool, effective_engine, oneocr,
 };
 use crate::events::{OcrDoneEvent, OcrEventSink};
 use crate::refine::refine_blocks;
@@ -312,7 +312,7 @@ impl OcrConfigPort for SystemConfigPort {
     ///
     /// 形参 `tier`：OneOCR 模型档位。
     fn one_ocr_available(&self, tier: ModelTier) -> bool {
-        crate::engine::oneocr::is_available(&self.data_dir, tier)
+        oneocr::is_available(&self.data_dir, tier)
     }
 }
 

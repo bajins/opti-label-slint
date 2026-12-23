@@ -27,7 +27,7 @@ pub trait FolderWatchPort: Send + Sync {
 
 /// 尚未接入文件夹监控模块时的占位端口：启动总是返回内部错误。
 // P1 测试与未装配场景使用；生产启动改由 `SwappableFolderWatch` 绑定真实服务。
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "P1 测试保留未接入占位端口"))]
 pub struct UnavailableFolderWatch;
 
 impl FolderWatchPort for UnavailableFolderWatch {
