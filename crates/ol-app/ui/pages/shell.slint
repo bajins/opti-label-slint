@@ -20,6 +20,7 @@ import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
 import { LabelTplPage } from "label_tpl.slint";
+import { OcrMatchPage } from "ocr_match.slint";
 import { SupPage } from "sup.slint";
 import { SupMtrlPage } from "sup_mtrl.slint";
 import { FieldPage } from "field.slint";
@@ -874,6 +875,10 @@ export component Shell inherits Rectangle {
                             enabled: root.page-fade-enabled;
                         }
 
+                        if root.current-page == 0 : OcrMatchPage {
+                            width: 100%;
+                            height: 100%;
+                        }
                         if root.current-page == 1 : LabelTplPage {
                             width: 100%;
                             height: 100%;
@@ -903,8 +908,8 @@ export component Shell inherits Rectangle {
                             height: 100%;
                         }
 
-                        // 识别中心、识别日志、打印模板、打印机查询在 P1 仍为占位页。
-                        if root.current-page == 0 || root.current-page == 5 || root.current-page == 6 || root.current-page == 7 : Rectangle {
+                        // 识别日志、打印模板、打印机查询在 P1 仍为占位页。
+                        if root.current-page == 5 || root.current-page == 6 || root.current-page == 7 : Rectangle {
                             width: 100%;
                             height: 100%;
                             background: Theme.bg;

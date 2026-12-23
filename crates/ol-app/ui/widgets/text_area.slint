@@ -1,4 +1,4 @@
-// 多行文本输入区：主题化边框、占位符、错误红框与焦点环，Enter 在控件内换行。
+// 多行文本输入区：主题化边框、占位符、错误红框与焦点环，默认 Enter 在控件内换行。
 
 import { Theme } from "../theme.slint";
 
@@ -13,8 +13,13 @@ export component TextArea inherits Rectangle {
     in property <bool> read-only: false;
     // 可见行数，用于估算控件高度。
     in property <int> rows: 2;
+    // 回车提交语义：为 true 时 Enter 触发 accepted 并阻止插入换行；默认 false 保持换行。
+    in property <bool> submit-on-enter: false;
     // 当前键盘焦点是否位于多行输入框（供弹窗焦点循环按实际焦点计算下一项）。
     out property <bool> has-focus: input.has-focus;
+
+    // 回车提交（仅在 submit-on-enter 为 true 时触发）。
+    callback accepted();
 
     // 把键盘焦点移动到内部多行输入框。
     public function take-focus() {
@@ -50,6 +55,15 @@ export component TextArea inherits Rectangle {
             vertical-alignment: top;
             accessible-label: root.label != "" ? root.label : root.placeholder;
             text <=> root.text;
+
+            // 提交语义：拦截 Enter 通知外部，其余按键保持多行输入默认行为。
+            key-pressed(event) => {
+                if root.submit-on-enter && event.text == Key.Return {
+                    root.accepted();
+                    return accept;
+                }
+                return reject;
+            }
         }
     }
 

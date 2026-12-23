@@ -69,10 +69,6 @@ fn push_ui_event(queue: &Mutex<VecDeque<OcrDoneEvent>>, event: OcrDoneEvent) {
 /// 取出全部界面事件，保持投递顺序。
 ///
 /// 形参 `queue`：界面事件队列。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "供 Task 13 识别中心页面经服务入口消费事件")
-)]
 fn drain_ui_events(queue: &Mutex<VecDeque<OcrDoneEvent>>) -> Vec<OcrDoneEvent> {
     lock_queue(queue).drain(..).collect()
 }
@@ -248,8 +244,8 @@ impl OcrServices {
     }
 
     /// 取出全部已桥接到界面线程的识别完成事件，保持投递顺序。
-    // 识别中心页面接入后由页面轮询消费；当前仅由会话测试与后续任务调用。
-    #[expect(dead_code, reason = "供 Task 13 识别中心页面消费事件")]
+    ///
+    /// 由识别中心页面经根轮询消费，未消费事件按队列容量丢弃最旧条目。
     pub fn drain_ui_events(&self) -> Vec<OcrDoneEvent> {
         drain_ui_events(&self.ui_events)
     }

@@ -1,0 +1,459 @@
+// 识别中心页面：左侧图片预览、二维码输入与可折叠识别内容，右侧识别号、供应商与目标字段编辑区。
+// 页面只渲染 Rust 侧 OcrMatchState 并转发用户操作；识别、字段回填与打印判定全部由页面控制器完成。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { Splitter } from "../widgets/splitter.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 目标字段行：field-code 作为打印数据键，field-name 为「编码（名称）」标签。
+export struct MatchFieldRow {
+    // 目标字段编码。
+    field-code: string,
+    // 字段标签（编码（名称））。
+    field-name: string,
+    // 当前编辑值。
+    value: string,
+    // 输入框占位提示（字段行不使用占位，保持为空）。
+    placeholder: string,
+}
+
+// 识别中心全局状态：由 Rust 填充并响应回调。
+export global OcrMatchState {
+    // 「识别内容」折叠区是否收起（默认收起）。
+    in-out property <bool> ocr-collapsed: true;
+    // 识别是否进行中（仅状态反馈，不阻塞页面操作）。
+    in-out property <bool> loading: false;
+    // 识别元信息（等待识别/命中模板/未识别/失败）。
+    in-out property <string> meta-text: "等待识别";
+    // OCR 识别原文（只读展示）。
+    in-out property <string> ocr-text;
+    // 二维码展示/录入文本（显示层转义）。
+    in-out property <string> qrcode-text;
+    // 图片预览与原始像素尺寸。
+    in-out property <image> preview-image;
+    in-out property <int> image-width: 0;
+    in-out property <int> image-height: 0;
+    // 识别号展示文本；无结果为「-」。
+    in-out property <string> ocr-no: "-";
+    // 供应商候选（编码列表）、选中下标与可用状态；候选少于 2 家或历史恢复时禁用。
+    in-out property <[ComboItem]> sup-candidates;
+    in-out property <int> selected-sup-index: -1;
+    in-out property <bool> sup-enabled: false;
+    // 当前供应商名称（只读展示）。
+    in-out property <string> sup-name;
+    // 目标字段行；为空时显示「无目标字段」。
+    in-out property <[MatchFieldRow]> field-rows;
+    in-out property <bool> fields-empty: false;
+    // 打印机与打印模板选项及选中下标。
+    in-out property <[ComboItem]> printer-options;
+    in-out property <int> selected-printer-index: -1;
+    in-out property <[ComboItem]> template-options;
+    in-out property <int> selected-template-index: -1;
+    // 打印进行中与打印可用状态。
+    in-out property <bool> printing: false;
+    in-out property <bool> can-print: false;
+    // 是否存在可重新识别的图片。
+    in-out property <bool> can-rerecognize: false;
+    // 当前识别图片路径（供重新识别使用）。
+    in-out property <string> current-image-path;
+
+    // 选择图片。
+    callback select-image();
+    // 对当前图片重新识别。
+    callback re-recognize();
+    // 二维码回车提交（显示层文本）。
+    callback submit-qrcode(string);
+    // 复制识别号。
+    callback copy-ocr-no();
+    // 复制指定文本。
+    callback copy-text(string);
+    // 切换「识别内容」折叠状态。
+    callback toggle-ocr-collapsed();
+    // 字段输入变化（行下标, 新值）。
+    callback field-edited(int, string);
+    // 字段输入失焦提交（行下标, 最终值），用于把手工值写回模型行。
+    callback field-committed(int, string);
+    // 供应商下拉选中变化。
+    callback sup-changed(int);
+    // 打印机下拉选中变化。
+    callback printer-changed(int);
+    // 打印模板下拉选中变化。
+    callback template-changed(int);
+    // 请求打印。
+    callback print-requested();
+}
+
+export component OcrMatchPage inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // 顶部工具栏：左侧打印控件、右侧识图操作，中间留白分隔两组。
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            printer-combo := ComboBox {
+                width: 180px;
+                items: OcrMatchState.printer-options;
+                selected-index <=> OcrMatchState.selected-printer-index;
+                placeholder: "选择打印机";
+                label: "选择打印机";
+                selected(index) => {
+                    OcrMatchState.printer-changed(index);
+                }
+            }
+
+            template-combo := ComboBox {
+                width: 180px;
+                items: OcrMatchState.template-options;
+                selected-index <=> OcrMatchState.selected-template-index;
+                placeholder: "选择打印模板";
+                label: "选择打印模板";
+                selected(index) => {
+                    OcrMatchState.template-changed(index);
+                }
+            }
+
+            Button {
+                text: OcrMatchState.printing ? "打印中" : "打印";
+                small: true;
+                enabled: OcrMatchState.can-print;
+                clicked => {
+                    OcrMatchState.print-requested();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+
+            Button {
+                text: "选择图片";
+                small: true;
+                clicked => {
+                    OcrMatchState.select-image();
+                }
+            }
+
+            Button {
+                text: "重新识别";
+                variant: 2;
+                small: true;
+                enabled: OcrMatchState.can-rerecognize;
+                clicked => {
+                    OcrMatchState.re-recognize();
+                }
+            }
+        }
+
+        // 主体分栏：左侧 60% 图片与二维码，右侧 40% 匹配数据；分隔条限制在 40%~60% 区间。
+        split-root := Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            property <float> split-ratio: 0.6;
+
+            left-panel := Rectangle {
+                x: 0;
+                y: 0;
+                width: (split-root.width - 6px) * split-root.split-ratio;
+                height: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "图片预览";
+                        color: Theme.primary;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        accessible-role: text;
+                    }
+
+                    // 图片视口：按面板宽度等比适配，超高时可在框内纵向滚动。
+                    image-frame := Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 160px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius-md;
+                        clip: true;
+
+                        image-flick := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            interactive: true;
+                            content-width: self.width;
+                            content-height: max(self.height, OcrMatchState.image-height * 1px);
+
+                            Image {
+                                x: 0;
+                                y: 0;
+                                width: image-flick.width;
+                                height: max(image-flick.height, OcrMatchState.image-height * 1px);
+                                source: OcrMatchState.preview-image;
+                                image-fit: contain;
+                                accessible-label: "识别图片预览";
+                            }
+                        }
+
+                        if OcrMatchState.image-width == 0 : Text {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            text: "暂无图片";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-md;
+                            accessible-role: text;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        text: "二维码";
+                        color: Theme.primary;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        accessible-role: text;
+                    }
+
+                    TextArea {
+                        text <=> OcrMatchState.qrcode-text;
+                        rows: 3;
+                        placeholder: "扫描或输入二维码内容后按回车";
+                        label: "二维码内容";
+                        submit-on-enter: true;
+                        accepted => {
+                            OcrMatchState.submit-qrcode(OcrMatchState.qrcode-text);
+                        }
+                    }
+
+                    // 识别内容折叠头：默认收起；展开后追加复制原文入口。
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Button {
+                            text: OcrMatchState.ocr-collapsed ? "识别内容 ▸" : "识别内容 ▾";
+                            variant: 4;
+                            small: true;
+                            clicked => {
+                                OcrMatchState.toggle-ocr-collapsed();
+                            }
+                        }
+
+                        if !OcrMatchState.ocr-collapsed : Button {
+                            text: "复制原文";
+                            variant: 2;
+                            small: true;
+                            enabled: OcrMatchState.ocr-text != "";
+                            clicked => {
+                                OcrMatchState.copy-text(OcrMatchState.ocr-text);
+                            }
+                        }
+                    }
+
+                    if !OcrMatchState.ocr-collapsed : VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 8px;
+
+                        Text {
+                            text: OcrMatchState.meta-text;
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
+
+                        TextArea {
+                            text <=> OcrMatchState.ocr-text;
+                            read-only: true;
+                            rows: 5;
+                            placeholder: "OCR 识别原文将显示在此，可与右侧提取字段对照";
+                            label: "OCR 识别原文";
+                        }
+                    }
+                }
+            }
+
+            right-panel := Rectangle {
+                x: left-panel.width + 6px;
+                y: 0;
+                width: split-root.width - left-panel.width - 6px;
+                height: 100%;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "匹配数据";
+                        color: Theme.primary;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        accessible-role: text;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "识别号:";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            accessible-role: text;
+                        }
+
+                        Text {
+                            text: OcrMatchState.ocr-no;
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            accessible-role: text;
+                            accessible-label: "识别号：" + OcrMatchState.ocr-no;
+                        }
+
+                        Button {
+                            text: "复制";
+                            variant: 2;
+                            small: true;
+                            clicked => {
+                                OcrMatchState.copy-ocr-no();
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "供应商编码:";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            accessible-role: text;
+                        }
+
+                        sup-combo := ComboBox {
+                            width: 220px;
+                            items: OcrMatchState.sup-candidates;
+                            selected-index <=> OcrMatchState.selected-sup-index;
+                            enabled: OcrMatchState.sup-enabled;
+                            placeholder: "等待识别";
+                            label: "供应商编码";
+                            selected(index) => {
+                                OcrMatchState.sup-changed(index);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "供应商名称:";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            accessible-role: text;
+                        }
+
+                        Input {
+                            width: 220px;
+                            text: OcrMatchState.sup-name;
+                            read-only: true;
+                            label: "供应商名称";
+                        }
+                    }
+
+                    // 字段滚动区：标签「编码（名称）」+ 可编辑输入框；无字段时显示提示。
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: transparent;
+                        clip: true;
+
+                        fields-flick := Flickable {
+                            width: 100%;
+                            height: 100%;
+                            interactive: true;
+                            content-width: self.width;
+                            content-height: fields-layout.preferred-height;
+
+                            fields-layout := VerticalLayout {
+                                width: fields-flick.width;
+                                spacing: 8px;
+
+                                for row[index] in OcrMatchState.field-rows : VerticalLayout {
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: row.field-name;
+                                        color: Theme.muted;
+                                        font-size: Theme.font-size-sm;
+                                        accessible-role: text;
+                                    }
+
+                                    field-input := Input {
+                                        text: row.value;
+                                        placeholder: row.placeholder;
+                                        label: row.field-name;
+                                        edited(value) => {
+                                            OcrMatchState.field-edited(index, value);
+                                        }
+                                        blurred => {
+                                            OcrMatchState.field-committed(index, field-input.text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if OcrMatchState.fields-empty : Text {
+                            text: "无目标字段";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+
+            splitter := Splitter {
+                width: 100%;
+                height: 100%;
+                direction: 0;
+                ratio <=> split-root.split-ratio;
+                ratio-changed(ratio) => {
+                    // 两侧各保留 40% 最小宽度。
+                    split-root.split-ratio = clamp(ratio, 0.4, 0.6);
+                }
+            }
+        }
+    }
+}

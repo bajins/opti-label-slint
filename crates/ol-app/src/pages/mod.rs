@@ -13,6 +13,7 @@ pub mod import_flow;
 pub mod label_tpl;
 pub mod license;
 pub mod login;
+pub mod ocr_match;
 pub mod sup;
 pub mod sup_mtrl;
 pub mod system_config;
@@ -284,16 +285,24 @@ impl StartupController {
         if expired {
             self.refresh_toasts();
         }
-        // OCR 完成事件保留在服务内的有界队列中，由识别中心页面激活后经
-        // [`Self::drain_ocr_events`] 取出分发；此处不主动取出，避免暂无消费者时静默丢弃。
+        // OCR 完成事件交给识别中心缓存页消费；页面尚未创建时保留在服务队列，
+        // 避免登录前或页面未激活时静默丢弃事件。
+        let _ = shell::with_cached_page(
+            self,
+            crate::nav::PageId::OcrMatch,
+            |page: &ocr_match::OcrMatchPage| {
+                let events = self.drain_ocr_events();
+                if !events.is_empty() {
+                    page.handle_ocr_events(events);
+                }
+            },
+        );
     }
 
     /// 取出全部已桥接到界面线程的 OCR 完成事件，保持投递顺序。
     ///
-    /// OCR 服务尚未装配时返回空列表；识别中心页面（后续接入）在页面轮询中调用本方法
-    /// 并刷新界面，未消费事件由服务队列按容量丢弃最旧条目。
-    // 识别中心页面接入后由 `poll_tasks` 消费。
-    #[expect(dead_code, reason = "供 Task 13 识别中心页面在轮询中消费事件")]
+    /// OCR 服务尚未装配时返回空列表；根轮询把事件分发给识别中心缓存页，
+    /// 未消费事件由服务队列按容量丢弃最旧条目。
     pub fn drain_ocr_events(&self) -> Vec<OcrDoneEvent> {
         self.context
             .ocr_services

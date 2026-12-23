@@ -8,7 +8,8 @@ use std::rc::Rc;
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::{
-    StartupController, database_query, field, label_tpl, sup, sup_mtrl, system_config, user,
+    StartupController, database_query, field, label_tpl, ocr_match, sup, sup_mtrl, system_config,
+    user,
 };
 
 /// 按页面标识创建页面控制器。
@@ -19,6 +20,7 @@ use crate::pages::{
 /// 返回 `None` 表示该页面尚无控制器（显示「页面施工中」占位）。
 pub fn create(controller: &Rc<StartupController>, page: PageId) -> Option<Rc<dyn PageController>> {
     match page {
+        PageId::OcrMatch => Some(ocr_match::create(controller)),
         PageId::OcrLabelSup => Some(sup::create(controller)),
         PageId::OcrLabelSupMtrl => Some(sup_mtrl::create(controller)),
         PageId::OcrLabelField => Some(field::create(controller)),
