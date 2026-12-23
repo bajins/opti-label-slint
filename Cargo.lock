@@ -4523,12 +4523,16 @@ dependencies = [
 name = "ol-ocr"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "image",
  "imageproc",
  "ocr-rs",
  "ol-core",
  "oneocr-rs",
+ "rand 0.10.5",
  "rxing",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 

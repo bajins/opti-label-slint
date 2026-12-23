@@ -5,15 +5,19 @@ edition.workspace = true
 
 [dependencies]
 ol-core = { path = "../ol-core" }
+chrono = { workspace = true }
 image = { workspace = true }
 ocr-rs = { workspace = true }
 oneocr-rs = { workspace = true }
+rand = { workspace = true }
 rxing = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# 仅测试使用：构造 ocr-rs 结果的矩形类型。
+# 仅测试使用：构造 ocr-rs 结果的矩形类型与解析 matchedData JSON。
 imageproc = "0.25"
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
