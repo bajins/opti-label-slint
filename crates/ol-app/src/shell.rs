@@ -803,8 +803,17 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     refresh_nav(controller, user.role);
     refresh_countdown(controller);
     window.set_page(PAGE_PLACEHOLDER);
+    // 新会话从登录成功起视为活跃：此后开始的识别按当前代际登记并进入 UI 队列。
+    if let Some(services) = controller.context.ocr_services.get() {
+        services.set_session_active(true);
+    }
     // 识别中心是默认页：经统一页面入口激活（页面控制器尚未接入时展示占位内容）。
     let _ = activate_page(controller, PageId::OcrMatch);
+    // 与源项目 onLoginSuccess → warmUpAsync 对齐：把引擎池加载、白图识别与条码冷启动
+    // 挪到登录后的空闲期，避免首张业务图片承担秒级冷启动成本。
+    if let Some(services) = controller.context.ocr_services.get() {
+        services.pipeline.warm_up_async();
+    }
     // 登录后按监控开关记忆状态后台自动恢复监控，并处理提示与隐藏到托盘。
     auto_start_watch(controller);
 }
@@ -814,13 +823,24 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
 /// 形参 `controller`：启动流控制器。
 ///
 /// OCR 服务尚未装配（例如测试直接构造上下文）时为空操作；启动异常不阻断登录。
+/// 后台任务以登录时刻的会话代际与监控停止代际为栅栏：任务真正执行前若已登出或停止监控，
+/// 不会把旧会话的监控重新拉起。
 fn auto_start_watch(controller: &Rc<StartupController>) {
     let Some(services) = controller.context.ocr_services.get() else {
         return;
     };
     let starter = Arc::clone(&services.starter);
+    let epoch = controller.context.session_epoch.clone();
+    let expected_epoch = epoch.current();
+    let expected_generation = services.watch.generation();
     controller.spawn_task(
-        move || -> Result<AutoStartOutcome, AppError> { Ok(starter.auto_start_if_needed()) },
+        move || -> Result<AutoStartOutcome, AppError> {
+            // 登录到任务真正执行之间可能已登出：旧会话代际直接返回干净结果。
+            if epoch.current() != expected_epoch {
+                return Ok(AutoStartOutcome::Clean);
+            }
+            Ok(starter.auto_start_if_needed_guarded(expected_generation))
+        },
         |controller, result| match result {
             Ok(outcome) => deliver_auto_start(controller, outcome),
             Err(error) => warn!("文件夹监控自动恢复失败：{error}"),
@@ -1063,19 +1083,22 @@ fn tick_countdown(controller: &Rc<StartupController>) {
     }
 }
 
-/// 会话切换/结束的公共清理：作废旧会话任务、清空通知与弹窗、停止文件夹监控并复位页面全局。
+/// 会话切换/结束的公共清理：作废旧会话任务、清空通知与弹窗、异步停止文件夹监控并复位页面全局。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `window`：主窗口组件实例。
 fn clear_session_state(controller: &Rc<StartupController>, window: &AppWindow) {
+    // 先标记会话不活跃并丢弃旧事件（在代际推进前）：在途识别按开始时刻的代际登记，
+    // 结束后即使晚到也不会进入下一次登录的 UI 队列。
+    if let Some(services) = controller.context.ocr_services.get() {
+        services.set_session_active(false);
+        services.clear_ui_events();
+    }
     // 推进会话代际并清理待处理任务：旧会话在途结果全部作废。
     controller.reset_session_epoch();
     controller.clear_toasts();
-    controller.context.watch_port.stop();
-    // 丢弃旧会话尚未消费的识别完成事件，避免新会话看到上一次登录的结果。
-    if let Some(services) = controller.context.ocr_services.get() {
-        services.clear_ui_events();
-    }
+    // 异步停止监控：不在 UI 线程同步等待线程回收，避免登出卡顿。
+    controller.context.watch_port.stop_async();
     reset_page_globals(window);
     reset_dialogs(controller);
 }

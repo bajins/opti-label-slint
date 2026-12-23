@@ -146,11 +146,23 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 
 结果：4 passed / 0 failed（32.67s）——PaddlePool 识别源图 9 行；OneOCR（SnippingTool）识别 30 行；真实 Paddle 与真实 OneOCR 各跑通「真实引擎 + 临时 SQLCipher 库 + 真实模板/供应商/物料服务 + `OcrPipeline`」端到端匹配并落 SUCCESS 日志/事件。源项目模型、图片与 OneOCR 三件套仅读取；默认与源项目内 OneOCR 路径在只读校验三件套齐全后直接加载（分发包命中时 `find_native_dir` 不会触发 Appx 复制），仅显式指向其他可写目录才允许 Appx 回退复制。真实引擎冒烟覆盖管线 → SQLCipher 落库 → 事件与图片服务回读；REST `/api/ocr/latest` 与 WS 推送由 `crates/ol-server/tests/ocr_ws_flow.rs` 以真实 TCP/WS + 真实服务覆盖（引擎为 fixture）。无资源且未显式配置时打印跳过原因；显式配置但资源无法解析直接失败（P-52）。
 
+**OneOCR 双变体共存证据（2026-12-21）**
+
+2026-12-21 以 `OL_ONEOCR_DATA_DIR="E:/projects/opti-label/data"` 运行 `cargo test -p ol-ocr --lib engine::oneocr::tests::should_load_oneocr_dll_and_model_from_absolute_variant_dir -- --ignored --nocapture`，1 passed（5.36s）：SnippingTool 引擎存活时加载 `data/oneocr/Photos` 变体并识别白图/真实图 30 行；打包目录快路径不复制文件、不写源项目。
+
 **rxing / ocr-rs / OneOCR vendor 依赖要点**
 
 - `rxing = "=0.9.4"` 关闭默认特性：不启用其默认 `image`（避免 `image 0.25.8` 与工作区 `0.25.10` 冲突），按需启用 `decoders/encoders/multi_barcode_readers/qrcode/datamatrix/aztec/pdf417/maxicode/oned` 与 `encoding_rs`（rxing 要求字符集转换特性之一）；通过自定义 `Luma8LuminanceSource` 输入灰度图，QR/DataMatrix 整图未命中时走重叠瓦片网格兜底。
 - `ocr-rs = "=2.4.1"` 默认 MNN prebuilt + bindgen：`LIBCLANG_PATH` 指向 `%TEMP%/optilabel-tools/libclang/clang/native`（PyPI `libclang==18.1.1`，由 `scripts/bootstrap-tools.sh` 幂等准备）；模型固定 `{data_dir}/paddleocr/models`（det/rec/keys + `PP-LCNet_x1_0_doc_ori.mnn`），档位池 3 实例、切档整池重建。
 - `vendor/oneocr-rs` 补丁摘要：`ffi.rs` 改为 `LoadLibraryExW` 按完整路径加载（`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`），`OcrEngine::new_at(native_dir, options)` 支持 SnippingTool/Photos 双变体目录共存；`ImageInput::Buffer` 接受 RGBA（调用前 alpha 置不透明）；`max_recognition_line_count=1000`、`include_word_level_details=true` 由 `ol-ocr` 引擎池显式传入。
+
+**最终修复波次验证（F1–F9，2026-12-23）**
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：通过。
+- `cargo test --workspace`：603 passed / 0 failed；ol-app 194、ol-core 325 + 集成 3、ol-ocr 54 + 条码 2 + 管线 3 + 端到端 5、ol-server 1 + REST 契约 15 + REST/WS 全链路 1；ignored 8（含真实引擎 4）。
+- `cargo build -p ol-app`：通过。
+- 本波次唯一提交：`fix(p2): address final whole-branch review findings`（提交号以仓库历史为准，完整修复报告见 SDD 工作区）。
 
 ## 4. 环境变量与 PATH 汇总
 

@@ -24,6 +24,16 @@ pub trait OcrEventSink: Send + Sync {
     ///
     /// 形参 `event`：识别完成事件；实现方不得阻塞识别线程过久。
     fn publish(&self, event: OcrDoneEvent);
+
+    /// 识别开始时登记会话归属（默认空实现，不破坏既有推送实现）。
+    ///
+    /// 形参 `ocr_no`：本次识别号；实现方可据此把完成事件归到开始时刻的会话。
+    fn begin_recognition(&self, _ocr_no: &str) {}
+
+    /// 撤销登记：本次识别已确定不会发布事件时调用（默认空实现）。
+    ///
+    /// 形参 `ocr_no`：本次识别号。
+    fn end_recognition(&self, _ocr_no: &str) {}
 }
 
 /// 空实现：静默丢弃所有事件。

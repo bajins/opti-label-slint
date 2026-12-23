@@ -1,16 +1,18 @@
-//! OCR 应用服务装配：识别管线、引擎池、监控、事件桥与 HTTP 服务生命周期。
+//! OCR 应用服务装配：识别管线、引擎池、监控、事件会话隔离与 HTTP 服务生命周期。
 //!
 //! 核心逻辑：以数据库连接池与系统配置装配 `OcrPipeline` 的全部端口（模板池、物料反查、
-//! 识别日志、配置、引擎路由、条码扫描、事件）；`BroadcastOcrEventSink` 把完成事件广播给
-//! WebSocket 订阅者，同时由常驻转发任务写入有界 UI 队列（容量 [`UI_EVENT_QUEUE_CAPACITY`]，
-//! 满时丢弃最旧事件），由界面轮询消费；文件夹监控经三个窄适配器复用归档、去重与识别能力。
+//! 识别日志、配置、引擎路由、条码扫描、事件）；`SessionScopedEventSink` 在识别开始时刻
+//! 登记会话代际，把完成事件按开始时的代际写入有界 UI 队列（容量
+//! [`UI_EVENT_QUEUE_CAPACITY`]，满时丢弃最旧事件），由界面轮询消费；同时始终把事件转发
+//! 给 WebSocket 广播。文件夹监控经三个窄适配器复用归档、去重与识别能力。
 //! 设计意图：引擎池只保存数据目录、构造不加载模型，服务装配不会因缺模型失败；HTTP 服务
 //! 以共享 tokio 运行时启动并经标准通道等待绑定结果，绑定失败只返回错误由调用方降级，
 //! 不影响桌面端其他功能。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -34,13 +36,15 @@ use ol_ocr::pipeline::{
 use ol_ocr::watch::{
     FolderWatchService, FolderWatchStarter, WatchArchive, WatchDedup, WatchPipeline,
 };
-use ol_server::{OcrApiState, OcrServerHandle, new_channel, start as start_ocr_server};
+use ol_server::{
+    BroadcastOcrEventSink, OcrApiState, OcrServerHandle, new_channel, start as start_ocr_server,
+};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
 use crate::context::{AppContext, ConfigServices};
-use crate::tasks::TaskRunner;
+use crate::tasks::{SessionEpoch, TaskRunner};
 
 /// 界面待消费的识别完成事件队列容量；满时丢弃最旧事件，避免界面长时间未轮询时无限积压。
 pub const UI_EVENT_QUEUE_CAPACITY: usize = 64;
@@ -71,10 +75,13 @@ where
         .map_err(|error| AppError::internal(format!("同步识别线程异常结束：{error}")))
 }
 
+/// 界面待消费的识别完成事件条目：会话代际 + 识别完成事件。
+type UiEventEntry = (u64, OcrDoneEvent);
+
 /// 加锁并吞掉中毒错误：事件队列不维护跨线程不变式，毒化后仍可继续投递与清空。
 ///
 /// 形参 `queue`：界面事件队列互斥量。
-fn lock_queue(queue: &Mutex<VecDeque<OcrDoneEvent>>) -> MutexGuard<'_, VecDeque<OcrDoneEvent>> {
+fn lock_queue(queue: &Mutex<VecDeque<UiEventEntry>>) -> MutexGuard<'_, VecDeque<UiEventEntry>> {
     queue
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -83,52 +90,100 @@ fn lock_queue(queue: &Mutex<VecDeque<OcrDoneEvent>>) -> MutexGuard<'_, VecDeque<
 /// 追加一条界面事件；队列已满时先丢弃最旧事件。
 ///
 /// 形参 `queue`：界面事件队列；
+/// 形参 `tag`：该事件所属的会话代际；
 /// 形参 `event`：待追加的识别完成事件。
-fn push_ui_event(queue: &Mutex<VecDeque<OcrDoneEvent>>, event: OcrDoneEvent) {
+fn push_ui_event(queue: &Mutex<VecDeque<UiEventEntry>>, tag: u64, event: OcrDoneEvent) {
     let mut guard = lock_queue(queue);
     if guard.len() >= UI_EVENT_QUEUE_CAPACITY {
         guard.pop_front();
     }
-    guard.push_back(event);
+    guard.push_back((tag, event));
 }
 
-/// 取出全部界面事件，保持投递顺序。
+/// 取出当前会话代际的全部界面事件，保持投递顺序；陈旧代际条目直接丢弃。
 ///
-/// 形参 `queue`：界面事件队列。
-fn drain_ui_events(queue: &Mutex<VecDeque<OcrDoneEvent>>) -> Vec<OcrDoneEvent> {
-    lock_queue(queue).drain(..).collect()
+/// 形参 `queue`：界面事件队列；
+/// 形参 `current_epoch`：当前会话代际，只有同代际事件会返回。
+fn drain_ui_events(queue: &Mutex<VecDeque<UiEventEntry>>, current_epoch: u64) -> Vec<OcrDoneEvent> {
+    lock_queue(queue)
+        .drain(..)
+        .filter(|(tag, _)| *tag == current_epoch)
+        .map(|(_, event)| event)
+        .collect()
 }
 
 /// 清空界面事件队列，供会话切换/结束时丢弃旧会话事件。
 ///
 /// 形参 `queue`：界面事件队列。
-fn clear_ui_events(queue: &Mutex<VecDeque<OcrDoneEvent>>) {
+fn clear_ui_events(queue: &Mutex<VecDeque<UiEventEntry>>) {
     lock_queue(queue).clear();
 }
 
-/// 在共享运行时上启动广播到界面队列的常驻转发任务。
+/// 会话作用域事件端口：按识别开始时登记的会话代际投递 UI 事件，并始终转发 WebSocket 广播。
 ///
-/// 形参 `receiver`：识别完成事件广播接收端；
-/// 形参 `queue`：界面事件队列；
-/// 形参 `tasks`：后台任务执行器，提供共享运行时。
-///
-/// 慢消费者发生 `Lagged` 时只记录并继续接收后续事件；发送端全部释放后任务自然结束。
-fn spawn_ui_event_bridge(
-    mut receiver: broadcast::Receiver<OcrDoneEvent>,
-    queue: Arc<Mutex<VecDeque<OcrDoneEvent>>>,
-    tasks: &TaskRunner,
-) {
-    tasks.spawn_detached(async move {
-        loop {
-            match receiver.recv().await {
-                Ok(event) => push_ui_event(&queue, event),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    warn!("OCR 界面事件积压，已跳过 {skipped} 条最旧事件");
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
+/// 识别开始（[`OcrEventSink::begin_recognition`]）时若会话活跃则登记当前代际，否则登记
+/// 「不属于任何会话」；发布时取出登记：登记了代际的事件按该代际入队，登记为空或未登记的
+/// 事件不进入下一次登录的 UI 队列（未登记的外部兜底失败在当前会话活跃时按当前代际入队）。
+struct SessionScopedEventSink {
+    /// WebSocket 广播发送端适配器；所有事件无论会话状态都原样转发。
+    inner: BroadcastOcrEventSink,
+    /// 当前会话代际号。
+    epoch: SessionEpoch,
+    /// 当前是否存在已登录会话。
+    session_active: Arc<AtomicBool>,
+    /// 识别号到开始时会话代际的登记表；`Some(epoch)` 表示属于该会话，`None` 表示无会话。
+    tracked: Mutex<HashMap<String, Option<u64>>>,
+    /// 界面待消费的有界事件队列。
+    queue: Arc<Mutex<VecDeque<UiEventEntry>>>,
+}
+
+impl SessionScopedEventSink {
+    /// 加锁并吞掉中毒错误：登记表无需跨线程不变式，毒化后仍可继续服务。
+    fn lock_tracked(&self) -> MutexGuard<'_, HashMap<String, Option<u64>>> {
+        self.tracked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl OcrEventSink for SessionScopedEventSink {
+    /// 识别开始：会话活跃时登记当前代际，否则登记为无会话归属。
+    ///
+    /// 形参 `ocr_no`：本次识别号。
+    fn begin_recognition(&self, ocr_no: &str) {
+        let tag = self
+            .session_active
+            .load(Ordering::SeqCst)
+            .then(|| self.epoch.current());
+        self.lock_tracked().insert(ocr_no.to_owned(), tag);
+    }
+
+    /// 撤销识别登记；本次识别确定不会发布事件时调用。
+    ///
+    /// 形参 `ocr_no`：本次识别号。
+    fn end_recognition(&self, ocr_no: &str) {
+        self.lock_tracked().remove(ocr_no);
+    }
+
+    /// 发布识别完成事件：按登记代际写入 UI 队列，并始终转发 WebSocket 广播。
+    ///
+    /// 形参 `event`：识别完成事件。
+    fn publish(&self, event: OcrDoneEvent) {
+        let tag = self
+            .lock_tracked()
+            .remove(&event.result.ocr_no)
+            .unwrap_or_else(|| {
+                // 未登记（如 JoinError 兜底失败）：会话活跃时归到当前代际，否则不入队。
+                self.session_active
+                    .load(Ordering::SeqCst)
+                    .then(|| self.epoch.current())
+            });
+        if let Some(tag) = tag {
+            push_ui_event(&self.queue, tag, event.clone());
         }
-    });
+        // WebSocket 广播与登录态无关：与源服务端一致，订阅者始终能收到识别事件。
+        self.inner.publish(event);
+    }
 }
 
 /// 归档端口适配器：归档开关、目标目录与归档子树判定全部委托 [`OcrImageService`]。
@@ -212,10 +267,14 @@ pub struct OcrServices {
     pub watch: Arc<FolderWatchService>,
     /// 文件夹监控自动恢复启动器。
     pub starter: Arc<FolderWatchStarter>,
-    /// 识别完成事件广播发送端（WebSocket 与界面桥共用）。
+    /// 识别完成事件广播发送端（WebSocket 使用）。
     pub events: broadcast::Sender<OcrDoneEvent>,
-    /// 已桥接到界面线程待消费的事件队列。
-    ui_events: Arc<Mutex<VecDeque<OcrDoneEvent>>>,
+    /// 已登记会话代际的界面待消费事件队列。
+    ui_events: Arc<Mutex<VecDeque<UiEventEntry>>>,
+    /// 当前会话代际号，用于过滤陈旧 UI 事件。
+    session_epoch: SessionEpoch,
+    /// 当前是否存在已登录会话，控制识别事件的会话归属。
+    session_active: Arc<AtomicBool>,
     /// 已启动的 HTTP 服务句柄；未启动时为 `None`。
     pub server: Mutex<Option<OcrServerHandle>>,
     /// 后台任务执行器，提供共享运行时。
@@ -289,16 +348,25 @@ impl OcrServices {
         }
     }
 
-    /// 取出全部已桥接到界面线程的识别完成事件，保持投递顺序。
+    /// 取出当前会话代际的全部界面事件，保持投递顺序；陈旧代际条目直接丢弃。
     ///
     /// 由识别中心页面经根轮询消费，未消费事件按队列容量丢弃最旧条目。
     pub fn drain_ui_events(&self) -> Vec<OcrDoneEvent> {
-        drain_ui_events(&self.ui_events)
+        drain_ui_events(&self.ui_events, self.session_epoch.current())
     }
 
     /// 清空界面事件队列，供会话切换/结束时丢弃旧会话事件。
     pub fn clear_ui_events(&self) {
         clear_ui_events(&self.ui_events);
+    }
+
+    /// 设置当前会话是否活跃：登录成功后置 `true`，登出/到期前置 `false`。
+    ///
+    /// 后续识别的会话归属取决于此标志：不活跃时开始的识别不会进入下一次登录的 UI 队列。
+    ///
+    /// 形参 `active`：是否存在已登录会话。
+    pub fn set_session_active(&self, active: bool) {
+        self.session_active.store(active, Ordering::SeqCst);
     }
 }
 
@@ -312,7 +380,7 @@ impl OcrServices {
 /// 形参 `oneocr`：OneOCR 引擎池（只保存数据目录，构造不加载模型）；
 /// 形参 `tasks`：后台任务执行器，用于事件桥、HTTP 服务与监控识别。
 ///
-/// 返回错误当前仅来自未来可失败的装配步骤；事件桥与监控线程在返回后异步运行。
+/// 返回错误当前仅来自未来可失败的装配步骤；事件推送与监控线程在返回后异步运行。
 pub fn build_ocr_services(
     context: &AppContext,
     config_services: &ConfigServices,
@@ -326,7 +394,7 @@ pub fn build_ocr_services(
     let images = Arc::new(OcrImageService::new(pool, Arc::clone(&system_config)));
     let (events, sink) = new_channel();
     let ui_events = Arc::new(Mutex::new(VecDeque::new()));
-    spawn_ui_event_bridge(events.subscribe(), Arc::clone(&ui_events), tasks.as_ref());
+    let session_active = Arc::new(AtomicBool::new(false));
 
     // 各端口以 trait 对象注入管线，具体服务只在本函数内装配。
     let templates: Arc<dyn TemplateCatalog> = config_services.tpl.clone();
@@ -334,7 +402,14 @@ pub fn build_ocr_services(
     let log_store: Arc<dyn OcrLogStore> = logs.clone();
     let engine: Arc<dyn OcrEngineRouter> = Arc::new(DefaultEngineRouter::new(paddle, oneocr));
     let barcode: Arc<dyn BarcodeScannerBackend> = Arc::new(RxingScanner::new());
-    let event_sink: Arc<dyn OcrEventSink> = Arc::new(sink);
+    // 事件端口在识别开始登记会话代际，完成后按代际入 UI 队列并转发 WebSocket 广播。
+    let event_sink: Arc<dyn OcrEventSink> = Arc::new(SessionScopedEventSink {
+        inner: sink,
+        epoch: context.session_epoch.clone(),
+        session_active: Arc::clone(&session_active),
+        tracked: Mutex::new(HashMap::new()),
+        queue: Arc::clone(&ui_events),
+    });
     let pipeline = OcrPipeline::new(OcrDependencies {
         templates,
         mtrl,
@@ -380,6 +455,8 @@ pub fn build_ocr_services(
         starter,
         events,
         ui_events,
+        session_epoch: context.session_epoch.clone(),
+        session_active,
         server: Mutex::new(None),
         tasks,
     }))
@@ -387,18 +464,20 @@ pub fn build_ocr_services(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use ol_core::model::ocr::OcrResult;
-    use ol_ocr::events::OcrDoneEvent;
+    use ol_ocr::events::{OcrDoneEvent, OcrEventSink};
     use ol_server::new_channel;
+    use tokio::sync::broadcast;
 
     use super::{
-        UI_EVENT_QUEUE_CAPACITY, clear_ui_events, drain_ui_events, push_ui_event,
-        run_on_fresh_thread, spawn_ui_event_bridge,
+        SessionScopedEventSink, UI_EVENT_QUEUE_CAPACITY, UiEventEntry, clear_ui_events,
+        drain_ui_events, push_ui_event, run_on_fresh_thread,
     };
-    use crate::tasks::TaskRunner;
+    use crate::tasks::{SessionEpoch, TaskRunner};
 
     /// 构造携带指定识别号的失败事件。
     ///
@@ -410,19 +489,31 @@ mod tests {
         }
     }
 
-    /// 轮询等待事件队列满足条件；超时返回 `false`。
+    /// 构造会话作用域事件端口及 WebSocket 广播接收端。
     ///
-    /// 形参 `predicate`：队列条件；
-    /// 形参 `timeout`：最长等待时间。
-    fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if predicate() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        predicate()
+    /// 形参 `epoch`：共享会话代际号；
+    /// 形参 `active`：共享会话活跃标志；
+    /// 形参 `queue`：共享 UI 事件队列。
+    fn scoped_sink(
+        epoch: &SessionEpoch,
+        active: &Arc<AtomicBool>,
+        queue: &Arc<Mutex<VecDeque<UiEventEntry>>>,
+    ) -> (SessionScopedEventSink, broadcast::Receiver<OcrDoneEvent>) {
+        let (events, inner) = new_channel();
+        let receiver = events.subscribe();
+        let sink = SessionScopedEventSink {
+            inner,
+            epoch: epoch.clone(),
+            session_active: Arc::clone(active),
+            tracked: Mutex::new(HashMap::new()),
+            queue: Arc::clone(queue),
+        };
+        (sink, receiver)
+    }
+
+    /// 构造空 UI 队列。
+    fn empty_queue() -> Arc<Mutex<VecDeque<UiEventEntry>>> {
+        Arc::new(Mutex::new(VecDeque::new()))
     }
 
     #[test]
@@ -438,42 +529,114 @@ mod tests {
     }
 
     #[test]
-    fn should_route_broadcast_events_to_ui_queue() {
-        let runner = TaskRunner::new_with_threads(1).expect("创建任务运行时");
-        let (sender, _sink) = new_channel();
-        let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-        spawn_ui_event_bridge(sender.subscribe(), Arc::clone(&queue), &runner);
+    fn should_enqueue_current_session_events_in_order_and_forward_broadcast() {
+        let epoch = SessionEpoch::new();
+        let active = Arc::new(AtomicBool::new(true));
+        let queue = empty_queue();
+        let (sink, mut receiver) = scoped_sink(&epoch, &active, &queue);
 
-        sender.send(event("OCR-1")).expect("广播第一条事件");
-        sender.send(event("OCR-2")).expect("广播第二条事件");
-        assert!(
-            wait_for(
-                || super::lock_queue(&queue).len() == 2,
-                Duration::from_secs(2)
-            ),
-            "事件应在 2 秒内桥接到界面队列"
-        );
+        // 当前会话内连续两次识别：事件按投递顺序入队。
+        sink.begin_recognition("OCR-1");
+        sink.publish(event("OCR-1"));
+        sink.begin_recognition("OCR-2");
+        sink.publish(event("OCR-2"));
 
-        let events = drain_ui_events(&queue);
+        let events = drain_ui_events(&queue, epoch.current());
         let numbers: Vec<&str> = events
             .iter()
             .map(|event| event.result.ocr_no.as_str())
             .collect();
         assert_eq!(numbers, vec!["OCR-1", "OCR-2"]);
-        assert!(drain_ui_events(&queue).is_empty(), "取出后队列应为空");
+        assert!(
+            drain_ui_events(&queue, epoch.current()).is_empty(),
+            "取出后队列应为空"
+        );
+
+        // 发布始终转发 WebSocket 广播，与登录态无关。
+        assert_eq!(
+            receiver.try_recv().expect("第一条广播").result.ocr_no,
+            "OCR-1"
+        );
+        assert_eq!(
+            receiver.try_recv().expect("第二条广播").result.ocr_no,
+            "OCR-2"
+        );
+    }
+
+    #[test]
+    fn should_drop_event_when_session_bumped_between_begin_and_publish() {
+        let epoch = SessionEpoch::new();
+        let active = Arc::new(AtomicBool::new(true));
+        let queue = empty_queue();
+        let (sink, mut receiver) = scoped_sink(&epoch, &active, &queue);
+
+        // 旧会话开始识别后登出（代际推进），完成事件不得进入新会话队列。
+        sink.begin_recognition("OCR-OLD");
+        let new_epoch = epoch.bump();
+        sink.publish(event("OCR-OLD"));
+
+        assert!(
+            drain_ui_events(&queue, new_epoch).is_empty(),
+            "旧会话在途事件不应进入新代际队列"
+        );
+        assert_eq!(
+            receiver.try_recv().expect("广播仍应转发").result.ocr_no,
+            "OCR-OLD"
+        );
+    }
+
+    #[test]
+    fn should_not_enqueue_event_started_when_session_inactive() {
+        let epoch = SessionEpoch::new();
+        let active = Arc::new(AtomicBool::new(false));
+        let queue = empty_queue();
+        let (sink, mut receiver) = scoped_sink(&epoch, &active, &queue);
+
+        // 无会话时开始识别，之后登录：该事件不属于任何会话，不入 UI 队列。
+        sink.begin_recognition("OCR-ANON");
+        active.store(true, Ordering::SeqCst);
+        sink.publish(event("OCR-ANON"));
+
+        assert!(
+            drain_ui_events(&queue, epoch.current()).is_empty(),
+            "无会话归属的事件不应进入登录后的队列"
+        );
+        assert_eq!(
+            receiver.try_recv().expect("广播仍应转发").result.ocr_no,
+            "OCR-ANON"
+        );
+    }
+
+    #[test]
+    fn should_end_recognition_without_event() {
+        let epoch = SessionEpoch::new();
+        let active = Arc::new(AtomicBool::new(true));
+        let queue = empty_queue();
+        let (sink, _receiver) = scoped_sink(&epoch, &active, &queue);
+
+        // 手工扫码未产生事件：撤销登记后即使后续有同号事件也按未登记兜底处理。
+        sink.begin_recognition("OCR-NOOP");
+        sink.end_recognition("OCR-NOOP");
+        assert!(sink.lock_tracked().is_empty(), "撤销后不应残留登记");
+        sink.publish(event("OCR-NOOP"));
+        assert_eq!(
+            drain_ui_events(&queue, epoch.current()).len(),
+            1,
+            "会话活跃时未登记事件按当前代际兜底入队"
+        );
     }
 
     #[test]
     fn should_drop_oldest_ui_event_when_queue_full_and_clear_on_session_reset() {
-        let queue = std::sync::Mutex::new(std::collections::VecDeque::new());
+        let queue = Mutex::new(VecDeque::new());
         for index in 0..UI_EVENT_QUEUE_CAPACITY {
-            push_ui_event(&queue, event(&format!("OCR-{index}")));
+            push_ui_event(&queue, 1, event(&format!("OCR-{index}")));
         }
         assert_eq!(super::lock_queue(&queue).len(), UI_EVENT_QUEUE_CAPACITY);
 
         // 队列满后再投递：最旧事件被丢弃，新事件追加到尾部。
-        push_ui_event(&queue, event("OCR-OVERFLOW"));
-        let events = drain_ui_events(&queue);
+        push_ui_event(&queue, 1, event("OCR-OVERFLOW"));
+        let events = drain_ui_events(&queue, 1);
         assert_eq!(events.len(), UI_EVENT_QUEUE_CAPACITY);
         assert_eq!(events[0].result.ocr_no, "OCR-1");
         assert_eq!(
@@ -482,9 +645,9 @@ mod tests {
         );
 
         // 会话清理丢弃全部未消费事件。
-        push_ui_event(&queue, event("OCR-A"));
-        push_ui_event(&queue, event("OCR-B"));
+        push_ui_event(&queue, 1, event("OCR-A"));
+        push_ui_event(&queue, 2, event("OCR-B"));
         clear_ui_events(&queue);
-        assert!(drain_ui_events(&queue).is_empty());
+        assert!(drain_ui_events(&queue, 1).is_empty());
     }
 }

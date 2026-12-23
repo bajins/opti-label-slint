@@ -145,6 +145,8 @@ struct WatchState {
     watching: Arc<AtomicBool>,
     /// 正在运行的线程与共享资源；未监控时为 `None`。
     control: Option<WatchControl>,
+    /// 停止代际：每次显式停止/异步停止递增，供启动栅栏拒绝过期的自动恢复。
+    generation: u64,
 }
 
 /// 一次监控周期的线程句柄与共享资源。
@@ -258,6 +260,7 @@ impl FolderWatchService {
             state: Mutex::new(WatchState {
                 watching: Arc::new(AtomicBool::new(false)),
                 control: None,
+                generation: 0,
             }),
             lifecycle: Mutex::new(()),
             #[cfg(test)]
@@ -278,13 +281,30 @@ impl FolderWatchService {
         self.archive.is_archived_path(path)
     }
 
+    /// 返回当前停止代际：每次停止/异步停止递增，供启动栅栏校验。
+    pub fn generation(&self) -> u64 {
+        lock_unpoisoned(&self.state).generation
+    }
+
     /// 启动对指定目录树的递归监控；重复调用会先停止旧监控。
     ///
     /// 形参 `dir`：待监控的目录；不存在或非目录时返回 [`WATCH_DIR_MISSING`] 内部错误。
     /// 存量扫描在独立线程执行，本方法在监控与线程就绪后立即返回。
     pub fn start(&self, dir: &Path) -> Result<(), AppError> {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        self.start_inner(dir)
+        self.start_inner(dir, None).map(|_| ())
+    }
+
+    /// 以停止代际栅栏启动监控：安装前发现停止代际已变化时放弃本次启动。
+    ///
+    /// 形参 `dir`：待监控的目录；
+    /// 形参 `expected_generation`：调用方观察到的停止代际。
+    ///
+    /// 返回 `true` 表示已接管监控；`false` 表示期间发生过停止/异步停止，本次启动被放弃，
+    /// 已创建的线程在后台按有界超时回收。
+    pub fn start_guarded(&self, dir: &Path, expected_generation: u64) -> Result<bool, AppError> {
+        let _lifecycle = lock_unpoisoned(&self.lifecycle);
+        self.start_inner(dir, Some(expected_generation))
     }
 
     /// 以字符串路径启动监控；空白目录返回 [`WATCH_DIR_MISSING`]。
@@ -298,18 +318,61 @@ impl FolderWatchService {
         self.start(Path::new(dir))
     }
 
-    /// 停止监控并清空待处理任务；未监控时为空操作，重复调用安全。
+    /// 以字符串路径与停止代际栅栏启动监控；空白目录返回 [`WATCH_DIR_MISSING`]。
     ///
-    /// 事件/补扫/调度线程按有界等待退出，超时后分离线程，避免阻塞 UI。
+    /// 形参 `dir`：待监控的目录路径文本；
+    /// 形参 `expected_generation`：调用方观察到的停止代际。
+    pub fn start_watching_guarded(
+        &self,
+        dir: &str,
+        expected_generation: u64,
+    ) -> Result<bool, AppError> {
+        if java_is_blank(dir) {
+            warn!("监控目录为空,无法启动监控");
+            return Err(AppError::internal(WATCH_DIR_MISSING));
+        }
+        self.start_guarded(Path::new(dir), expected_generation)
+    }
+
+    /// 同步停止监控并推进停止代际；未监控时仍推进代际，重复调用安全。
+    ///
+    /// 事件/补扫/调度线程按有界等待退出，超时后分离线程。调用方为 UI 线程时应改用
+    /// [`Self::stop_async`]，避免同步 join 阻塞。
     pub fn stop(&self) {
         let _lifecycle = lock_unpoisoned(&self.lifecycle);
-        self.stop_inner();
+        self.stop_impl(true);
+    }
+
+    /// 异步停止监控：立即停止接收新图片，线程回收移到后台线程，不阻塞调用方。
+    ///
+    /// 先在状态锁内摘取控制块并推进停止代际（`is_watching` 立刻为 false），再派生命名
+    /// 线程 `ocr-watch-stop`，在该线程内获取 `lifecycle` 锁并按有界超时回收三个线程，
+    /// 与 `start` 串行化；线程创建失败仅告警（监控线程已带停止标志，会自然退出）。
+    pub fn stop_async(self: &Arc<Self>) {
+        let Some(control) = self.take_control(true) else {
+            return;
+        };
+        control.watching.store(false, AtomicOrdering::SeqCst);
+        control.pending.cancel_all();
+        let service = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("ocr-watch-stop".to_owned())
+            .spawn(move || {
+                let _lifecycle = lock_unpoisoned(&service.lifecycle);
+                join_watch_threads(control);
+                info!("文件夹监控已停止");
+            });
+        if let Err(error) = spawned {
+            // 控制块已置停止标志并清空任务，三个监控线程会自然退出，仅记录告警。
+            warn!("启动监控停止线程失败: {error}");
+        }
     }
 
     /// 启动实现：先校验目录（旧监控保持不动），再停止旧监控并搭建新线程。
     ///
-    /// 形参 `dir`：待监控的目录。
-    fn start_inner(&self, dir: &Path) -> Result<(), AppError> {
+    /// 形参 `dir`：待监控的目录；
+    /// 形参 `expected_generation`：停止代际栅栏，`None` 表示不校验。
+    fn start_inner(&self, dir: &Path, expected_generation: Option<u64>) -> Result<bool, AppError> {
         if !dir.is_dir() {
             warn!("监控目录不存在或非目录: {}", dir.display());
             return Err(AppError::internal(WATCH_DIR_MISSING));
@@ -374,36 +437,58 @@ impl FolderWatchService {
         runtime.request_scan(root);
         {
             let mut state = lock_unpoisoned(&self.state);
+            // 停止代际在安装前已变化（期间发生停止/登出）：放弃安装，避免旧会话监控复活。
+            let allowed = expected_generation.is_none_or(|expected| state.generation == expected);
+            if !allowed {
+                drop(state);
+                watching.store(false, AtomicOrdering::SeqCst);
+                pending.cancel_all();
+                abort_threads_async(vec![event_thread, scheduler_thread, scan_thread]);
+                return Ok(false);
+            }
             state.watching = Arc::clone(&watching);
             state.control = Some(WatchControl {
-                watching,
-                pending,
+                watching: Arc::clone(&watching),
+                pending: Arc::clone(&pending),
                 event_thread,
                 scheduler_thread,
                 scan_thread,
             });
         }
         info!("文件夹监控已启动: {}", dir.display());
-        Ok(())
+        Ok(true)
     }
 
-    /// 停止实现：置停止标志、清空待处理任务，再按有界等待回收线程。
+    /// 启动路径内部停止：摘取控制块并回收线程，不推进停止代际。
     fn stop_inner(&self) {
-        let control = {
-            let mut state = lock_unpoisoned(&self.state);
-            // 立即替换停止标志，后续 is_watching 不再观察到运行态。
-            state.watching = Arc::new(AtomicBool::new(false));
-            state.control.take()
-        };
-        let Some(control) = control else {
+        self.stop_impl(false);
+    }
+
+    /// 停止实现：摘取控制块、清空待处理任务并按有界超时回收线程。
+    ///
+    /// 形参 `bump_generation`：`true` 时推进停止代际（显式/异步停止），
+    /// `false` 时保持代际不变（启动路径内部重启旧监控）。
+    fn stop_impl(&self, bump_generation: bool) {
+        let Some(control) = self.take_control(bump_generation) else {
             return;
         };
         control.watching.store(false, AtomicOrdering::SeqCst);
         control.pending.cancel_all();
-        join_bounded(control.event_thread, WATCHER_JOIN_TIMEOUT);
-        join_bounded(control.scheduler_thread, WORKER_JOIN_TIMEOUT);
-        join_bounded(control.scan_thread, WORKER_JOIN_TIMEOUT);
+        join_watch_threads(control);
         info!("文件夹监控已停止");
+    }
+
+    /// 摘取当前监控周期的控制块：置停止标志并可选推进停止代际。
+    ///
+    /// 形参 `bump_generation`：`true` 时在状态锁内推进停止代际。
+    fn take_control(&self, bump_generation: bool) -> Option<WatchControl> {
+        let mut state = lock_unpoisoned(&self.state);
+        // 立即替换停止标志，后续 is_watching 不再观察到运行态。
+        state.watching = Arc::new(AtomicBool::new(false));
+        if bump_generation {
+            state.generation = state.generation.wrapping_add(1);
+        }
+        state.control.take()
     }
 
     /// 测试专用：令下一次 `start` 返回指定内部错误。
@@ -797,8 +882,17 @@ impl FolderWatchStarter {
     /// 进入主界面时按监控开关记忆状态自动恢复监控。
     ///
     /// 顺序与源项目一致：开关关闭、目录空白或非目录、识别基础数据缺失、已在监控均不启动；
-    /// 启动失败折算为 [`AutoStartOutcome::StartFailed`]，不向调用方冒泡。
+    /// 启动失败折算为 [`AutoStartOutcome::StartFailed`]，不向调用方冒泡。以调用时刻的停止
+    /// 代际作为栅栏，期间发生过停止则本次启动被拒绝并返回 [`AutoStartOutcome::Clean`]。
     pub fn auto_start_if_needed(&self) -> AutoStartOutcome {
+        self.auto_start_if_needed_guarded(self.watch.generation())
+    }
+
+    /// 以停止代际栅栏自动恢复监控：真正启动前代际已变化时返回 [`AutoStartOutcome::Clean`]。
+    ///
+    /// 形参 `expected_generation`：调用方观察到的停止代际；登出/停止会推进该值，
+    /// 使旧会话排队中的自动恢复失效。
+    pub fn auto_start_if_needed_guarded(&self, expected_generation: u64) -> AutoStartOutcome {
         if !self.config.is_watch_enabled() {
             return AutoStartOutcome::Clean;
         }
@@ -819,8 +913,10 @@ impl FolderWatchStarter {
         if self.watch.is_watching() {
             return AutoStartOutcome::Clean;
         }
-        match self.watch.start_watching(&dir) {
-            Ok(()) => AutoStartOutcome::Started,
+        match self.watch.start_watching_guarded(&dir, expected_generation) {
+            Ok(true) => AutoStartOutcome::Started,
+            // 停止代际已变化：旧会话的自动恢复被放弃，按无需提示处理。
+            Ok(false) => AutoStartOutcome::Clean,
             Err(error) => {
                 warn!("无法启动文件夹监控: {dir}: {error}");
                 AutoStartOutcome::StartFailed(format!(
@@ -965,6 +1061,31 @@ fn abort_start(
     pending.cancel_all();
     for handle in threads {
         join_bounded(handle, WORKER_JOIN_TIMEOUT);
+    }
+}
+
+/// 按有界超时回收一个监控周期的三个线程。
+///
+/// 形参 `control`：已置停止标志的监控周期控制块。
+fn join_watch_threads(control: WatchControl) {
+    join_bounded(control.event_thread, WATCHER_JOIN_TIMEOUT);
+    join_bounded(control.scheduler_thread, WORKER_JOIN_TIMEOUT);
+    join_bounded(control.scan_thread, WORKER_JOIN_TIMEOUT);
+}
+
+/// 后台有界回收被放弃安装的启动线程，避免在调用方线程上等待。
+///
+/// 形参 `threads`：本次启动已创建但未安装的线程句柄；线程已带停止标志，会自然退出。
+fn abort_threads_async(threads: Vec<JoinHandle<()>>) {
+    let spawned = thread::Builder::new()
+        .name("ocr-watch-abort".to_owned())
+        .spawn(move || {
+            for handle in threads {
+                join_bounded(handle, WORKER_JOIN_TIMEOUT);
+            }
+        });
+    if let Err(error) = spawned {
+        warn!("启动监控中止线程失败: {error}");
     }
 }
 
@@ -1540,6 +1661,63 @@ mod tests {
         assert!(!is_image_path(Path::new("no-extension")));
         assert_eq!(image_ext(Path::new("a.JpEg")).as_deref(), Some("jpeg"));
         assert_eq!(image_ext(Path::new("a.txt")), None);
+    }
+
+    #[test]
+    fn should_stop_async_immediately_and_allow_restart() {
+        let dir = TestDir::new("stop-async");
+        let manifest = Arc::new(FakeManifest::default());
+        let service = Arc::new(service(
+            Arc::new(FakeArchive::disabled()),
+            Arc::new(FakeDedup::default()),
+            &manifest,
+        ));
+        service.start(dir.path()).expect("启动监控");
+        assert!(service.is_watching());
+
+        service.stop_async();
+        assert!(!service.is_watching(), "stop_async 应立即摘除监控状态");
+
+        // 再次启动经 lifecycle 与后台停止线程串行，会等待回收完成后接管监控。
+        service.start(dir.path()).expect("停止回收后可重新启动");
+        assert!(service.is_watching());
+        service.stop();
+        assert!(!service.is_watching());
+    }
+
+    #[test]
+    fn should_reject_guarded_start_after_stop_and_bump_generation() {
+        let dir = TestDir::new("guarded");
+        let manifest = Arc::new(FakeManifest::default());
+        let service = service(
+            Arc::new(FakeArchive::disabled()),
+            Arc::new(FakeDedup::default()),
+            &manifest,
+        );
+        let dir_text = dir.path().to_str().expect("临时路径 UTF-8");
+
+        // 停止推进停止代际：停止前观察到的代际不再能拉起监控。
+        let stale = service.generation();
+        service.stop();
+        assert!(service.generation() > stale, "stop 应推进停止代际");
+        assert!(
+            !service
+                .start_watching_guarded(dir_text, stale)
+                .expect("栅栏启动应正常返回"),
+            "过期代际的启动应被拒绝"
+        );
+        assert!(!service.is_watching());
+
+        // 使用当前代际即可正常启动。
+        let current = service.generation();
+        assert!(
+            service
+                .start_watching_guarded(dir_text, current)
+                .expect("栅栏启动应正常返回"),
+            "当前代际的启动应生效"
+        );
+        assert!(service.is_watching());
+        service.stop();
     }
 
     /// 自动恢复测试夹具：持有临时库、监控根与启动器。

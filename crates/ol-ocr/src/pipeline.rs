@@ -401,8 +401,8 @@ pub struct OcrPipeline {
 struct BarcodeScan {
     /// 条码明细；扫描异常或超时时为空列表。
     barcodes: Vec<Barcode>,
-    /// 已解码原图，供标签块精识别复用；解码失败时为 `None`。
-    image: Option<DynamicImage>,
+    /// 已解码原图，供标签块精识别复用；解码失败时为 `None`。以 `Arc` 共享，避免整图深拷贝。
+    image: Option<Arc<DynamicImage>>,
 }
 
 impl BarcodeScan {
@@ -515,6 +515,8 @@ impl OcrPipeline {
         image_path: Option<String>,
     ) -> OcrResult {
         let ocr_no = self.new_ocr_no();
+        // 识别开始即登记会话归属，完成事件按开始时刻的会话代际入队。
+        self.deps.events.begin_recognition(&ocr_no);
         let ocr_text = ocr_text.unwrap_or_default();
         let barcodes = vec![Barcode {
             r#type: SCANNED_QRCODE_TYPE.to_owned(),
@@ -522,7 +524,6 @@ impl OcrPipeline {
             matrix: true,
             bbox: None,
         }];
-        let selection = self.effective_engine();
         let result = match self.match_templates(
             &ocr_no,
             image_path.clone(),
@@ -530,7 +531,7 @@ impl OcrPipeline {
             &[],
             &barcodes,
             None,
-            selection,
+            None,
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -539,6 +540,8 @@ impl OcrPipeline {
         };
         // 未命中或命中但字段全空：不落库、不推送，由界面保持原状。
         if !result.has_matched_field_values() {
+            // 本次识别不会发布事件，撤销会话归属登记。
+            self.deps.events.end_recognition(&ocr_no);
             return result;
         }
         match self.persist_record(&result) {
@@ -670,17 +673,21 @@ impl OcrPipeline {
         image_path: Option<String>,
         ocr_no: String,
     ) -> OcrResult {
+        // 解析引擎前登记会话归属：即使后续失败发布，也按识别开始时的会话代际入队。
+        // 本函数所有退出路径要么发布失败事件要么发布成功事件，无需撤销登记。
+        self.deps.events.begin_recognition(&ocr_no);
         // 引擎快照本方法内只解析一次，OCR 与块精识别共用，避免配置中途变化导致前后不一致。
         let effective = self.effective_engine();
         let path = image_path.as_deref().map(Path::new);
         // OneOCR 可直接消费已解码图像：先解码一次供条码与主识别共用；Paddle 不预解码。
-        let shared_image = if effective.engine == OcrEngineType::OneOcr {
-            path.and_then(|path| image::open(path).ok())
+        // 共享图以 `Arc` 传递，避免条码线程与主识别各持一份整图深拷贝。
+        let shared_image: Option<Arc<DynamicImage>> = if effective.engine == OcrEngineType::OneOcr {
+            path.and_then(|path| image::open(path).ok()).map(Arc::new)
         } else {
             None
         };
         let barcode_rx = self.start_barcode_task(image_path.as_deref(), shared_image.clone());
-        let blocks = match self.recognize_image_blocks(path, effective, shared_image.as_ref()) {
+        let blocks = match self.recognize_image_blocks(path, effective, shared_image.as_deref()) {
             Ok(blocks) => blocks,
             Err(error) => {
                 // OCR 失败：先等待条码任务结束（丢弃结果），再发布失败事件。
@@ -698,7 +705,7 @@ impl OcrPipeline {
         let ocr_text = lines.join("\n");
         let barcode_scan = match barcode_rx.recv_timeout(self.deps.barcode_join_timeout) {
             Ok(scan) => scan,
-            // 超时/中断：放弃本次条码结果，管线降级为无条码继续；后台线程自然结束。
+            // 超时/中断：放弃本次条码结果，管线降级为无条码继续；后台线程完成扫描后自然退出。
             Err(_) => BarcodeScan::empty(),
         };
         let barcodes = self.consume_pending_scanned_qrcode(barcode_scan.barcodes);
@@ -708,8 +715,8 @@ impl OcrPipeline {
             &ocr_text,
             &blocks,
             &barcodes,
-            barcode_scan.image.as_ref(),
-            effective,
+            barcode_scan.image.as_deref(),
+            Some(effective),
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -735,14 +742,15 @@ impl OcrPipeline {
     /// 提交条码识别任务并返回结果接收端。
     ///
     /// 条码线程持有进程级互斥量串行执行（对齐源项目单线程执行器），结果经通道回传；
-    /// 线程只调用扫描器，不触碰数据库与事件端口。
+    /// 线程只调用扫描器，不触碰数据库与事件端口。每次识别派生独立 worker 线程，调用方
+    /// 超时后任务在后台自然结束；共享原图以 `Arc` 传递，避免整图深拷贝。
     ///
     /// 形参 `image_path`：图片路径；
     /// 形参 `shared_image`：调用方已解码的共享原图，可为 `None`。
     fn start_barcode_task(
         &self,
         image_path: Option<&str>,
-        shared_image: Option<DynamicImage>,
+        shared_image: Option<Arc<DynamicImage>>,
     ) -> Receiver<BarcodeScan> {
         let (sender, receiver) = channel();
         let scanner = Arc::clone(&self.deps.barcode);
@@ -818,7 +826,8 @@ impl OcrPipeline {
     /// 形参 `blocks`：结构化文本行列表（聚类为标签块供逐块打分）；
     /// 形参 `barcodes`：条码识别明细列表；
     /// 形参 `source_image`：已解码原图，供块精识别复用；
-    /// 形参 `selection`：生效引擎与档位快照。
+    /// 形参 `selection`：生效引擎与档位快照；`None` 表示本次匹配不做块精识别
+    /// （手工扫码无图像块，无需触发 OneOCR 可用性探测）。
     #[allow(clippy::too_many_arguments)]
     fn match_templates(
         &self,
@@ -828,7 +837,7 @@ impl OcrPipeline {
         blocks: &[OcrTextBlock],
         barcodes: &[Barcode],
         source_image: Option<&DynamicImage>,
-        selection: EngineSelection,
+        selection: Option<EngineSelection>,
     ) -> Result<OcrResult, AppError> {
         let templates = self.deps.templates.find_enabled()?;
         // 二维码轨道只收矩阵码：一维码不参与选定/提取与 qrcode_result。
@@ -842,13 +851,17 @@ impl OcrPipeline {
         let mut selected_sup = None;
         let mut selected_qrcode = None;
         if !templates.is_empty() {
-            let refined = self.refined_block_texts(
-                image_path.as_deref(),
-                blocks,
-                &templates,
-                source_image,
-                selection,
-            );
+            // 仅普通图片识别（带生效引擎快照）且存在文本块时才做块精识别。
+            let refined = match selection {
+                Some(selection) if !blocks.is_empty() => self.refined_block_texts(
+                    image_path.as_deref(),
+                    blocks,
+                    &templates,
+                    source_image,
+                    selection,
+                ),
+                _ => HashMap::new(),
+            };
             let mut refine = |block: &LabelBlock| refined.get(block).cloned();
             let best = pick_best_template(
                 image_path.as_deref(),
@@ -1120,17 +1133,17 @@ fn filter_non_blank(blocks: Vec<OcrTextBlock>) -> Vec<OcrTextBlock> {
 fn run_barcode_scan(
     scanner: &dyn BarcodeScannerBackend,
     image_path: Option<&str>,
-    shared_image: Option<DynamicImage>,
+    shared_image: Option<Arc<DynamicImage>>,
 ) -> BarcodeScan {
     // 进程级互斥：即使多个识别并发，条码任务也按加锁顺序串行执行。
     let _guard = BARCODE_EXECUTION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = image_path.map(Path::new);
-    let image = shared_image.or_else(|| path.and_then(|path| image::open(path).ok()));
+    let image = shared_image.or_else(|| path.and_then(|path| image::open(path).ok()).map(Arc::new));
     match image {
         Some(image) => {
-            let barcodes = match scanner.scan_matrix_image(&image, path) {
+            let barcodes = match scanner.scan_matrix_image(image.as_ref(), path) {
                 Ok(barcodes) => barcodes,
                 Err(error) => {
                     warn!("二维条码扫描失败,按无条码继续: {error}");
@@ -1405,6 +1418,8 @@ mod tests {
         image_calls: Mutex<Vec<(u32, u32)>>,
         /// 预热调用次数。
         warm_ups: AtomicUsize,
+        /// 生效引擎裁决调用次数。
+        effective_calls: AtomicUsize,
         /// 文件识别是否 panic（验证 JoinError 路径）。
         panic_on_file: bool,
     }
@@ -1422,6 +1437,7 @@ mod tests {
                 file_calls: Mutex::new(Vec::new()),
                 image_calls: Mutex::new(Vec::new()),
                 warm_ups: AtomicUsize::new(0),
+                effective_calls: AtomicUsize::new(0),
                 panic_on_file: false,
             }
         }
@@ -1459,13 +1475,19 @@ mod tests {
         fn image_calls(&self) -> Vec<(u32, u32)> {
             self.image_calls.lock().unwrap().clone()
         }
+
+        /// 返回生效引擎裁决调用次数。
+        fn effective_calls(&self) -> usize {
+            self.effective_calls.load(Ordering::SeqCst)
+        }
     }
 
     impl OcrEngineRouter for FakeRouter {
-        /// 返回固定生效引擎与档位。
+        /// 返回固定生效引擎与档位，并记录裁决次数。
         ///
         /// 形参 `_config`：配置端口（桩不使用）。
         fn effective(&self, _config: &dyn OcrConfigPort) -> EngineSelection {
+            self.effective_calls.fetch_add(1, Ordering::SeqCst);
             EngineSelection {
                 engine: self.engine,
                 tier: self.tier,
@@ -2301,7 +2323,7 @@ mod tests {
 
         let without_rules = harness(
             vec![qrcode_only_template("PEND-(\\w+)", None)],
-            router,
+            Arc::clone(&router),
             barcode,
         );
         let unmatched = without_rules.pipeline.recognize_qrcode_blocking(
@@ -2313,6 +2335,8 @@ mod tests {
         assert!(!unmatched.has_matched_field_values());
         assert!(without_rules.logs.logs().is_empty());
         assert!(without_rules.sink.events().is_empty());
+        // 手工扫码不做块精识别：不应触发引擎生效裁决（OneOCR 可用性探测）。
+        assert_eq!(router.effective_calls(), 0, "手工扫码不应裁决生效引擎");
     }
 
     #[test]
@@ -2461,6 +2485,8 @@ mod tests {
             router.file_calls(),
             vec![PathBuf::from("C:/fake/path-check.png")]
         );
+        // 普通图片识别需先裁决生效引擎。
+        assert!(router.effective_calls() >= 1);
     }
 
     #[test]

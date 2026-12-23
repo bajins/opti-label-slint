@@ -23,9 +23,6 @@ pub const PREFILTER_THRESHOLD: f64 = 0.5;
 /// 候选模板数超过该阈值时调用方启用并行打分。
 pub const PARALLEL_THRESHOLD: usize = 8;
 
-/// 正则模式缓存容量上限。
-pub const PATTERN_CACHE_MAX_SIZE: usize = 16384;
-
 /// 从正则模式中提取最长的连续字面量片段，作为粗筛锚点。
 ///
 /// 遇正则元字符或转义序列 `\x` 即断开当前片段，取所有片段中最长者（等长保留先出现者）；
@@ -198,8 +195,8 @@ mod tests {
     use crate::rule::fuzzy::{DEFAULT_NGRAM_N, n_grams};
 
     use super::{
-        MIN_ANCHOR_LEN, PARALLEL_THRESHOLD, PATTERN_CACHE_MAX_SIZE, PREFILTER_THRESHOLD,
-        extract_literal_anchor, prefilter_candidates, template_matches_any_anchor,
+        MIN_ANCHOR_LEN, PARALLEL_THRESHOLD, PREFILTER_THRESHOLD, extract_literal_anchor,
+        prefilter_candidates, template_matches_any_anchor,
     };
 
     fn sample_template(code: &str, ocr_match_rule: Option<&str>) -> OcrLabelTpl {
@@ -302,7 +299,6 @@ mod tests {
         assert_eq!(MIN_ANCHOR_LEN, 2);
         assert_eq!(PREFILTER_THRESHOLD, 0.5);
         assert_eq!(PARALLEL_THRESHOLD, 8);
-        assert_eq!(PATTERN_CACHE_MAX_SIZE, 16384);
 
         let text_grams = n_grams(Some("批号123ABC"), DEFAULT_NGRAM_N, false);
         // 无主规则或空白主规则保守保留。

@@ -15,7 +15,7 @@
 | P-09 | Excel 公式求值若 calamine 缓存值不足则部分公式不重算 | 库能力差异 | 待评估 |
 | P-10 | 源 `LicenseActivationView` 首屏文案顺序等已知小怪癖按源保留 | 对齐原版 | 已签收（设计） |
 | P-11 | 正则行终止符语义：Java 默认 `$` 匹配 CR/CRLF/NEL/U+2028 前且 `.` 不匹配这些字符；pcre2 0.2 默认 newline=LF（crate 仅暴露 ANYCRLF），`$`/`.` 对 CR、U+2028 等行为不同 | 正则引擎默认差异；P2 规则匹配前用 Java Golden 夹具核对，必要时经 pcre2-sys 设置 `PCRE2_NEWLINE_ANY` | 待 P2 评估（2026-12-21 Java 25 实测确认差异） |
-| P-12 | 零宽正则全局替换的推进单位：Java 按 UTF-16 码元推进可拆开代理对；Rust `String` 无法表示孤立代理，按 Unicode 码点推进 | 语言字符串表示差异；仅影响非 BMP 文本上的零宽匹配替换 | 待 P6 签收 |
+| P-12 | 零宽正则全局替换的推进单位：Java 按 UTF-16 码元推进可拆开代理对；Rust `String` 无法表示孤立代理，按 Unicode 码点推进。UTF-16 截断（`rule::fuzzy::extract_value` 与 `rule::fuzzy::extract_near_anchor`）落在非 BMP 代理对中间时，Java 保留孤立代理（后续编码显示为 `?`），Rust `from_utf16_lossy` 产 U+FFFD；仅显示级差异 | 语言字符串表示差异；仅影响非 BMP 文本上的零宽匹配替换与截断显示 | 待 P6 签收 |
 | P-13 | 分页/模板启用池稳定次序：分页排序同值追加 `id DESC`；`findEnabled` 在 `priority ASC` 后追加 `id ASC`；子表一律 `id ASC`（源同值次序未定义） | 源同值次序未定义，补充确定性排序 | 待 P6 签收 |
 | P-14 | 关键词模糊搜索使用 SQLite `LOWER()`（仅 ASCII 大小写折叠；绑定前 keyword 转小写）；中文无大小写、非 ASCII 拉丁字母与源 `Locale.ROOT` 有差异 | SQLite 内置大小写折叠范围差异 | 待 P6 签收 |
 | P-15 | 系统配置卡片 4「默认打印机」下拉在 P1 使用 `EmptyPrinterLister` 空列表，打印机枚举在 P3a 接入 | 阶段边界：打印机枚举能力尚未接入 | 待 P6 签收 |
@@ -42,17 +42,19 @@
 | P-36 | 登录后自动隐藏到托盘不使用源 `TrayManager.hideToTray()`，改为 `window.window().hide()`；仅当自动恢复监控无警告（`Clean`/`Started`）且窗口关闭行为为 `HIDE_TO_TRAY`、托盘可用（`tray-available`）时隐藏，任何警告弹窗均保持窗口可见；隐藏后托盘图标/菜单仍由既有托盘实现负责恢复窗口 | 平台差异：Slint 原生窗口隐藏替代 JavaFX 托盘管理器封装 | 待 P6 签收 |
 | P-37 | 识别中心打印在 P2 使用 `UnavailablePrintPort` 占位（提示 `打印模块尚未接入`），仅校验打印机/模板/至少一个非空字段值；模板引擎类型、模板内容与模板文件存在性校验延后 P3c；`EmptyPrinterLister` 在 P3a 前返回空打印机列表，打印按钮实际保持禁用 | 阶段边界：真实打印链与打印机枚举尚未接入 | 待 P6 签收 |
 | P-38 | 识别中心打印模板下拉仅显示模板名称，缺少源 `名称（ENGINE_TYPE）` 后缀 | `PrinterTplOption` 仅含 id/name，完整 `PrinterTpl` 实体在 P3a 接入 | 待 P6 签收 |
-| P-39 | 识别完成事件对识别中心缓存页统一应用（页面不在前台也刷新并提示失败），源页面仅在场景挂载期间订阅事件、重新进入时恢复历史 | 单窗口缓存页架构差异；回到页面时展示结果一致 | 待 P6 签收 |
+| P-39 | 识别完成事件对识别中心缓存页统一应用（页面不在前台也刷新并提示失败），源页面仅在场景挂载期间订阅事件、重新进入时恢复历史；识别完成事件按识别开始时的会话代际登记，登出后旧会话事件不会进入下一次登录的 UI 队列；WebSocket 广播不受登录态过滤（与源服务端一致） | 单窗口缓存页架构差异；回到页面时展示结果一致 | 待 P6 签收 |
 | P-40 | 识别中心图片预览加载失败提示使用路径文案 `图片预览加载失败: {path}`，源同时可能展示 Java 解码异常消息 | 图片解码栈差异导致异常文本不同 | 待 P6 签收 |
 | P-41 | 打印成功后 `mark_printed` 回写失败仅记录告警并仍提示打印成功，源在回写异常时走打印失败提示 | 打印已成功，日志时间缺失不影响业务追溯主链路（与 `OcrLogService::mark_printed` 设计一致） | 待 P6 签收 |
 | P-42 | 识别日志表格仅「打印时间」列可排序；源 `OcrLogView` 的状态列（显式 sortKey `status`）与审计四列（`PropertyValueFactory`）也可排序；识别号/路径/OCR 结果/二维码结果/匹配数据两侧均不可排序 | P2 分页表未为状态与审计列声明排序键；筛选、分页与打印时间排序语义一致 | 待 P6 签收 |
 | P-43 | 二维码输入框回车提交后未全选输入框（源 `onSubmitQrcode` 提交后与识别结果回填后均 `selectAll`，从外部点击进入输入框时也全选），下一枪扫码的覆盖体验不同 | Slint TextArea 未暴露选区控制；提交与待用码登记语义一致 | 待 P6 签收 |
 | P-44 | 目录监控以 notify `RecommendedWatcher` 单根递归注册，并在事件/扫描两层过滤归档子树（源为逐目录注册 WatchKey）；事件溢出/丢失时根目录全量重扫。符号链接：扫描层用 `DirEntry::metadata` 判断目录、不主动下钻目录链接，事件层 `is_dir/exists` 跟随链接，notify 递归遍历是否穿过链接由平台后端决定，未做链接专项测试；源 `walkFileTree` 默认不跟随 | 递归注册 + 两层过滤可避免逐目录注册失败与新建子树空窗；链接语义存在未验证差异 | 待 P6 签收 |
 | P-45 | 归档移动以 `create_new` 原子占位目标，先 `fs::rename`，跨卷（`CrossesDevices`）回退复制+删除，目标已存在时拒绝覆盖（对齐 Java `Files.move` 无 `REPLACE_EXISTING`）；Windows 路径前缀比较大小写敏感（源 `WindowsPath` 不敏感）；删除源文件失败可能残留目标副本；占位文件崩溃窗口与复制路径不保留源时间戳 | 平台移动/路径语义差异；主链路（同卷重命名、冲突序号、归档目录跳过）一致 | 待 P6 签收 |
-| P-46 | OneOCR 可用性探测 `ol_ocr::engine::oneocr::find_native_dir/is_available` 在分发目录缺失时可能启动 PowerShell 查询 Appx（10s 超时）并把 WindowsApps 三件套复制到 `{data_dir}/oneocr/<变体>`；源可用性检查只读、复制发生在引擎构造。`SystemConfigService::is_ocr_engine_available` 保留 P1 只读语义，P2 管线配置端口与系统配置页卡片 2 使用带 Appx 回退的新函数；Appx 查询结果进程内缓存，首次调用仍可能有时延 | 可用性检查与目录复用的阶段边界调整，便于仅经 Appx 安装的环境直接使用 | 待 P6 签收 |
+| P-46 | OneOCR 可用性探测 `ol_ocr::engine::oneocr::find_native_dir/is_available` 在分发目录缺失时可能启动 PowerShell 查询 Appx（10s 超时）并把 WindowsApps 三件套复制到 `{data_dir}/oneocr/<变体>`；源可用性检查只读、复制发生在引擎构造。`SystemConfigService::is_ocr_engine_available` 保留 P1 只读语义，P2 管线配置端口与系统配置页卡片 2 使用带 Appx 回退的新函数；Appx 查询结果仅缓存非空结果，超时/失败下次重查，首次调用仍可能有时延 | 可用性检查与目录复用的阶段边界调整，便于仅经 Appx 安装的环境直接使用 | 待 P6 签收 |
 | P-47 | Paddle 引擎经 ocr-rs 2.4.1（MNN prebuilt）识别，模型目录固定 `{data_dir}/paddleocr/models` 并校验 det/rec/keys 与方向模型 `PP-LCNet_x1_0_doc_ori.mnn`；档位池 3 实例、切档整池重建。ocr-rs 输出行排序/置信度与源 Java native 可能细微差异；条码为 rxing 0.9.4 复刻 ZXing 多码/瓦片策略，扫描细节与结果点舍入存在实现差异（既有 fixture 与真实引擎测试覆盖主路径） | 引擎与扫描库实现差异；真实 Paddle/OneOCR 冒烟已通过 | 待 P6 签收 |
 | P-48 | 管线新增内部失败文案 `识别执行异常`（阻塞任务 panic/JoinError 罕见路径）；`ol-ocr::pipeline::SYSTEM_ACTOR` 与 `ol_core::model::SYSTEM_ACTOR` 同为 `"system"`（应用装配使用 ol-core 常量）；识别完成/失败事件无论识别中心是否在前台都广播并进入 UI 事件队列（源页面仅在场景挂载期间订阅） | 内部兜底文案与事件分发架构差异；失败事件仍落 FAILED 日志并推送 | 待 P6 签收 |
 | P-49 | REST/WS JSON 边界：`/api/ocr/recognize` 仅接受 JSON 对象，null/数组/字符串等按 400/40002 拒绝；数字/布尔型 `imagePath`/`ocrNo`/`type` 不转字符串（按缺失处理）；缺失或错误 `Content-Type` 由 axum JSON 提取器拒绝为 400/40002（Spring 可能 415 或 500）；`Content-Disposition` 把 `ocrNo` 原样拼入，非 ASCII 等非法头值时退化为裸 `inline` | 框架 JSON/HTTP 头语义差异；正常请求与错误码双轨契约一致 | 待 P6 签收 |
 | P-50 | 识别中心小差异：匹配分数用 Rust `{:.2}`（半偶舍入），源 `String.format("%.2f")` 为 HALF_UP；手工扫码失败时控制器以「二维码匹配失败」兜底提示，管线同时发布失败事件由页面按「识别失败」应用，二者按识别号去重、极少数场景提示前缀不同；打印机与打印模板选项在同一后台任务加载，任一失败两者一起置空；打印模板下拉无引擎类型后缀见 P-38 | Slint 数值格式化与异步事件/选项加载架构差异；正常提示与打印数据构建一致 | 待 P6 签收 |
 | P-51 | 识别日志详情只读：Slint 弹窗 Tab 始终回到「关闭」按钮，只读字段不在 Tab 焦点循环（源 JavaFX 表单可 Tab 遍历）；`OcrLogDetailState.visible` 仅为状态镜像，实际可见性由 `DialogState.kind == 11` 控制 | 自绘弹窗焦点管理与状态分层差异，关闭/Esc/Enter 语义一致 | 待 P6 签收 |
 | P-52 | 真实引擎/条码集成测试以 `#[ignore]` 门控（`OL_PADDLE_MODEL_DIR`/`OL_ONEOCR_DIR`/`OL_OCR_TEST_IMAGE`）；默认与源项目内 OneOCR 路径仅做只读三件套检查后直接使用（分发包命中时不会触发 Appx 复制），仅显式指向其他可写目录才允许 Appx 回退复制；显式 Paddle 模型目录支持 data 根/标准模型目录，非标准直接模型目录暂存到 `%TEMP%`；无模型/OneOCR 环境跳过，不阻断 CI；显式配置但资源无法解析时直接失败 | 原生模型与 Appx 组件不适合纳入默认 CI，且测试必须保持源项目只读；本机真实冒烟结果见 `docs/build-notes.md` | 待 P6 签收 |
+| P-53 | 条码识别每次请求派生独立 worker 线程，经进程级互斥串行（源为单线程执行器排队）；超过 30s join 上限后调用方降级无条码继续，后台线程完成扫描后自然退出；共享原图以 `Arc` 传递避免深拷贝。代价：病态超长扫描叠加持续请求时 worker 线程数可增长 | 线程模型差异；正常负载下保持单线程串行与降级语义 | 待 P6 签收 |
+| P-54 | OCR HTTP 服务绑定 `0.0.0.0` 且无鉴权，`/api/ocr/recognize` 接受任意本地可读图片路径并在归档开启时移动文件（源 Spring 应用同构）。属继承的安全暴露，需 P6 签收；若要求收敛，后续改为回环绑定或 token 校验 | 与源服务端同构的继承性安全暴露 | 待 P6 签收 |

@@ -8,11 +8,14 @@
 //! 设计意图：不启用 UCP 以保持 `\d \w \s \b` 为 ASCII 语义，且不加
 //! `PCRE2_DOLLAR_ENDONLY` 以使 `$` 可匹配末尾换行之前，与 Java 默认行为对齐。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use pcre2::bytes::{CaptureLocations, Regex as PcreRegex, RegexBuilder};
+
+/// 进程级正则编译缓存容量上限：规则模板与表达式反复编译时避免重复付出编译成本。
+pub const PATTERN_CACHE_MAX_SIZE: usize = 16384;
 
 /// 正则编译失败错误，携带 PCRE2 给出的错误描述。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +52,100 @@ impl fmt::Display for JavaReplaceError {
 }
 
 impl std::error::Error for JavaReplaceError {}
+
+/// 进程级正则编译缓存：以模式字符串为键保存已编译正则，按最近使用顺序淘汰。
+///
+/// 缓存只作用于 [`JavaRegex::compile`] 的默认编译参数（UTF 模式、不启用 UCP）；
+/// 值中的 `PcreRegex` 以内部 `Arc` 共享，克隆代价低，命中时直接返回克隆。
+struct PatternCache {
+    /// 缓存容量上限；达到上限后淘汰最久未使用的模式。
+    capacity: usize,
+    /// 模式到已编译正则的映射。
+    entries: HashMap<String, JavaRegex>,
+    /// LRU 顺序：队首为最久未使用，队尾为最近使用；与 `entries` 的键集合保持一致。
+    lru: VecDeque<String>,
+}
+
+impl PatternCache {
+    /// 创建指定容量的空缓存。
+    ///
+    /// 形参 `capacity`：最多保留的模式数量。
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            lru: VecDeque::new(),
+        }
+    }
+
+    /// 按模式取出已编译正则；命中时把该模式移到队尾标记为最近使用。
+    ///
+    /// 形参 `pattern`：正则模式字符串。
+    fn get(&mut self, pattern: &str) -> Option<JavaRegex> {
+        let regex = self.entries.get(pattern).cloned()?;
+        self.lru.retain(|key| key != pattern);
+        self.lru.push_back(pattern.to_owned());
+        Some(regex)
+    }
+
+    /// 写入一条编译结果；已存在同模式时先移除旧 LRU 记录，满容量时淘汰队首。
+    ///
+    /// 形参 `pattern`：正则模式字符串；
+    /// 形参 `regex`：该模式对应的已编译正则。
+    fn insert(&mut self, pattern: &str, regex: &JavaRegex) {
+        if self.capacity == 0 {
+            return;
+        }
+        self.lru.retain(|key| key != pattern);
+        while self.entries.len() >= self.capacity {
+            let Some(oldest) = self.lru.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(pattern.to_owned(), regex.clone());
+        self.lru.push_back(pattern.to_owned());
+    }
+}
+
+/// 进程级正则编译缓存单例，容量为 [`PATTERN_CACHE_MAX_SIZE`]。
+static PATTERN_CACHE: LazyLock<Mutex<PatternCache>> =
+    LazyLock::new(|| Mutex::new(PatternCache::new(PATTERN_CACHE_MAX_SIZE)));
+
+/// 加锁并吞掉中毒错误：缓存不维护跨线程不变式，毒化后仍可继续服务。
+fn lock_pattern_cache() -> MutexGuard<'static, PatternCache> {
+    PATTERN_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 不经缓存地编译正则（缓存未命中与测试专用）。
+///
+/// 形参 `pattern`：PCRE2 语法的正则表达式字符串。
+fn compile_uncached(pattern: &str) -> Result<JavaRegex, RegexCompileError> {
+    let inner = RegexBuilder::new()
+        .utf(true)
+        .build(pattern)
+        .map_err(|err| RegexCompileError(err.to_string()))?;
+    let mut named_groups = HashMap::new();
+    for (idx, name) in inner.capture_names().iter().enumerate() {
+        if let Some(name) = name {
+            named_groups.insert(name.clone(), idx);
+        }
+    }
+    Ok(JavaRegex {
+        inner,
+        named_groups: Arc::new(named_groups),
+    })
+}
+
+/// 测试专用：判断指定模式当前是否已写入进程级缓存。
+///
+/// 形参 `pattern`：正则模式字符串。
+#[cfg(test)]
+fn cached_pattern_count(pattern: &str) -> bool {
+    lock_pattern_cache().entries.contains_key(pattern)
+}
 
 /// 一次匹配的捕获组文本快照，供跨表达式复用分组引用。
 ///
@@ -97,27 +194,21 @@ pub struct JavaRegex {
 }
 
 impl JavaRegex {
-    /// 编译正则表达式。
+    /// 编译正则表达式：先查进程级缓存，未命中才真正编译并写回缓存。
     ///
     /// 开启 UTF 模式但不启用 UCP，使字符类保持 ASCII 语义；`$` 保持默认的
-    /// “可匹配末尾换行之前”行为，与 Java 默认一致。
+    /// “可匹配末尾换行之前”行为，与 Java 默认一致。非法正则不写入缓存；缓存锁
+    /// 中毒时按内部状态恢复，不 panic。
     ///
     /// 形参 `pattern`：PCRE2 语法的正则表达式字符串。
     pub fn compile(pattern: &str) -> Result<Self, RegexCompileError> {
-        let inner = RegexBuilder::new()
-            .utf(true)
-            .build(pattern)
-            .map_err(|err| RegexCompileError(err.to_string()))?;
-        let mut named_groups = HashMap::new();
-        for (idx, name) in inner.capture_names().iter().enumerate() {
-            if let Some(name) = name {
-                named_groups.insert(name.clone(), idx);
-            }
+        if let Some(regex) = lock_pattern_cache().get(pattern) {
+            return Ok(regex);
         }
-        Ok(Self {
-            inner,
-            named_groups: Arc::new(named_groups),
-        })
+        // 编译可能耗时，不持有缓存锁，避免阻塞其他模式的查询与编译。
+        let regex = compile_uncached(pattern)?;
+        lock_pattern_cache().insert(pattern, &regex);
+        Ok(regex)
     }
 
     /// 判断正则是否在文本任意位置命中（匹配过程中的引擎错误按未命中处理）。
@@ -539,6 +630,38 @@ pub fn is_valid_pattern(pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_evict_least_recently_used_pattern_from_cache() {
+        let mut cache = PatternCache::new(2);
+        // 模式用独立字面量，避免与进程级缓存中的业务正则在语义上相互影响。
+        cache.insert("lru-a", &compile_uncached("lru-a").expect("模式 a 可编译"));
+        cache.insert("lru-b", &compile_uncached("lru-b").expect("模式 b 可编译"));
+        assert!(cache.get("lru-a").is_some(), "a 应命中并刷新为最近使用");
+        cache.insert("lru-c", &compile_uncached("lru-c").expect("模式 c 可编译"));
+
+        assert!(cache.get("lru-a").is_some(), "最近使用的 a 应保留");
+        assert!(cache.get("lru-b").is_none(), "最久未使用的 b 应被淘汰");
+        assert!(cache.get("lru-c").is_some(), "新写入的 c 应命中");
+        assert_eq!(cache.entries.len(), 2, "缓存条目数不应超过容量");
+    }
+
+    #[test]
+    fn should_reuse_cached_compiled_java_regex() {
+        // 唯一模式名避免与并行测试的缓存条目互相干扰。
+        let pattern = "CACHE-UNIQUE-PATTERN-ALPHA";
+        let first = JavaRegex::compile(pattern).expect("首次编译成功");
+        let second = JavaRegex::compile(pattern).expect("第二次编译成功");
+        assert!(first.is_match("CACHE-UNIQUE-PATTERN-ALPHA"));
+        assert!(second.is_match("CACHE-UNIQUE-PATTERN-ALPHA"));
+        assert!(cached_pattern_count(pattern), "成功编译的正则应写入缓存");
+
+        let invalid = "CACHE-UNIQUE-INVALID-(";
+        assert!(JavaRegex::compile(invalid).is_err());
+        assert!(JavaRegex::compile(invalid).is_err());
+        assert!(!cached_pattern_count(invalid), "非法正则不得写入缓存");
+        assert_eq!(PATTERN_CACHE_MAX_SIZE, 16384);
+    }
 
     #[test]
     fn should_support_lookahead_named_groups() {

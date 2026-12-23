@@ -23,6 +23,13 @@ pub trait FolderWatchPort: Send + Sync {
 
     /// 停止当前监控；未在监控时为空操作。
     fn stop(&self);
+
+    /// 异步停止当前监控：立即停止接收新图片，线程回收在后台完成；未在监控时为空操作。
+    ///
+    /// 默认实现退化为同步 [`Self::stop`]，供不支持异步回收的端口复用。
+    fn stop_async(&self) {
+        self.stop();
+    }
 }
 
 /// 尚未接入文件夹监控模块时的占位端口：启动总是返回内部错误。
@@ -101,6 +108,13 @@ impl FolderWatchPort for SwappableFolderWatch {
     fn stop(&self) {
         if let Some(service) = self.inner.get() {
             service.stop();
+        }
+    }
+
+    /// 未绑定时为空操作；绑定后异步停止真实监控，不在 UI 线程等待线程回收。
+    fn stop_async(&self) {
+        if let Some(service) = self.inner.get() {
+            service.stop_async();
         }
     }
 }

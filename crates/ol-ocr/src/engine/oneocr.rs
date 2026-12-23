@@ -221,6 +221,9 @@ fn windows_apps_candidates(tier: ModelTier, package_pattern: &str) -> Vec<PathBu
 
 /// 查询并缓存指定包名通配符的 Appx 安装目录，避免每次可用性检查都启动 PowerShell。
 ///
+/// 仅缓存非空结果：空结果通常来自查询超时、PowerShell 失败或组件暂缺，下次调用重新查询，
+/// 待组件安装完成后即可自动恢复可用性。
+///
 /// 形参 `package_pattern`：Appx 包名通配符。
 fn appx_install_locations(package_pattern: &str) -> Vec<PathBuf> {
     static CACHE: OnceLock<Mutex<HashMap<String, Vec<PathBuf>>>> = OnceLock::new();
@@ -230,7 +233,9 @@ fn appx_install_locations(package_pattern: &str) -> Vec<PathBuf> {
         return locations;
     }
     let locations = query_appx_install_locations(package_pattern);
-    lock_unpoisoned(cache).insert(package_pattern.to_owned(), locations.clone());
+    if !locations.is_empty() {
+        lock_unpoisoned(cache).insert(package_pattern.to_owned(), locations.clone());
+    }
     locations
 }
 
