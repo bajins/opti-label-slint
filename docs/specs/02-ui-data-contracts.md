@@ -193,7 +193,7 @@
 - `PeerInfo`：`clientId, clientName, ip, port, printers[], lastSeen(epoch ms), metadata{}`。
 
 ### C4 WebSocket（`setAllowedOrigins("*")`）
-- **`/ws/ocr`**：连接即单发最新识别 `ApiResult.ok(OcrMessage|null)`。客户端文本 JSON `{action}`：`latest`→同连接即推；`image` + `{ocrNo,type}`→base64 回文本帧 `ApiResult.ok(ImagePayload)`，二进制回二进制帧原始字节，错误回文本帧 `ApiResult.fail`。帧契约：文本帧恒 JSON，二进制帧恒图片字节。广播：订阅 OcrDoneEvent，有界队列 128（满丢最旧）：失败→`ApiResult.fail(OCR_FAILED, errorMessage, OcrMessage)`；否则 `ApiResult.ok(OcrMessage)`；序列化失败硬编码 `{"success":false,"code":50000,"message":"识别结果序列化失败","data":null}`。非 JSON/无 action/未知 action 静默忽略。
+- **`/ws/ocr`**：连接即单发最新识别 `ApiResult.ok(OcrMessage|null)`。客户端文本 JSON `{action}`：`latest`→同连接即推；`image` + `{ocrNo,type}`→base64 回文本帧 `ApiResult.ok(ImagePayload)`，二进制回二进制帧原始字节，错误回文本帧 `ApiResult.fail`。帧契约：文本帧恒 JSON，二进制帧恒图片字节。广播：订阅 OcrDoneEvent，有界队列 128（满丢最旧）：失败→`ApiResult.fail_with_data(OCR_FAILED, errorMessage, OcrMessage)`；否则 `ApiResult.ok(OcrMessage)`；序列化失败硬编码 `{"success":false,"code":50000,"message":"识别结果序列化失败","data":null}`。非 JSON/无 action/未知 action 静默忽略。
 - **`/ws/print`**：无连接即推。action：`connect-test`→`ApiResult.ok(ConnectTestResult)`；`execute`+`{data:PrintRequest}`→解析失败/缺失→`INVALID_BODY`(40002,"打印参数解析失败"/"打印参数不能为空")；成功 `ApiResult.ok(result)`，PrintException→`ApiResult.fail(errorCode,msg)`，其他→`ApiResult.fail(5000,"打印服务异常")`；`printers`→`ApiResult.ok(List<String>)`；`task-status`+`{taskId}`→`ApiResult.ok(PrintTaskResult)`（不存在 FAIL/`任务不存在`）。广播：订阅 PrintTaskStatusEvent→`ApiResult.ok(PrintTaskResult)`。兜底 `INTERNAL_ERROR`；序列化失败硬编码 code 5000 `"打印响应序列化失败"`。
 - **`/ws/discovery`**（仅 discovery.enabled=true）：请求-响应单发：`peers`/`self`/`heartbeat`/`status`；异常兜底 INTERNAL_ERROR；序列化失败 code 50000 `"发现状态序列化失败"`。
 
