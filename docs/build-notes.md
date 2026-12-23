@@ -131,6 +131,7 @@ export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
 - `cargo fmt --all -- --check`：通过。
 - `cargo clippy --workspace --all-targets -- -D warnings`：通过（exit 0）。
 - `cargo test --workspace`：全部通过（0 failed）。P2 结果：ol-core 323 + 集成 3、ol-ocr 52 + 条码 2 + 管线 3 + 端到端 5（`ocr_e2e_flow`）、ol-server 1 + REST 契约 15 + REST/WS 全链路 1（`ocr_ws_flow`）、ol-app 191；真实引擎 4 项默认 ignored。
+- `cargo check -p ol-ocr`：通过（含 ocr-rs bindgen/MNN 与 OneOCR vendor 编译链，约 3.7s 增量）。
 - `cargo build -p ol-app`：通过（首次约 2m17s）；`cargo check --manifest-path vendor/oneocr-rs/Cargo.toml`：通过。
 - 启动冒烟：在 `%TEMP%/ol-app-smoke-*` 独立工作目录启动 `target/debug/ol-app.exe`，5 秒后进程存活、窗口标题 `图码通`、`Responding=True`；强制结束并确认无残留 `ol-app` 进程；临时目录与生成物已清理，不触碰仓库 `data/`。
 
@@ -143,7 +144,7 @@ OL_OCR_TEST_IMAGE="E:/projects/opti-label/src/test/resources/images/1.jpg" \
 cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 ```
 
-结果：4 passed / 0 failed（32.67s）——PaddlePool 识别源图 9 行；OneOCR（SnippingTool）识别 30 行；真实 Paddle 与真实 OneOCR 各跑通「真实引擎 + 临时 SQLCipher 库 + 真实模板/供应商/物料服务 + `OcrPipeline`」端到端匹配并落 SUCCESS 日志/事件。源项目模型、图片与 OneOCR 三件套均只读使用。无资源且未显式配置时打印跳过原因；显式配置但资源缺失直接失败（P-52）。
+结果：4 passed / 0 failed（32.67s）——PaddlePool 识别源图 9 行；OneOCR（SnippingTool）识别 30 行；真实 Paddle 与真实 OneOCR 各跑通「真实引擎 + 临时 SQLCipher 库 + 真实模板/供应商/物料服务 + `OcrPipeline`」端到端匹配并落 SUCCESS 日志/事件。源项目模型、图片与 OneOCR 三件套仅读取；默认与源项目内 OneOCR 路径在只读校验三件套齐全后直接加载（分发包命中时 `find_native_dir` 不会触发 Appx 复制），仅显式指向其他可写目录才允许 Appx 回退复制。真实引擎冒烟覆盖管线 → SQLCipher 落库 → 事件与图片服务回读；REST `/api/ocr/latest` 与 WS 推送由 `crates/ol-server/tests/ocr_ws_flow.rs` 以真实 TCP/WS + 真实服务覆盖（引擎为 fixture）。无资源且未显式配置时打印跳过原因；显式配置但资源无法解析直接失败（P-52）。
 
 **rxing / ocr-rs / OneOCR vendor 依赖要点**
 

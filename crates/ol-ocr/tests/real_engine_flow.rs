@@ -6,7 +6,9 @@
 //! 资源门控：`OL_PADDLE_MODEL_DIR`（默认源项目模型目录）、`OL_ONEOCR_DIR`（默认源项目
 //! data 目录）、`OL_OCR_TEST_IMAGE`（默认源项目 `1.jpg`）；显式配置但资源缺失直接失败，
 //! 未显式配置且默认资源不存在时打印跳过原因并返回，避免阻断普通测试。
-//! 源项目目录只读：模型与图片仅被读取，不写入任何源项目路径。
+//! 源项目目录只读：默认/源项目内 OneOCR 路径仅做只读三件套检查并直接使用（分发包命中时
+//! `find_native_dir` 不会复制 WindowsApps 组件），只有显式指向其他可写目录才允许 Appx 回退
+//! 复制；Paddle 非标准直接模型目录才暂存到 `%TEMP%`。模型与图片始终仅读取。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,62 +38,235 @@ use ol_ocr::pipeline::{
     OcrEngineRouter, OcrLogStore, OcrPipeline, SystemConfigPort, TemplateCatalog,
 };
 
+/// 源项目根目录（只读约束范围）。
+const SOURCE_PROJECT_ROOT: &str = "E:/projects/opti-label";
 /// 源项目模型目录（只读）。
 const SOURCE_PADDLE_MODEL_DIR: &str = "E:/projects/opti-label/data/paddleocr/models";
 /// 源项目 OneOCR 数据目录（其下 `oneocr/SnippingTool`、`oneocr/Photos` 为三件套，只读）。
 const SOURCE_ONEOCR_DATA_DIR: &str = "E:/projects/opti-label/data";
 /// 源项目默认测试图片（只读）。
 const SOURCE_TEST_IMAGE: &str = "E:/projects/opti-label/src/test/resources/images/1.jpg";
+/// OneOCR 原生三件套文件名。
+const ONEOCR_REQUIRED_FILES: [&str; 3] = ["oneocr.dll", "oneocr.onemodel", "onnxruntime.dll"];
+/// PaddleOCR V6_SMALL 校验文件（判定模型目录是否完整）。
+const PADDLE_SMALL_FILES: [&str; 4] = [
+    "PP-OCRv6_small_det.mnn",
+    "PP-OCRv6_small_rec.mnn",
+    "ppocr_keys_v6_small.txt",
+    "PP-LCNet_x1_0_doc_ori.mnn",
+];
 
-/// 返回 PaddleOCR 数据根目录（模型位于其下 `paddleocr/models`）。
+/// 真实 Paddle 资源句柄：数据根目录 + 可选的临时暂存目录。
 ///
-/// 优先级：`OL_PADDLE_MODEL_DIR` → 源项目模型目录。显式配置的目录必须存在，
-/// 否则直接 panic；默认目录不存在时返回 `None` 由调用方跳过。
-fn paddle_data_dir() -> Option<PathBuf> {
-    let (model_dir, explicit) = match std::env::var_os("OL_PADDLE_MODEL_DIR") {
+/// 显式指定非标准 Paddle 模型目录时，`temp_root` 持有本次运行独占的 `%TEMP%` 目录；
+/// 标准布局直接引用源资源时为 `None`，销毁或显式清理时归还临时目录。
+struct EngineAssets {
+    /// 引擎使用的数据根目录。
+    data_dir: PathBuf,
+    /// 临时暂存根目录；标准布局直接引用源资源时为 `None`。
+    temp_root: Option<PathBuf>,
+}
+
+impl EngineAssets {
+    /// 返回数据根目录。
+    fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// 清理临时暂存目录；标准布局（无临时目录）为空操作。
+    fn cleanup(mut self) {
+        if let Some(root) = self.temp_root.take() {
+            cleanup(&root);
+        }
+    }
+}
+
+impl Drop for EngineAssets {
+    /// 兜底清理临时目录；失败仅保留残留，不在析构中 panic。
+    fn drop(&mut self) {
+        if let Some(root) = self.temp_root.take() {
+            best_effort_remove(&root);
+        }
+    }
+}
+
+/// 返回 PaddleOCR 数据根目录资源。
+///
+/// 接受两种标准布局：环境变量指向数据根目录（其下 `paddleocr/models` 含 V6_SMALL 四件套），
+/// 或直接指向模型目录（四件套齐全，按 `{data}/paddleocr/models` 反推数据根）。非标准的
+/// 直接模型目录会硬链接/复制四件套到 `%TEMP%` 数据根，保证源目录只读。
+/// 显式配置但无法解析时直接 panic；默认源项目目录不完整时打印跳过原因并返回 `None`。
+fn paddle_assets() -> Option<EngineAssets> {
+    let (configured, explicit) = match std::env::var_os("OL_PADDLE_MODEL_DIR") {
         Some(value) => (PathBuf::from(value), true),
         None => (PathBuf::from(SOURCE_PADDLE_MODEL_DIR), false),
     };
-    if !model_dir.is_dir() {
+    if !configured.is_dir() {
         assert!(
             !explicit,
-            "OL_PADDLE_MODEL_DIR 指向的模型目录不存在: {}",
-            model_dir.display()
+            "OL_PADDLE_MODEL_DIR 指向的目录不存在: {}",
+            configured.display()
         );
-        eprintln!("跳过：PaddleOCR 模型目录不存在: {}", model_dir.display());
+        eprintln!("跳过：PaddleOCR 模型目录不存在: {}", configured.display());
         return None;
     }
-    model_dir
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
+    let nested = configured.join("paddleocr").join("models");
+    if has_required_files(&nested, &PADDLE_SMALL_FILES) {
+        return Some(EngineAssets {
+            data_dir: configured,
+            temp_root: None,
+        });
+    }
+    if has_required_files(&configured, &PADDLE_SMALL_FILES) {
+        let is_standard_model_dir = configured.file_name().and_then(|name| name.to_str())
+            == Some("models")
+            && configured
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                == Some("paddleocr");
+        if is_standard_model_dir {
+            let Some(data_dir) = configured.parent().and_then(Path::parent) else {
+                assert!(
+                    !explicit,
+                    "OL_PADDLE_MODEL_DIR 无法推导数据根目录: {}",
+                    configured.display()
+                );
+                eprintln!(
+                    "跳过：PaddleOCR 模型目录无法推导数据根目录: {}",
+                    configured.display()
+                );
+                return None;
+            };
+            return Some(EngineAssets {
+                data_dir: data_dir.to_path_buf(),
+                temp_root: None,
+            });
+        }
+        return Some(stage_paddle_models(&configured));
+    }
+    assert!(
+        !explicit,
+        "OL_PADDLE_MODEL_DIR 无法解析为有效模型目录: {}（需包含 V6_SMALL 四件套，或指向其上级 data 目录）",
+        configured.display()
+    );
+    eprintln!(
+        "跳过：PaddleOCR 模型目录不完整（缺少 V6_SMALL 四件套）: {}",
+        configured.display()
+    );
+    None
 }
 
-/// 返回 OneOCR 数据根目录（原生文件位于其下 `oneocr`）。
+/// 把非标准直接模型目录的四件套暂存到临时数据根 `{tmp}/paddleocr/models`。
 ///
-/// 优先级：`OL_ONEOCR_DIR` → 源项目 data 目录。显式配置时必须能找到指定档位的三件套，
-/// 否则直接 panic；默认目录找不到时返回 `None` 由调用方跳过。
+/// 优先 `fs::hard_link`（同卷零拷贝），跨卷失败回退复制；复制失败直接 panic 并保留原因。
+///
+/// 形参 `model_dir`：包含 V6_SMALL 四件套的直接模型目录。
+fn stage_paddle_models(model_dir: &Path) -> EngineAssets {
+    let root = temp_dir("paddle");
+    let target = root.join("paddleocr").join("models");
+    fs::create_dir_all(&target).expect("创建 Paddle 临时模型目录");
+    for file in PADDLE_SMALL_FILES {
+        let source = model_dir.join(file);
+        let destination = target.join(file);
+        if fs::hard_link(&source, &destination).is_err() {
+            fs::copy(&source, &destination).unwrap_or_else(|error| {
+                panic!(
+                    "暂存 Paddle 模型失败: {} -> {}: {error}",
+                    source.display(),
+                    destination.display()
+                )
+            });
+        }
+    }
+    let temp_root = Some(root.clone());
+    EngineAssets {
+        data_dir: root,
+        temp_root,
+    }
+}
+
+/// 返回 OneOCR 数据根目录（原生文件位于其下 `oneocr/<变体>`）。
+///
+/// 默认源项目路径与显式指向源项目路径时仅做只读三件套检查并直接使用该目录：三件套齐全时
+/// `find_native_dir` 必然命中分发包目录，不会触发 Appx 查询或复制，源项目保持只读。
+/// 三件套缺失时默认路径打印跳过原因，显式源项目路径直接 panic，均不调用 Appx 回退。
+/// 显式指向其他可写目录时允许 `find_native_dir` 的 Appx 复制（复制目标为该目录）。
+///
+/// 形参 `tier`：OneOCR 档位（SnippingTool/Photos）。
 fn oneocr_data_dir(tier: ModelTier) -> Option<PathBuf> {
-    let (data_dir, explicit) = match std::env::var_os("OL_ONEOCR_DIR") {
+    let variant = tier
+        .oneocr_dir_name()
+        .expect("OneOCR 测试仅接受 SNIPPINGTOOL/PHOTOS 档位");
+    let (configured, explicit) = match std::env::var_os("OL_ONEOCR_DIR") {
         Some(value) => (PathBuf::from(value), true),
         None => (PathBuf::from(SOURCE_ONEOCR_DATA_DIR), false),
     };
-    let found = oneocr::find_native_dir(&data_dir, tier);
-    if found.is_none() {
-        assert!(
-            !explicit,
-            "OL_ONEOCR_DIR 下未找到 OneOCR 三件套（档位 {}）: {}",
-            tier.as_key(),
-            data_dir.display()
-        );
-        eprintln!(
-            "跳过：未找到 OneOCR 原生文件（档位 {}）: {}",
-            tier.as_key(),
-            data_dir.display()
-        );
-        return None;
+    if !explicit || is_under_source_project(&configured) {
+        let variant_dir = configured.join("oneocr").join(variant);
+        if !has_required_files(&variant_dir, &ONEOCR_REQUIRED_FILES) {
+            assert!(
+                !explicit,
+                "OL_ONEOCR_DIR 指向源项目路径但缺少 OneOCR 三件套: {}",
+                variant_dir.display()
+            );
+            eprintln!(
+                "跳过：源项目 OneOCR 原生文件不存在（档位 {}）: {}",
+                tier.as_key(),
+                variant_dir.display()
+            );
+            return None;
+        }
+        return Some(configured);
     }
-    Some(data_dir)
+    let found = oneocr::find_native_dir(&configured, tier);
+    assert!(
+        found.is_some(),
+        "OL_ONEOCR_DIR 下未找到 OneOCR 三件套（档位 {}）: {}",
+        tier.as_key(),
+        configured.display()
+    );
+    Some(configured)
+}
+
+/// 判断目录内是否包含全部必需文件。
+///
+/// 形参 `dir`：待检查目录；
+/// 形参 `files`：必需文件名列表。
+fn has_required_files(dir: &Path, files: &[&str]) -> bool {
+    files.iter().all(|file| dir.join(file).is_file())
+}
+
+/// 判断路径是否位于源项目根目录内（只读约束范围）。
+///
+/// 形参 `path`：待判断路径。
+fn is_under_source_project(path: &Path) -> bool {
+    let candidate = normalized_path_text(path);
+    let root = normalized_path_text(Path::new(SOURCE_PROJECT_ROOT));
+    candidate == root || candidate.starts_with(&format!("{root}\\"))
+}
+
+/// 绝对化并统一为小写反斜杠文本，用于大小写不敏感的前缀判断。
+///
+/// 形参 `path`：待转换路径。
+fn normalized_path_text(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// 尽力删除目录：短间隔重试后放弃，不在析构/清理兜底中 panic。
+///
+/// 形参 `dir`：待删除目录。
+fn best_effort_remove(dir: &Path) {
+    for _ in 0..100 {
+        if fs::remove_dir_all(dir).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// 返回测试图片路径。
@@ -182,12 +357,13 @@ impl OcrEventSink for RecordingSink {
 #[test]
 #[ignore = "需要真实 PaddleOCR 模型与源项目测试图片"]
 fn should_recognize_source_image_with_real_paddle_pool() {
-    let Some(data_dir) = paddle_data_dir() else {
+    let Some(assets) = paddle_assets() else {
         return;
     };
     let Some(image) = test_image() else {
         return;
     };
+    let data_dir = assets.data_dir().to_path_buf();
     let pool = PaddlePool::new(data_dir.clone());
     pool.warm_up(ModelTier::V6Small)
         .unwrap_or_else(|error| panic!("PaddleOCR 模型加载失败: {error}"));
@@ -202,6 +378,8 @@ fn should_recognize_source_image_with_real_paddle_pool() {
         data_dir.display()
     );
     pool.invalidate();
+    drop(pool);
+    assets.cleanup();
 }
 
 #[test]
@@ -227,6 +405,7 @@ fn should_recognize_source_image_with_real_oneocr_pool() {
         data_dir.display()
     );
     pool.invalidate();
+    drop(pool);
 }
 
 /// 构造任意全文匹配模板并关联启用供应商：`(?s:.*)` 写入 OCR 主规则，
@@ -431,18 +610,20 @@ fn run_real_pipeline(engine: OcrEngineType, tier: ModelTier, data_dir: &Path, im
 #[test]
 #[ignore = "需要真实 PaddleOCR 模型与源项目测试图片"]
 fn should_run_full_pipeline_with_real_paddle_engine() {
-    let Some(data_dir) = paddle_data_dir() else {
+    let Some(assets) = paddle_assets() else {
         return;
     };
     let Some(image) = test_image() else {
         return;
     };
+    let data_dir = assets.data_dir().to_path_buf();
     run_real_pipeline(
         OcrEngineType::RustPaddleOcr,
         ModelTier::V6Small,
         &data_dir,
         &image,
     );
+    assets.cleanup();
 }
 
 #[test]

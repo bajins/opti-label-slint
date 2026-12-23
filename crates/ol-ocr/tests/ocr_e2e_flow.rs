@@ -261,10 +261,11 @@ struct Services {
     images: Arc<OcrImageService>,
 }
 
-/// 以临时数据库装配全部真实业务服务，并写入样例数据。
+/// 以临时数据库装配真实业务服务，并写入样例数据。
 ///
 /// 样例数据：启用供应商 `S1`；模板 `TPL-E2E`（文字轨批号、码轨供应商物料编码）；
-/// 物料映射 `123 -> MAT-1`。
+/// 物料映射 `123 -> MAT-1`。目标字段字典服务（`OcrLabelFieldService`）仅由 UI 层消费，
+/// 识别管线不依赖，故本端到端测试不装配；字段回填/编辑语义由 ol-app 页面单测覆盖。
 ///
 /// 形参 `pool`：已迁移连接池。
 fn setup_services(pool: DbPool) -> Services {
