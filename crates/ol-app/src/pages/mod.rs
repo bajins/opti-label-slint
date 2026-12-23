@@ -13,6 +13,7 @@ pub mod import_flow;
 pub mod label_tpl;
 pub mod license;
 pub mod login;
+pub mod ocr_log;
 pub mod ocr_match;
 pub mod sup;
 pub mod sup_mtrl;

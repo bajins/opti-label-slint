@@ -56,7 +56,6 @@ pub enum CellKind {
     /// 数字（居中显示）。
     Number,
     /// 状态（成功绿/失败红居中）。
-    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
     Status,
     /// 可点击链接（主色文字）。
     Link,

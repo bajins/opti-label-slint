@@ -19,7 +19,9 @@ import { TplRuleViewDialog } from "../dialogs/tpl_rule_view_dialog.slint";
 import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
+import { OcrLogDetailDialog } from "../dialogs/ocr_log_detail_dialog.slint";
 import { LabelTplPage } from "label_tpl.slint";
+import { OcrLogPage } from "ocr_log.slint";
 import { OcrMatchPage } from "ocr_match.slint";
 import { SupPage } from "sup.slint";
 import { SupMtrlPage } from "sup_mtrl.slint";
@@ -895,6 +897,10 @@ export component Shell inherits Rectangle {
                             width: 100%;
                             height: 100%;
                         }
+                        if root.current-page == 5 : OcrLogPage {
+                            width: 100%;
+                            height: 100%;
+                        }
                         if root.current-page == 8 : UserPage {
                             width: 100%;
                             height: 100%;
@@ -908,8 +914,8 @@ export component Shell inherits Rectangle {
                             height: 100%;
                         }
 
-                        // 识别日志、打印模板、打印机查询在 P1 仍为占位页。
-                        if root.current-page == 5 || root.current-page == 6 || root.current-page == 7 : Rectangle {
+                        // 打印模板、打印机查询在 P1 仍为占位页。
+                        if root.current-page == 6 || root.current-page == 7 : Rectangle {
                             width: 100%;
                             height: 100%;
                             background: Theme.bg;
@@ -1066,6 +1072,9 @@ export component Shell inherits Rectangle {
             }
             // kind == 10 从图生成占位弹窗。
             if DialogState.kind == 10 : RuleGenPlaceholderDialog {
+            }
+            // kind == 11 识别日志详情弹窗。
+            if DialogState.kind == 11 : OcrLogDetailDialog {
             }
         }
 

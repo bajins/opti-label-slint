@@ -1,0 +1,303 @@
+// 识别日志只读详情弹窗（宽 600）：展示识别号、图像路径、状态、OCR 结果、二维码结果、
+// 匹配数据、打印时间与审计 4 行；二维码结果与匹配数据由 Rust 在显示层转义控制字符。
+// 日志只读，仅「关闭」一个按钮；Esc/Enter 关闭，初始焦点落在关闭按钮，Tab 焦点留在弹窗内。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+
+// 识别日志详情弹窗全局状态：由 Rust 写入日志快照，Slint 只渲染与转发关闭回调。
+export global OcrLogDetailState {
+    // 弹窗是否可见。
+    in-out property <bool> visible: false;
+    // 弹窗标题。
+    in-out property <string> title: "识别日志详情";
+    // 识别号。
+    in-out property <string> ocr-no;
+    // 图像路径。
+    in-out property <string> image-path;
+    // 状态（成功/失败）。
+    in-out property <string> status;
+    // OCR 原始结果。
+    in-out property <string> ocr-result;
+    // 二维码结果（显示层转义）。
+    in-out property <string> qrcode-result;
+    // 匹配数据（显示层转义）。
+    in-out property <string> matched-data;
+    // 打印时间。
+    in-out property <string> printed-at;
+    // 审计：创建人。
+    in-out property <string> audit-created-by;
+    // 审计：创建时间。
+    in-out property <string> audit-created-at;
+    // 审计：更新人。
+    in-out property <string> audit-updated-by;
+    // 审计：更新时间。
+    in-out property <string> audit-updated-at;
+
+    // 关闭弹窗。
+    callback close();
+}
+
+export component OcrLogDetailDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: OcrLogDetailState.title;
+
+        // 捕获阶段统一处理焦点与关闭：Tab 始终回到关闭按钮，Esc/Enter 关闭弹窗。
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                frame.focus-item(0);
+                return accept;
+            }
+            if (event.text == Key.Escape || event.text == Key.Return) {
+                OcrLogDetailState.close();
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 600px;
+            title: OcrLogDetailState.title;
+            view-mode: true;
+            edit-allowed: false;
+            error-text: "";
+
+            confirm => {
+                OcrLogDetailState.close();
+            }
+            cancel => {
+                OcrLogDetailState.close();
+            }
+            edit-requested => {
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "识别号";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    Input {
+                        text: OcrLogDetailState.ocr-no;
+                        read-only: true;
+                        label: "识别号";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "图像路径";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    Input {
+                        text: OcrLogDetailState.image-path;
+                        read-only: true;
+                        label: "图像路径";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "状态";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    Input {
+                        text: OcrLogDetailState.status;
+                        read-only: true;
+                        label: "状态";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "OCR 结果";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    TextArea {
+                        text: OcrLogDetailState.ocr-result;
+                        read-only: true;
+                        rows: 6;
+                        label: "OCR 结果";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "二维码结果";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    TextArea {
+                        text: OcrLogDetailState.qrcode-result;
+                        read-only: true;
+                        rows: 3;
+                        label: "二维码结果";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "匹配数据";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    TextArea {
+                        text: OcrLogDetailState.matched-data;
+                        read-only: true;
+                        rows: 4;
+                        label: "匹配数据";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "打印时间";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    Input {
+                        text: OcrLogDetailState.printed-at;
+                        read-only: true;
+                        label: "打印时间";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                // 审计 4 行：创建人/创建时间、更新人/更新时间。
+                VerticalLayout {
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: OcrLogDetailState.audit-created-by;
+                            read-only: true;
+                            label: "创建人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "创建时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: OcrLogDetailState.audit-created-at;
+                            read-only: true;
+                            label: "创建时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新人";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: OcrLogDetailState.audit-updated-by;
+                            read-only: true;
+                            label: "更新人";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "更新时间";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        Input {
+                            text: OcrLogDetailState.audit-updated-at;
+                            read-only: true;
+                            label: "更新时间";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 初始焦点落在关闭按钮，保证 Esc/Enter 立即可用。
+    init => {
+        frame.take-focus();
+    }
+}

@@ -32,8 +32,8 @@ use crate::image_preview::PreviewState;
 use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
 use crate::pages::{
-    StartupController, database_query, factory, field, label_tpl, license, login, ocr_match, sup,
-    sup_mtrl, system_config, user,
+    StartupController, database_query, factory, field, label_tpl, license, login, ocr_log,
+    ocr_match, sup, sup_mtrl, system_config, user,
 };
 use crate::session::Session;
 use crate::table;
@@ -338,6 +338,7 @@ fn hover_pause_toast(controller: &StartupController, id: i32, hovered: bool) {
 /// 形参 `controller`：启动流控制器。
 pub fn bind_pages(controller: &Rc<StartupController>) {
     ocr_match::bind(controller);
+    ocr_log::bind(controller);
     sup::bind(controller);
     sup_mtrl::bind(controller);
     field::bind(controller);
@@ -354,6 +355,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
 /// 逐页复位列表、详情、编辑草稿、表单、错误、loading、选中与弹窗 flag 到默认值。
 pub fn reset_page_globals(window: &AppWindow) {
     ocr_match::reset_page_globals(window);
+    ocr_log::reset_page_globals(window);
     sup::reset_page_globals(window);
     sup_mtrl::reset_page_globals(window);
     field::reset_page_globals(window);

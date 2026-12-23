@@ -205,7 +205,7 @@ pub fn limit_error_lines(message: &str, max_lines: usize) -> String {
     format!("{shown}\n...共 {} 条错误", lines.len())
 }
 
-/// 弹窗层级：对应 `DialogState.kind` 的 1..=10，0 表示无弹窗。
+/// 弹窗层级：对应 `DialogState.kind` 的 1..=11，0 表示无弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogLayer {
     /// 通用消息弹窗。
@@ -228,10 +228,12 @@ pub enum DialogLayer {
     About,
     /// 从图生成占位弹窗。
     RuleGenPlaceholder,
+    /// 识别日志详情弹窗。
+    OcrLogDetail,
 }
 
 impl DialogLayer {
-    /// 返回传给 Slint `DialogState.kind` 的层级编号（1..=10）。
+    /// 返回传给 Slint `DialogState.kind` 的层级编号（1..=11）。
     pub fn kind(self) -> i32 {
         match self {
             DialogLayer::Message => 1,
@@ -244,6 +246,7 @@ impl DialogLayer {
             DialogLayer::ImagePreview => 8,
             DialogLayer::About => 9,
             DialogLayer::RuleGenPlaceholder => 10,
+            DialogLayer::OcrLogDetail => 11,
         }
     }
 }
@@ -537,6 +540,7 @@ mod tests {
             (DialogLayer::ImagePreview, 8),
             (DialogLayer::About, 9),
             (DialogLayer::RuleGenPlaceholder, 10),
+            (DialogLayer::OcrLogDetail, 11),
         ];
         for (layer, kind) in kinds {
             assert_eq!(layer.kind(), kind);

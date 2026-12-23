@@ -1,0 +1,220 @@
+// 识别日志页：工具栏（删除/刷新 + 识别号匹配方式/状态筛选/查询）+ 只读分页表格。
+// 页面列表与筛选状态由 Rust 视图模型驱动：OcrLogState 承载表格数据与操作回调，
+// 双击行打开只读详情弹窗（OcrLogDetailDialog），右键无编辑/复制动作（日志只读）。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { Input } from "../widgets/input.slint";
+import { ComboItem } from "../widgets/types.slint";
+import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+
+// 识别日志分页表格全局状态：与 Rust PagedTableState 一一对应，另含工具栏筛选状态。
+export global OcrLogState {
+    // 列定义（含四列审计列，不含表格内置勾选列）。
+    in-out property <[TableColumn]> columns;
+    // 当前页行模型。
+    in-out property <[TableRow]> rows;
+    // 满足条件的总记录数。
+    in-out property <int> total-elements: 0;
+    // 当前页索引（0 起始）。
+    in-out property <int> page-index: 0;
+    // 每页条数。
+    in-out property <int> page-size: 20;
+    // 总页数（至少 1）。
+    in-out property <int> total-pages: 1;
+    // 底栏左侧选中文案。
+    in-out property <string> selection-text: "未选中";
+    // 表头三态：0 未选、1 部分选中、2 全选。
+    in-out property <int> select-all-state: 0;
+    // 当前排序键；空串表示默认排序。
+    in-out property <string> sort-key;
+    // 当前是否升序。
+    in-out property <bool> sort-asc: true;
+    // 是否正在加载。
+    in-out property <bool> loading: false;
+    // 删除按钮是否可用（存在勾选行时可用）。
+    in-out property <bool> can-delete: false;
+
+    // 识别号匹配方式选项（全部/等于/模糊/前缀/多选），下标与 Rust 枚举顺序一致。
+    in-out property <[ComboItem]> mode-options;
+    // 当前匹配方式下标；0 为「全部」。
+    in-out property <int> mode-index: 0;
+    // 识别号关键字。
+    in-out property <string> keyword;
+    // 关键字输入是否可用；匹配方式为「全部」时清空并禁用。
+    in-out property <bool> keyword-enabled: false;
+    // 状态筛选选项（全部/成功/失败）。
+    in-out property <[ComboItem]> status-options;
+    // 当前状态筛选下标；0 为「全部」。
+    in-out property <int> status-index: 0;
+
+    // 工具栏：刷新当前查询。
+    callback refresh-clicked();
+    // 工具栏：按当前匹配方式/关键字/状态查询。
+    callback query-clicked();
+    // 工具栏：批量删除。
+    callback delete-clicked();
+    // 勾选/取消勾选指定行。
+    callback select-row(int);
+    // 切换当前页全选。
+    callback select-all();
+    // 点击列头切换排序。
+    callback sort-requested(string);
+    // 翻页请求（0 起始）。
+    callback page-requested(int);
+    // 每页条数变化。
+    callback page-size-changed(int);
+    // 页码输入跳转（1 起始原始文本）。
+    callback jump-requested(string);
+    // 双击行查看只读详情。
+    callback row-view(int);
+    // 匹配方式切换（仅联动输入框可用性，不自动查询）。
+    callback mode-changed(int);
+    // 状态筛选切换（不自动查询）。
+    callback status-changed(int);
+    // 识别号关键字变化。
+    callback keyword-changed(string);
+}
+
+export component OcrLogPage inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // 顶部工具栏：左侧删除/刷新，右侧识别号与状态筛选、查询。
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            Button {
+                text: "删除";
+                small: true;
+                variant: 3;
+                enabled: OcrLogState.can-delete;
+                clicked => {
+                    OcrLogState.delete-clicked();
+                }
+            }
+
+            Button {
+                text: "刷新";
+                small: true;
+                variant: 2;
+                clicked => {
+                    OcrLogState.refresh-clicked();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+
+            Text {
+                text: "识别号";
+                color: Theme.muted;
+                font-size: Theme.font-size-md;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            ComboBox {
+                width: 96px;
+                items: OcrLogState.mode-options;
+                selected-index <=> OcrLogState.mode-index;
+                placeholder: "全部";
+                label: "识别号匹配方式";
+                selected(index) => {
+                    OcrLogState.mode-changed(index);
+                }
+            }
+
+            Input {
+                width: 180px;
+                text <=> OcrLogState.keyword;
+                placeholder: "识别号";
+                label: "识别号";
+                enabled: OcrLogState.keyword-enabled;
+                edited(text) => {
+                    OcrLogState.keyword-changed(text);
+                }
+                accepted => {
+                    OcrLogState.query-clicked();
+                }
+            }
+
+            Text {
+                text: "状态:";
+                color: Theme.muted;
+                font-size: Theme.font-size-md;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            ComboBox {
+                width: 96px;
+                items: OcrLogState.status-options;
+                selected-index <=> OcrLogState.status-index;
+                placeholder: "全部";
+                label: "状态筛选";
+                selected(index) => {
+                    OcrLogState.status-changed(index);
+                }
+            }
+
+            Button {
+                text: "查询";
+                small: true;
+                clicked => {
+                    OcrLogState.query-clicked();
+                }
+            }
+        }
+
+        // 分页表格：固定行高、服务端分页、双击查看；日志只读，无右键编辑/复制。
+        PaginatedTableView {
+            vertical-stretch: 1;
+            columns: OcrLogState.columns;
+            rows: OcrLogState.rows;
+            total-elements: OcrLogState.total-elements;
+            page-index: OcrLogState.page-index;
+            page-size: OcrLogState.page-size;
+            total-pages: OcrLogState.total-pages;
+            selection-text: OcrLogState.selection-text;
+            select-all-state: OcrLogState.select-all-state;
+            sort-key: OcrLogState.sort-key;
+            sort-asc: OcrLogState.sort-asc;
+            loading: OcrLogState.loading;
+            allow-edit: false;
+            allow-copy: false;
+
+            select-row(id) => {
+                OcrLogState.select-row(id);
+            }
+            select-all => {
+                OcrLogState.select-all();
+            }
+            sort-requested(key) => {
+                OcrLogState.sort-requested(key);
+            }
+            page-requested(page) => {
+                OcrLogState.page-requested(page);
+            }
+            page-size-changed(size) => {
+                OcrLogState.page-size-changed(size);
+            }
+            jump-requested(text) => {
+                OcrLogState.jump-requested(text);
+            }
+            row-view(id) => {
+                OcrLogState.row-view(id);
+            }
+        }
+    }
+}
