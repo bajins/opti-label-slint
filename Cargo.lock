@@ -4831,8 +4831,10 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "chrono",
  "futures-util",
  "http-body-util",
+ "image",
  "ol-core",
  "ol-ocr",
  "serde",
