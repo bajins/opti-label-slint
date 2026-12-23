@@ -11,6 +11,7 @@ pub mod repo_ocr_label_field;
 pub mod repo_ocr_label_sup;
 pub mod repo_ocr_label_sup_mtrl;
 pub mod repo_ocr_label_tpl;
+pub mod repo_ocr_log;
 pub mod repo_printer_tpl;
 pub mod repo_system_config;
 pub mod repo_users;

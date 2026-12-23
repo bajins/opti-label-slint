@@ -2,10 +2,12 @@
 
 pub mod auth;
 pub mod database_query;
+pub mod ocr_image;
 pub mod ocr_label_field;
 pub mod ocr_label_sup;
 pub mod ocr_label_sup_mtrl;
 pub mod ocr_label_tpl;
+pub mod ocr_log;
 pub mod system_config;
 pub mod user;
 
