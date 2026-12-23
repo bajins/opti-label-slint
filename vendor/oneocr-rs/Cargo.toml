@@ -21,7 +21,10 @@ targets = [
 image = "0.25.8"
 thiserror = "2.0.16"
 serde = { version = "1.0.219", features = ["derive"] }
-windows-link = "0.2.0"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
 
 [dev-dependencies]
 imageproc = "0.25.0"

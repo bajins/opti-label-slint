@@ -7,6 +7,7 @@ edition.workspace = true
 ol-core = { path = "../ol-core" }
 image = { workspace = true }
 ocr-rs = { workspace = true }
+oneocr-rs = { workspace = true }
 rxing = { workspace = true }
 tracing = { workspace = true }
 

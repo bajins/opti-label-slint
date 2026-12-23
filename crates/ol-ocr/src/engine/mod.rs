@@ -14,9 +14,11 @@ use ol_core::error::AppError;
 use ol_core::model::ocr::Barcode;
 use ol_core::model::{ModelTier, OcrEngineType};
 
+pub mod oneocr;
 pub mod paddle;
 
 pub use ol_core::rule::block::OcrTextBlock;
+pub use oneocr::{OneOcrPool, find_native_dir, is_available};
 pub use paddle::{ModelPaths, PaddlePool, model_paths};
 
 /// 文本识别后端：文件入口与内存图像入口，二者结果语义一致。

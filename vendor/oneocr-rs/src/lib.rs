@@ -19,6 +19,7 @@ pub use ocr_options::{OcrOptions, Resolution};
 pub use ocr_result::OcrResult;
 pub use ocr_word::OcrWord;
 
+pub(crate) const ONE_OCR_DLL_FILE_NAME: &str = "oneocr.dll";
 pub(crate) const ONE_OCR_MODEL_FILE_NAME: &str = "oneocr.onemodel";
 pub(crate) const ONE_OCR_MODEL_KEY: &str = r#"kj)TGtrK>f]b[Piow.gU+nC@s""""""4"#;
 

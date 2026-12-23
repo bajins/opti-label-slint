@@ -16,6 +16,12 @@ pub enum OneOcrError {
     #[error("Failed to run OCR API (code: {result}): {message}")]
     OcrApiError { result: i32, message: String },
 
+    #[error("Failed to load oneocr.dll: {0}")]
+    LibraryLoadError(String),
+
+    #[error("oneocr.dll is missing required export: {0}")]
+    MissingExportError(String),
+
     #[error("Other error: {0}")]
     Other(String),
 }

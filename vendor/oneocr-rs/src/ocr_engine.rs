@@ -1,23 +1,25 @@
 use crate::errors::OneOcrError;
-use crate::ffi::{
-    CreateOcrInitOptions, CreateOcrPipeline, CreateOcrProcessOptions,
-    OcrInitOptionsSetUseModelDelayLoad, OcrProcessOptionsGetMaxRecognitionLineCount,
-    OcrProcessOptionsGetResizeResolution, OcrProcessOptionsSetMaxRecognitionLineCount,
-    OcrProcessOptionsSetResizeResolution, RawImage, ReleaseOcrInitOptions, ReleaseOcrPipeline,
-    ReleaseOcrProcessOptions, RunOcrPipeline,
-};
+use crate::ffi::{OneOcrLibrary, RawImage};
 use crate::ocr_result::OcrResult;
-use crate::{ImageInput, ONE_OCR_MODEL_FILE_NAME, ONE_OCR_MODEL_KEY, OcrOptions};
+use crate::{
+    ImageInput, ONE_OCR_DLL_FILE_NAME, ONE_OCR_MODEL_FILE_NAME, ONE_OCR_MODEL_KEY, OcrOptions,
+};
 use image::{DynamicImage, ImageBuffer, Rgba};
 use std::ffi::{CString, c_void};
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::Arc;
 
 // Macros
 use crate::check_ocr_call;
 
 /// The `OcrEngine` struct represents the OneOcr processing engine.
+///
+/// 原生目录可以由调用方指定（`new_at`），使同一进程内可按完整路径加载不同变体目录下的
+/// 同名 oneocr.dll；库句柄由 `Arc<OneOcrLibrary>` 共享，最后一个引擎释放后才卸载 DLL。
 #[derive(Debug)]
 pub struct OcrEngine {
+    library: Arc<OneOcrLibrary>,
     init_options: *mut c_void,
     pipeline: *mut c_void,
     process_options: *mut c_void,
@@ -25,82 +27,152 @@ pub struct OcrEngine {
 }
 
 impl OcrEngine {
+    /// Creates a new instance of the OCR engine from the specified native directory.
+    ///
+    /// 形参 `native_dir`：包含 oneocr.dll、oneocr.onemodel 与 onnxruntime.dll 的目录，
+    /// 相对路径会先转为绝对路径，满足 `LoadLibraryExW` 对 DLL 加载目录标志的要求；
+    /// 形参 `ocr_options`：识别选项（最大行数、内部缩放分辨率、是否包含词级明细）。
+    pub fn new_at(native_dir: &Path, ocr_options: OcrOptions) -> Result<Self, OneOcrError> {
+        let native_dir =
+            std::path::absolute(native_dir).unwrap_or_else(|_| native_dir.to_path_buf());
+        let library = Arc::new(OneOcrLibrary::load(
+            &native_dir.join(ONE_OCR_DLL_FILE_NAME),
+        )?);
+        Self::with_library(
+            library,
+            &native_dir.join(ONE_OCR_MODEL_FILE_NAME),
+            ocr_options,
+        )
+    }
+
     /// Creates a new instance of the OCR engine with specified options.
-    /// This function loads the necessary library and initializes the OCR pipeline with the provided options.
+    ///
+    /// 默认从当前可执行文件所在目录加载 oneocr.dll 与 oneocr.onemodel，
+    /// 与上游版本的目录约定保持一致；需要多目录共存时应使用 [`OcrEngine::new_at`]。
+    ///
+    /// 形参 `ocr_options`：识别选项。
     pub fn new_with_options(ocr_options: OcrOptions) -> Result<Self, OneOcrError> {
+        let native_dir = Self::default_native_dir()?;
+        Self::new_at(&native_dir, ocr_options)
+    }
+
+    /// Creates a new instance of the OCR engine with default options.
+    pub fn new() -> Result<Self, OneOcrError> {
+        Self::new_with_options(OcrOptions::default())
+    }
+
+    /// 返回当前可执行文件所在目录（上游默认原生目录）。
+    fn default_native_dir() -> Result<PathBuf, OneOcrError> {
+        let exe_path = std::env::current_exe().map_err(|e| {
+            OneOcrError::ModelFileLoadError(format!("Failed to get current executable path: {e}"))
+        })?;
+        exe_path.parent().map(Path::to_path_buf).ok_or_else(|| {
+            OneOcrError::ModelFileLoadError(
+                "Failed to get parent directory of current executable".to_string(),
+            )
+        })
+    }
+
+    /// 用已加载的库与模型路径初始化 pipeline/process options。
+    ///
+    /// 形参 `library`：已加载的 oneocr.dll；
+    /// 形参 `model_path`：oneocr.onemodel 的绝对路径；
+    /// 形参 `ocr_options`：识别选项。
+    ///
+    /// 任一原生调用失败时按「process options → pipeline → init options」逆序释放已建句柄，
+    /// 不把半初始化资源留给下一次重试；库句柄随 `library` 的 `Arc` 释放。
+    fn with_library(
+        library: Arc<OneOcrLibrary>,
+        model_path: &Path,
+        ocr_options: OcrOptions,
+    ) -> Result<Self, OneOcrError> {
+        let fns = &library.fns;
         let mut init_options: *mut c_void = ptr::null_mut();
         check_ocr_call!(
-            unsafe { CreateOcrInitOptions(&mut init_options) },
+            unsafe { (fns.create_ocr_init_options)(&mut init_options) },
             "Failed to create init options"
         );
 
-        // Disable model delay load
-        check_ocr_call!(
-            unsafe { OcrInitOptionsSetUseModelDelayLoad(init_options, 0) },
-            "Failed to set model delay load"
-        );
-
-        let model_path = Self::get_model_path()?;
-        let model_path_cstr = CString::new(model_path).map_err(|e| {
-            OneOcrError::ModelFileLoadError(format!("Failed to convert model path to CString: {e}"))
-        })?;
-
-        let key_cstr = CString::new(ONE_OCR_MODEL_KEY).map_err(|e| {
-            OneOcrError::InvalidModelKey(format!("Failed to convert model key to CString: {e}"))
-        })?;
-
         let mut pipeline: *mut c_void = ptr::null_mut();
-        check_ocr_call!(
-            unsafe {
-                CreateOcrPipeline(
-                    model_path_cstr.as_ptr(),
-                    key_cstr.as_ptr(),
-                    init_options,
-                    &mut pipeline,
-                )
-            },
-            "Failed to create OCR pipeline"
-        );
-
         let mut process_options: *mut c_void = ptr::null_mut();
-        check_ocr_call!(
-            unsafe { CreateOcrProcessOptions(&mut process_options) },
-            "Failed to create OCR process options"
-        );
+        let initialized = (|| -> Result<(), OneOcrError> {
+            // 禁用模型延迟加载：模型必须在 CreateOcrPipeline 时已可读。
+            check_ocr_call!(
+                unsafe { (fns.set_use_model_delay_load)(init_options, 0) },
+                "Failed to set model delay load"
+            );
 
-        check_ocr_call!(
-            unsafe {
-                OcrProcessOptionsSetMaxRecognitionLineCount(
-                    process_options,
-                    ocr_options.max_recognition_line_count,
-                )
-            },
-            "Failed to set max recognition line count"
-        );
+            let model_path =
+                CString::new(model_path.to_string_lossy().as_bytes()).map_err(|e| {
+                    OneOcrError::ModelFileLoadError(format!(
+                        "Failed to convert model path to CString: {e}"
+                    ))
+                })?;
+            let key = CString::new(ONE_OCR_MODEL_KEY).map_err(|e| {
+                OneOcrError::InvalidModelKey(format!("Failed to convert model key to CString: {e}"))
+            })?;
 
-        check_ocr_call!(
+            check_ocr_call!(
+                unsafe {
+                    (fns.create_ocr_pipeline)(
+                        model_path.as_ptr(),
+                        key.as_ptr(),
+                        init_options,
+                        &mut pipeline,
+                    )
+                },
+                "Failed to create OCR pipeline"
+            );
+
+            check_ocr_call!(
+                unsafe { (fns.create_ocr_process_options)(&mut process_options) },
+                "Failed to create OCR process options"
+            );
+
+            check_ocr_call!(
+                unsafe {
+                    (fns.set_max_recognition_line_count)(
+                        process_options,
+                        ocr_options.max_recognition_line_count,
+                    )
+                },
+                "Failed to set max recognition line count"
+            );
+
+            check_ocr_call!(
+                unsafe {
+                    (fns.set_resize_resolution)(
+                        process_options,
+                        ocr_options.resize_resolution.width,
+                        ocr_options.resize_resolution.height,
+                    )
+                },
+                "Failed to set resize resolution"
+            );
+
+            Ok(())
+        })();
+
+        if let Err(error) = initialized {
             unsafe {
-                OcrProcessOptionsSetResizeResolution(
-                    process_options,
-                    ocr_options.resize_resolution.width,
-                    ocr_options.resize_resolution.height,
-                )
-            },
-            "Failed to set resize resolution"
-        );
+                if !process_options.is_null() {
+                    (fns.release_ocr_process_options)(process_options);
+                }
+                if !pipeline.is_null() {
+                    (fns.release_ocr_pipeline)(pipeline);
+                }
+                (fns.release_ocr_init_options)(init_options);
+            }
+            return Err(error);
+        }
 
         Ok(Self {
+            library,
             init_options,
             pipeline,
             process_options,
             ocr_options,
         })
-    }
-
-    /// Creates a new instance of the OCR engine with default options.
-    /// This function loads the necessary library and initializes the OCR pipeline.
-    pub fn new() -> Result<Self, OneOcrError> {
-        Self::new_with_options(OcrOptions::default())
     }
 
     /// Retrieves the maximum number of lines that can be recognized.
@@ -109,7 +181,7 @@ impl OcrEngine {
         let mut count: i32 = 0;
         check_ocr_call!(
             unsafe {
-                OcrProcessOptionsGetMaxRecognitionLineCount(self.process_options, &mut count)
+                (self.library.fns.get_max_recognition_line_count)(self.process_options, &mut count)
             },
             "Failed to get max recognition line count"
         );
@@ -120,7 +192,9 @@ impl OcrEngine {
     /// Default is 100, range is 0-1000.
     pub fn set_max_recognition_line_count(&self, count: i32) -> Result<(), OneOcrError> {
         check_ocr_call!(
-            unsafe { OcrProcessOptionsSetMaxRecognitionLineCount(self.process_options, count) },
+            unsafe {
+                (self.library.fns.set_max_recognition_line_count)(self.process_options, count)
+            },
             "Failed to set max recognition line count"
         );
         Ok(())
@@ -137,7 +211,11 @@ impl OcrEngine {
         let mut height: i64 = 0;
         check_ocr_call!(
             unsafe {
-                OcrProcessOptionsGetResizeResolution(self.process_options, &mut width, &mut height)
+                (self.library.fns.get_resize_resolution)(
+                    self.process_options,
+                    &mut width,
+                    &mut height,
+                )
             },
             "Failed to get resize resolution"
         );
@@ -152,7 +230,9 @@ impl OcrEngine {
     /// The maximum resolution is 1152*768.
     pub fn set_resize_resolution(&self, width: i32, height: i32) -> Result<(), OneOcrError> {
         check_ocr_call!(
-            unsafe { OcrProcessOptionsSetResizeResolution(self.process_options, width, height) },
+            unsafe {
+                (self.library.fns.set_resize_resolution)(self.process_options, width, height)
+            },
             "Failed to set resize resolution"
         );
         Ok(())
@@ -233,38 +313,40 @@ impl OcrEngine {
 
         let mut ocr_result: *mut c_void = ptr::null_mut();
         check_ocr_call!(
-            unsafe { RunOcrPipeline(self.pipeline, &image, self.process_options, &mut ocr_result) },
+            unsafe {
+                (self.library.fns.run_ocr_pipeline)(
+                    self.pipeline,
+                    &image,
+                    self.process_options,
+                    &mut ocr_result,
+                )
+            },
             "Failed to run OCR pipeline"
         );
 
-        OcrResult::new(ocr_result, word_level_detail)
-    }
-
-    /// Retrieves the path to the model file.
-    fn get_model_path() -> Result<String, OneOcrError> {
-        let exe_path = std::env::current_exe().map_err(|e| {
-            OneOcrError::ModelFileLoadError(format!("Failed to get current executable path: {e}"))
-        })?;
-        let model_path_buf = exe_path
-            .parent()
-            .ok_or_else(|| {
-                OneOcrError::ModelFileLoadError(
-                    "Failed to get parent directory of current executable".to_string(),
-                )
-            })?
-            .join(ONE_OCR_MODEL_FILE_NAME);
-        let model_path_string = model_path_buf.to_string_lossy().to_string();
-
-        Ok(model_path_string)
+        OcrResult::new(ocr_result, word_level_detail, Arc::clone(&self.library))
     }
 }
 
 impl Drop for OcrEngine {
     fn drop(&mut self) {
+        // 先释放原生句柄；库句柄在字段析构时随 Arc 归零才卸载 DLL。
         unsafe {
-            ReleaseOcrPipeline(self.pipeline);
-            ReleaseOcrInitOptions(self.init_options);
-            ReleaseOcrProcessOptions(self.process_options);
-        };
+            let fns = &self.library.fns;
+            if !self.pipeline.is_null() {
+                (fns.release_ocr_pipeline)(self.pipeline);
+            }
+            if !self.process_options.is_null() {
+                (fns.release_ocr_process_options)(self.process_options);
+            }
+            if !self.init_options.is_null() {
+                (fns.release_ocr_init_options)(self.init_options);
+            }
+        }
     }
 }
+
+// 安全依据：函数指针与库句柄只读共享；每个引擎实例的 pipeline/process options 由
+// 借用池租约保证同一时刻仅一个线程使用，Drop 与使用之间由租约隔离。
+unsafe impl Send for OcrEngine {}
+unsafe impl Sync for OcrEngine {}
