@@ -118,6 +118,39 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 - 结果（PASS/FAIL）与备选方案（应用层加密 + 普通 SQLite，需重新评审）：**PASS**。首次完整编译约 8–10 分钟；`cargo test -p ol-core db:: --lib` 6 项通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 依赖差异提示：r2d2_sqlite 0.38 已移除 `with_customizer`，可用 `SqliteConnectionManager::with_init` 或 `r2d2::Builder::connection_customizer`；r2d2 0.8.10 的 `Error` 是不可构造的不透明结构体，连接初始化应实现 `CustomizeConnection<_, rusqlite::Error>`。
 
+### 3.6 P2 OCR 最终构建与真实引擎验证（2026-12-21）
+
+> 状态：**PASS**。以下命令均在仓库根执行，统一前置：
+
+```bash
+export PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH"
+export PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe"
+export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
+```
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：通过（exit 0）。
+- `cargo test --workspace`：全部通过（0 failed）。P2 结果：ol-core 323 + 集成 3、ol-ocr 52 + 条码 2 + 管线 3 + 端到端 5（`ocr_e2e_flow`）、ol-server 1 + REST 契约 15 + REST/WS 全链路 1（`ocr_ws_flow`）、ol-app 191；真实引擎 4 项默认 ignored。
+- `cargo build -p ol-app`：通过（首次约 2m17s）；`cargo check --manifest-path vendor/oneocr-rs/Cargo.toml`：通过。
+- 启动冒烟：在 `%TEMP%/ol-app-smoke-*` 独立工作目录启动 `target/debug/ol-app.exe`，5 秒后进程存活、窗口标题 `图码通`、`Responding=True`；强制结束并确认无残留 `ol-app` 进程；临时目录与生成物已清理，不触碰仓库 `data/`。
+
+**真实 PaddleOCR / OneOCR 冒烟（`#[ignore]`，2026-12-21 本机实跑）**
+
+```bash
+OL_PADDLE_MODEL_DIR="E:/projects/opti-label/data/paddleocr/models" \
+OL_ONEOCR_DIR="E:/projects/opti-label/data" \
+OL_OCR_TEST_IMAGE="E:/projects/opti-label/src/test/resources/images/1.jpg" \
+cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
+```
+
+结果：4 passed / 0 failed（32.67s）——PaddlePool 识别源图 9 行；OneOCR（SnippingTool）识别 30 行；真实 Paddle 与真实 OneOCR 各跑通「真实引擎 + 临时 SQLCipher 库 + 真实模板/供应商/物料服务 + `OcrPipeline`」端到端匹配并落 SUCCESS 日志/事件。源项目模型、图片与 OneOCR 三件套均只读使用。无资源且未显式配置时打印跳过原因；显式配置但资源缺失直接失败（P-52）。
+
+**rxing / ocr-rs / OneOCR vendor 依赖要点**
+
+- `rxing = "=0.9.4"` 关闭默认特性：不启用其默认 `image`（避免 `image 0.25.8` 与工作区 `0.25.10` 冲突），按需启用 `decoders/encoders/multi_barcode_readers/qrcode/datamatrix/aztec/pdf417/maxicode/oned` 与 `encoding_rs`（rxing 要求字符集转换特性之一）；通过自定义 `Luma8LuminanceSource` 输入灰度图，QR/DataMatrix 整图未命中时走重叠瓦片网格兜底。
+- `ocr-rs = "=2.4.1"` 默认 MNN prebuilt + bindgen：`LIBCLANG_PATH` 指向 `%TEMP%/optilabel-tools/libclang/clang/native`（PyPI `libclang==18.1.1`，由 `scripts/bootstrap-tools.sh` 幂等准备）；模型固定 `{data_dir}/paddleocr/models`（det/rec/keys + `PP-LCNet_x1_0_doc_ori.mnn`），档位池 3 实例、切档整池重建。
+- `vendor/oneocr-rs` 补丁摘要：`ffi.rs` 改为 `LoadLibraryExW` 按完整路径加载（`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`），`OcrEngine::new_at(native_dir, options)` 支持 SnippingTool/Photos 双变体目录共存；`ImageInput::Buffer` 接受 RGBA（调用前 alpha 置不透明）；`max_recognition_line_count=1000`、`include_word_level_details=true` 由 `ol-ocr` 引擎池显式传入。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |
