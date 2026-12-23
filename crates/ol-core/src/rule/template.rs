@@ -777,6 +777,7 @@ mod tests {
         OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup,
     };
     use crate::model::ocr::{Barcode, FieldExtraction, MtrlMatch, QrCodeItem};
+    use crate::rule::anchor::{extract_literal_anchor, prefilter_candidates};
     use crate::rule::block::{LabelBlock, OcrTextBlock};
 
     /// 东八区时区偏移，日期指令测试统一使用。
@@ -1400,19 +1401,22 @@ mod tests {
         assert_eq!(choice.score.selected_qrcode.as_deref(), Some("SN:ABC"));
         assert_eq!(refine_calls, 0);
 
-        // 空候选回退全量精排：锚点未达标的可选前缀规则仍可凭全文命中。
+        // 空候选回退全量精排：最长字面量锚点 "ZZZZ" 不在全文中（粗筛候选为空），
+        // 但可选前缀规则对全文 "ABC" 仍命中；删除回退分支时本断言将拿不到模板。
         let mut fallback = template(
             "TPL-FALLBACK",
             0,
             vec![rule(1, "code", Some("$0"), None, None)],
         );
-        fallback.ocr_match_rule = Some("(?:批号[：:])?ABC".to_owned());
+        fallback.ocr_match_rule = Some("(?:ZZZZ)?ABC".to_owned());
+        assert_eq!(extract_literal_anchor("(?:ZZZZ)?ABC"), "ZZZZ");
+        assert!(prefilter_candidates(std::slice::from_ref(&fallback), "ABC").is_empty());
         let choice = pick_best_template(
             None,
             Some("ABC"),
             &[],
             &[],
-            &[fallback],
+            std::slice::from_ref(&fallback),
             &mut |_: &LabelBlock| None,
             |_| false,
             tz8(),
@@ -1423,6 +1427,30 @@ mod tests {
             choice.score.extractions[0].ocr_value.as_deref(),
             Some("ABC")
         );
+
+        // OCR 全文为 None/空串时候选集恒为空 -> 回退全量，纯码轨模板仍可凭码轨命中。
+        let mut qr_only_tpl = template(
+            "TPL-QR-ONLY",
+            0,
+            vec![rule(1, "sn", None, None, Some("$1"))],
+        );
+        qr_only_tpl.qrcode_match_rule = Some("SN:(\\w+)".to_owned());
+        for ocr_text in [None, Some("")] {
+            let choice = pick_best_template(
+                None,
+                ocr_text,
+                &[],
+                &[barcode("SN:PURE1")],
+                std::slice::from_ref(&qr_only_tpl),
+                &mut |_: &LabelBlock| None,
+                |_| false,
+                tz8(),
+            )
+            .expect("empty candidates fall back to all templates");
+            assert_eq!(choice.score.template.code, "TPL-QR-ONLY");
+            assert_eq!(choice.score.master_hit_count, 1);
+            assert_eq!(choice.score.selected_qrcode.as_deref(), Some("SN:PURE1"));
+        }
 
         // 精识别失败回退首遍块文本；成功则替换块文本；无图片路径不触发精识别。
         let mut refine_tpl = template(
