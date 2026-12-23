@@ -7,6 +7,7 @@ edition.workspace = true
 ol-core = { path = "../ol-core" }
 chrono = { workspace = true }
 image = { workspace = true }
+notify = { workspace = true }
 ocr-rs = { workspace = true }
 oneocr-rs = { workspace = true }
 rand = { workspace = true }
