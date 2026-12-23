@@ -2,10 +2,14 @@
 //!
 //! P1 仅交付配置域，真实的目录监控（P2）与打印机枚举（P3a）尚未接入；通过端口
 //! 让系统配置页面向稳定接口编程，占位实现明确暴露未接入状态而不伪装已完成能力。
+//! P2 起 [`SwappableFolderWatch`] 在服务装配完成后绑定真实监控服务，未就绪期间保持
+//! 与 P1 相同的未接入错误，避免启动早期误报可监控。
 
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use ol_core::error::AppError;
+use ol_ocr::watch::FolderWatchService;
 
 /// 文件夹监控端口：启动/停止对指定目录树的递归监控。
 pub trait FolderWatchPort: Send + Sync {
@@ -22,6 +26,8 @@ pub trait FolderWatchPort: Send + Sync {
 }
 
 /// 尚未接入文件夹监控模块时的占位端口：启动总是返回内部错误。
+// P1 测试与未装配场景使用；生产启动改由 `SwappableFolderWatch` 绑定真实服务。
+#[allow(dead_code)]
 pub struct UnavailableFolderWatch;
 
 impl FolderWatchPort for UnavailableFolderWatch {
@@ -39,6 +45,64 @@ impl FolderWatchPort for UnavailableFolderWatch {
 
     /// 停止操作无状态可清理。
     fn stop(&self) {}
+}
+
+/// 可延迟绑定的文件夹监控端口：服务装配完成后经 [`Self::set_service`] 注入真实实现。
+///
+/// 启动早期（数据库与服务尚未就绪）端口保持未接入语义；注入后所有调用透传给
+/// [`FolderWatchService`]，从而让系统配置页与登录自动恢复共用同一监控实例。
+pub struct SwappableFolderWatch {
+    /// 真实监控服务；服务装配完成前为空。
+    inner: OnceLock<Arc<FolderWatchService>>,
+}
+
+impl SwappableFolderWatch {
+    /// 创建尚未绑定真实服务的监控端口。
+    pub fn new() -> Self {
+        Self {
+            inner: OnceLock::new(),
+        }
+    }
+
+    /// 绑定真实监控服务；重复绑定被忽略并保留首次注入的实例。
+    ///
+    /// 形参 `service`：已装配完成的文件夹监控服务。
+    pub fn set_service(&self, service: Arc<FolderWatchService>) {
+        let _ = self.inner.set(service);
+    }
+}
+
+impl Default for SwappableFolderWatch {
+    /// 创建与 [`Self::new`] 等价的空端口。
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FolderWatchPort for SwappableFolderWatch {
+    /// 未绑定时视为未监控；绑定后透传真实服务状态。
+    fn is_watching(&self) -> bool {
+        self.inner
+            .get()
+            .is_some_and(|service| service.is_watching())
+    }
+
+    /// 未绑定时返回与 P1 一致的未接入错误；绑定后启动真实监控。
+    ///
+    /// 形参 `dir`：待监控的根目录。
+    fn start(&self, dir: &Path) -> Result<(), AppError> {
+        match self.inner.get() {
+            Some(service) => service.start(dir),
+            None => Err(AppError::internal("文件夹监控模块尚未接入")),
+        }
+    }
+
+    /// 未绑定时为空操作；绑定后停止真实监控。
+    fn stop(&self) {
+        if let Some(service) = self.inner.get() {
+            service.stop();
+        }
+    }
 }
 
 /// 打印机枚举端口：列出系统可用打印机名称。
@@ -59,11 +123,93 @@ impl PrinterLister for EmptyPrinterLister {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use ol_core::error::AppError;
+    use ol_core::model::ocr::OcrResult;
+    use ol_ocr::watch::{FolderWatchService, WatchArchive, WatchDedup, WatchPipeline};
 
-    use super::{EmptyPrinterLister, FolderWatchPort, PrinterLister, UnavailableFolderWatch};
+    use super::{
+        EmptyPrinterLister, FolderWatchPort, PrinterLister, SwappableFolderWatch,
+        UnavailableFolderWatch,
+    };
+
+    /// 创建本测试独占的临时目录。
+    fn temp_dir() -> PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ol-app-ports-{}-{sequence}", std::process::id()));
+        fs::create_dir_all(&dir).expect("创建临时目录");
+        dir
+    }
+
+    /// 删除测试临时目录；notify 句柄可能延迟释放，短间隔重试。
+    fn remove_temp_dir(dir: &Path) {
+        for _ in 0..100 {
+            if fs::remove_dir_all(dir).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_dir_all(dir).expect("清理临时目录");
+    }
+
+    /// 构造不触碰磁盘的真实监控服务：归档原样返回、无已知记录、识别恒失败。
+    fn watch_service() -> Arc<FolderWatchService> {
+        /// 归档端口桩：保留原路径。
+        struct PassthroughArchive;
+
+        impl WatchArchive for PassthroughArchive {
+            /// 原样返回输入路径。
+            fn archive_if_enabled(&self, image_path: Option<&str>) -> Option<String> {
+                image_path.map(str::to_owned)
+            }
+
+            /// 不存在归档子树。
+            fn is_archived_path(&self, _path: &Path) -> bool {
+                false
+            }
+        }
+
+        /// 去重端口桩：始终视为未识别。
+        struct NeverSeen;
+
+        impl WatchDedup for NeverSeen {
+            /// 始终返回未识别。
+            fn exists_by_image_path(&self, _path: &str) -> Result<bool, AppError> {
+                Ok(false)
+            }
+        }
+
+        /// 识别端口桩：返回固定失败结果且不发布事件。
+        struct FailingPipeline;
+
+        impl WatchPipeline for FailingPipeline {
+            /// 返回失败结果。
+            fn recognize(&self, path: &str) -> OcrResult {
+                OcrResult::failed(
+                    "OCR-PORTS-TEST",
+                    Some(path.to_owned()),
+                    None,
+                    "测试识别失败",
+                )
+            }
+
+            /// 无需额外发布。
+            fn publish_failure(&self, _path: &str, _message: &str) {}
+        }
+
+        Arc::new(FolderWatchService::new(
+            Arc::new(PassthroughArchive),
+            Arc::new(NeverSeen),
+            Arc::new(FailingPipeline),
+        ))
+    }
 
     #[test]
     fn should_report_unavailable_folder_watch() {
@@ -81,6 +227,37 @@ mod tests {
         // 停止操作为空操作，不改变状态也不 panic。
         port.stop();
         assert!(!port.is_watching());
+    }
+
+    #[test]
+    fn should_swap_folder_watch_service_after_assembly() {
+        let port = SwappableFolderWatch::new();
+        // 未绑定：保持 P1 未接入语义。
+        assert!(!port.is_watching());
+        match port.start(Path::new("C:/watch")) {
+            Err(AppError::Internal(message)) => {
+                assert!(
+                    message.contains("文件夹监控模块尚未接入"),
+                    "实际：{message}"
+                );
+            }
+            other => panic!("应返回未接入内部错误，实际：{other:?}"),
+        }
+        port.stop();
+        assert!(!port.is_watching());
+
+        // 绑定后透传真实服务：启动、状态与停止均由监控服务处理。
+        let dir = temp_dir();
+        let service = watch_service();
+        port.set_service(Arc::clone(&service));
+        port.start(&dir).expect("绑定后应能启动监控");
+        assert!(port.is_watching());
+        port.stop();
+        assert!(!port.is_watching());
+
+        drop(service);
+        drop(port);
+        remove_temp_dir(&dir);
     }
 
     #[test]

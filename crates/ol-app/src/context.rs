@@ -20,8 +20,11 @@ use ol_core::service::ocr_label_sup_mtrl::OcrLabelSupMtrlService;
 use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use ol_core::service::system_config::SystemConfigService;
 use ol_core::service::user::UserService;
+use ol_ocr::engine::{OneOcrPool, PaddlePool};
+use tracing::warn;
 
-use crate::ports::{EmptyPrinterLister, FolderWatchPort, PrinterLister, UnavailableFolderWatch};
+use crate::ocr_services::{OcrServices, build_ocr_services};
+use crate::ports::{EmptyPrinterLister, FolderWatchPort, PrinterLister, SwappableFolderWatch};
 use crate::session::Session;
 use crate::tasks::{SessionEpoch, TaskRunner};
 
@@ -62,8 +65,12 @@ pub struct AppContext {
     pub auth: OnceLock<Arc<AuthService>>,
     /// 配置域业务服务集合；与认证服务同时填充。
     pub config_services: OnceLock<Arc<ConfigServices>>,
-    /// 文件夹监控端口；P1 使用未接入占位实现。
+    /// OCR 应用服务集合；与配置域服务同一次装配填充。
+    pub ocr_services: OnceLock<Arc<OcrServices>>,
+    /// 可延迟绑定的文件夹监控端口；P1 未接入时保持未接入语义。
     pub watch_port: Arc<dyn FolderWatchPort>,
+    /// 文件夹监控端口的具体可替换句柄；服务装配完成后绑定真实监控服务。
+    pub watch: Arc<SwappableFolderWatch>,
     /// 打印机枚举端口；P1 使用空占位实现。
     pub printer_lister: Arc<dyn PrinterLister>,
     /// 当前登录会话；登录成功前为 `None`。
@@ -115,12 +122,15 @@ pub fn build_context(
     data_dir: PathBuf,
     fingerprint: String,
 ) -> Result<Arc<AppContext>, AppError> {
-    build_context_with_ports(
+    // 生产路径下 `watch_port` 与 `watch` 指向同一实例，服务就绪后即可切换到真实监控。
+    let watch = Arc::new(SwappableFolderWatch::new());
+    build_context_inner(
         config,
         data_dir,
         fingerprint,
-        Arc::new(UnavailableFolderWatch),
+        watch.clone(),
         Arc::new(EmptyPrinterLister),
+        watch,
     )
 }
 
@@ -132,13 +142,42 @@ pub fn build_context(
 /// 形参 `watch_port`：文件夹监控端口；
 /// 形参 `printer_lister`：打印机枚举端口。
 ///
-/// 返回错误表示后台任务运行时创建失败。
+/// 返回错误表示后台任务运行时创建失败。自定义监控端口不参与服务装配后的
+/// [`AppContext::watch`] 替换，该字段只保留一个尚未绑定的空句柄。
+// 生产启动统一走 `build_context`；本入口保留给需要注入端口的测试与后续装配场景。
+#[allow(dead_code)]
 pub fn build_context_with_ports(
     config: Config,
     data_dir: PathBuf,
     fingerprint: String,
     watch_port: Arc<dyn FolderWatchPort>,
     printer_lister: Arc<dyn PrinterLister>,
+) -> Result<Arc<AppContext>, AppError> {
+    build_context_inner(
+        config,
+        data_dir,
+        fingerprint,
+        watch_port,
+        printer_lister,
+        Arc::new(SwappableFolderWatch::new()),
+    )
+}
+
+/// 上下文构建主体：端口实现与可替换监控句柄由调用方决定。
+///
+/// 形参 `config`：合并后的应用配置；
+/// 形参 `data_dir`：应用数据目录；
+/// 形参 `fingerprint`：本次启动采集的机器指纹；
+/// 形参 `watch_port`：文件夹监控端口；
+/// 形参 `printer_lister`：打印机枚举端口；
+/// 形参 `watch`：可替换监控句柄，服务装配完成后在此绑定真实服务。
+fn build_context_inner(
+    config: Config,
+    data_dir: PathBuf,
+    fingerprint: String,
+    watch_port: Arc<dyn FolderWatchPort>,
+    printer_lister: Arc<dyn PrinterLister>,
+    watch: Arc<SwappableFolderWatch>,
 ) -> Result<Arc<AppContext>, AppError> {
     let tasks = Arc::new(TaskRunner::new()?);
     let system_config: SystemConfigCell = Arc::new(OnceLock::new());
@@ -162,7 +201,9 @@ pub fn build_context_with_ports(
         system_config,
         auth: OnceLock::new(),
         config_services: OnceLock::new(),
+        ocr_services: OnceLock::new(),
         watch_port,
+        watch,
         printer_lister,
         session: RwLock::new(None),
         tasks,
@@ -238,14 +279,18 @@ pub fn has_enabled_admin_in_configured_db(
     Ok(present)
 }
 
-/// 填充连接池、系统配置、配置域服务与认证服务；重复调用为无操作。
+/// 填充连接池、系统配置、配置域服务、OCR 服务与认证服务；重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
-/// 认证服务最后写入：早退条件同时检查认证服务与配置域服务，避免出现认证已就绪
-/// 而配置服务为空的半填充状态。
+/// 认证服务最后写入：早退条件同时检查认证服务、配置域服务与 OCR 服务，避免出现认证
+/// 已就绪而其余服务为空的半填充状态。OCR 引擎池构造只保存数据目录，不加载模型，因此
+/// 不会因缺少模型文件导致启动失败；HTTP 服务绑定失败只记录警告，桌面端继续可用。
 pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
-    if context.auth.get().is_some() && context.config_services.get().is_some() {
+    if context.auth.get().is_some()
+        && context.config_services.get().is_some()
+        && context.ocr_services.get().is_some()
+    {
         return Ok(());
     }
     let config = db_pass_config(context)
@@ -264,11 +309,21 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
 
     // OnceLock 并发写入失败表示已由其他路径填充，保留先写入的实例即可。
     let _ = context.db_pool.set(pool.clone());
-    let system_config = Arc::clone(
-        context
-            .system_config
-            .get_or_init(|| Arc::new(SystemConfigService::new(pool.clone()))),
-    );
+    // 引擎池只保存数据目录；系统配置切换引擎/档位时经失效钩子让下一次识别重建引擎。
+    let paddle = Arc::new(PaddlePool::new(context.data_dir.clone()));
+    let oneocr = Arc::new(OneOcrPool::new(context.data_dir.clone()));
+    let system_config = Arc::clone(context.system_config.get_or_init(|| {
+        let paddle = Arc::clone(&paddle);
+        let oneocr = Arc::clone(&oneocr);
+        let invalidator: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            paddle.invalidate();
+            oneocr.invalidate();
+        });
+        Arc::new(SystemConfigService::new_with_invalidator(
+            pool.clone(),
+            Some(invalidator),
+        ))
+    }));
     let services = Arc::new(ConfigServices {
         tpl: Arc::new(OcrLabelTplService::new(
             pool.clone(),
@@ -280,7 +335,24 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
         user: Arc::new(UserService::new(pool.clone())),
         database_query: Arc::new(DatabaseQueryService::new(pool.clone())),
     });
+    // OCR 服务可能包含未来可失败步骤：先装配再写入配置服务，失败时保持认证未就绪以便重试。
+    let ocr = build_ocr_services(
+        context,
+        &services,
+        Arc::clone(&system_config),
+        pool.clone(),
+        paddle,
+        oneocr,
+        Arc::clone(&context.tasks),
+    )?;
     let _ = context.config_services.set(services);
+    let _ = context.ocr_services.set(Arc::clone(&ocr));
+    // 系统配置页经公开端口启停监控，绑定后与自动恢复共用同一服务实例。
+    context.watch.set_service(Arc::clone(&ocr.watch));
+    // 源 Spring 服务随应用常驻启动；P2 绑定失败不阻止桌面端，诊断状态显示未启动。
+    if let Err(error) = ocr.start_server(context.config.server.port) {
+        warn!("OCR HTTP 服务启动失败（桌面端继续运行）: {error}");
+    }
     // 认证服务最后写入：它可见即代表本轮全部服务已装配完成。
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));
     Ok(())

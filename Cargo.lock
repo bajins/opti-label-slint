@@ -4750,6 +4750,8 @@ dependencies = [
  "image",
  "muda 0.22.3",
  "ol-core",
+ "ol-ocr",
+ "ol-server",
  "open",
  "pinyin",
  "rand 0.10.5",

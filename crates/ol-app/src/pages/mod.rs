@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use ol_core::error::AppError;
 use ol_core::model::{Role, User};
+use ol_ocr::events::OcrDoneEvent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR, ToastItem, ToastState};
@@ -283,6 +284,22 @@ impl StartupController {
         if expired {
             self.refresh_toasts();
         }
+        // OCR 完成事件保留在服务内的有界队列中，由识别中心页面激活后经
+        // [`Self::drain_ocr_events`] 取出分发；此处不主动取出，避免暂无消费者时静默丢弃。
+    }
+
+    /// 取出全部已桥接到界面线程的 OCR 完成事件，保持投递顺序。
+    ///
+    /// OCR 服务尚未装配时返回空列表；识别中心页面（后续接入）在页面轮询中调用本方法
+    /// 并刷新界面，未消费事件由服务队列按容量丢弃最旧条目。
+    // 识别中心页面接入后由 `poll_tasks` 消费。
+    #[allow(dead_code)]
+    pub fn drain_ocr_events(&self) -> Vec<OcrDoneEvent> {
+        self.context
+            .ocr_services
+            .get()
+            .map(|services| services.drain_ui_events())
+            .unwrap_or_default()
     }
 
     /// 推入一条界面通知并刷新通知宿主。
@@ -460,6 +477,8 @@ mod tests {
         assert!(context.db_pool.get().is_some());
         assert!(context.system_config.get().is_some());
         assert!(context.config_services.get().is_some());
+        // OCR 服务与监控端口在同一次装配中填充：引擎池构造不加载模型。
+        assert!(context.ocr_services.get().is_some());
         // 首装时间与启动时间已从 `.dbpass` 同步到系统配置。
         let system_config = context.system_config.get().unwrap();
         assert!(system_config.get("first_install_date").is_some());

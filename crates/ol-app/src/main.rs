@@ -12,6 +12,7 @@ mod dialog;
 mod image_preview;
 mod native_window;
 mod nav;
+mod ocr_services;
 mod page_host;
 mod pages;
 mod ports;

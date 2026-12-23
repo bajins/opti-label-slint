@@ -307,10 +307,12 @@ impl OcrConfigPort for SystemConfigPort {
 
     /// 探测 OneOCR 原生组件是否可用。
     ///
+    /// 原文件既可能随应用分发在 `{data_dir}/oneocr/{变体}`，也可能仅存在于 Appx 安装目录；
+    /// 因此复用带 Appx 回退的目录发现，而不是只查数据目录。
+    ///
     /// 形参 `tier`：OneOCR 模型档位。
     fn one_ocr_available(&self, tier: ModelTier) -> bool {
-        self.service
-            .is_ocr_engine_available(OcrEngineType::OneOcr, tier, &self.data_dir)
+        crate::engine::oneocr::is_available(&self.data_dir, tier)
     }
 }
 
@@ -981,6 +983,31 @@ impl OcrPipeline {
         };
         log.id = self.deps.logs.insert(&log, &self.deps.actor)?;
         Ok(log)
+    }
+
+    /// 供外部入口（如文件夹监控）发布一次识别失败结果。
+    ///
+    /// 管线自身的异步入口已把全部异常折算为失败结果；监控等外部适配器在调用线程中捕获
+    /// 到管线实现异常时，需要复用同一落库与事件语义，故暴露本包装。
+    ///
+    /// 形参 `image_path`：图片路径，可为 `None`；
+    /// 形参 `ocr_text`：OCR 原文（异常时通常为空串）；
+    /// 形参 `error_message`：用户可读失败原因。
+    ///
+    /// 识别号内部生成；落库失败时仍发布事件（`log=None`），不向调用方抛出。
+    pub fn publish_failure_external(
+        &self,
+        image_path: Option<&str>,
+        ocr_text: &str,
+        error_message: &str,
+    ) -> OcrResult {
+        let ocr_no = self.new_ocr_no();
+        self.publish_failure(
+            image_path.map(str::to_owned),
+            ocr_text.to_owned(),
+            error_message,
+            ocr_no,
+        )
     }
 
     /// 发布识别失败事件：构造失败结果，尽力落库 FAILED 记录，再发布事件。
@@ -2391,6 +2418,32 @@ mod tests {
                 tier: ModelTier::Photos,
             }
         );
+    }
+
+    #[test]
+    fn should_publish_failure_from_external_entry() {
+        let harness = harness(
+            Vec::new(),
+            Arc::new(FakeRouter::new(RouterOutcome::Blocks(Vec::new()))),
+            Arc::new(FakeBarcode::new(Vec::new())),
+        );
+
+        let result = harness.pipeline.publish_failure_external(
+            Some("C:/fake/external.png"),
+            "",
+            "监控兜底失败",
+        );
+
+        assert!(result.is_failed());
+        assert_eq!(result.image_path.as_deref(), Some("C:/fake/external.png"));
+        assert_eq!(result.error_message.as_deref(), Some("监控兜底失败"));
+        // 与管线内失败路径一致：落 FAILED 日志并发布事件。
+        let logs = harness.logs.logs();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].status, LogStatus::Failed);
+        let events = harness.sink.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].result, result);
     }
 
     #[test]

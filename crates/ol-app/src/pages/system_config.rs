@@ -30,6 +30,7 @@ use ol_core::model::{CloseAction, ModelTier, OcrEngineType, PrinterTplOption};
 use ol_core::service::ocr_label_sup::OcrLabelSupService;
 use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use ol_core::service::system_config::SystemConfigService;
+use ol_ocr::engine::oneocr;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tracing::warn;
 
@@ -1771,7 +1772,14 @@ fn engine_save(controller: &Rc<StartupController>) {
     let data_dir = controller.context.data_dir.clone();
     controller.spawn_task(
         move || -> Result<EngineSaveOutcome, AppError> {
-            if !service.is_ocr_engine_available(engine, tier, &data_dir) {
+            // OneOCR 可能仅通过 Appx 安装：复用带 Appx 回退的目录发现；Paddle 只校验支持集。
+            let available = match engine {
+                OcrEngineType::OneOcr => oneocr::is_available(&data_dir, tier),
+                OcrEngineType::RustPaddleOcr => {
+                    service.is_ocr_engine_available(engine, tier, &data_dir)
+                }
+            };
+            if !available {
                 return Ok(EngineSaveOutcome::Unavailable(engine_unavailable_text(
                     engine, tier,
                 )));

@@ -6,15 +6,17 @@
 use std::env::{current_dir, var_os};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use image::{ImageFormat, RgbaImage};
+use ol_core::error::AppError;
 use ol_core::license_service::{Clock, SystemClock};
-use ol_core::model::{Role, User};
+use ol_core::model::{CloseAction, Role, User};
+use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 use open::that as open_url;
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::about::build_about_info;
 use crate::app::{
@@ -37,6 +39,9 @@ use crate::session::Session;
 use crate::table;
 use crate::theme::{self, AccentColor};
 use crate::toast::ToastKind;
+
+/// 文件夹监控自动恢复失败（启动异常）时弹窗使用的警告标题。
+pub const WATCH_AUTO_START_FAILED_TITLE: &str = "监控启动失败";
 
 /// 主界面会话内的界面状态。
 pub struct ShellState {
@@ -769,7 +774,20 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     window.set_shell_page_title(PageId::OcrMatch.title().into());
     window.set_shell_search_results(ModelRc::new(VecModel::from(Vec::new())));
     window.set_shell_log_path(log_path().into());
-    window.set_shell_api_status("未启动".into());
+    // HTTP 服务随登录前完成的服务装配启动；绑定失败时保持「未启动」并由日志暴露原因。
+    let server_running = controller
+        .context
+        .ocr_services
+        .get()
+        .is_some_and(|services| services.is_server_running());
+    window.set_shell_api_status(
+        if server_running {
+            "已启动"
+        } else {
+            "未启动"
+        }
+        .into(),
+    );
 
     let preferences = *controller.preferences.borrow();
     window.set_shell_theme_dark(preferences.dark);
@@ -781,6 +799,97 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     refresh_nav(controller, user.role);
     refresh_countdown(controller);
     window.set_page(PAGE_PLACEHOLDER);
+    // 识别中心是默认页：经统一页面入口激活（页面控制器尚未接入时展示占位内容）。
+    let _ = activate_page(controller, PageId::OcrMatch);
+    // 登录后按监控开关记忆状态后台自动恢复监控，并处理提示与隐藏到托盘。
+    auto_start_watch(controller);
+}
+
+/// 登录后自动恢复文件夹监控：后台预检查询数据库与启动监控，结果回到界面线程处理。
+///
+/// 形参 `controller`：启动流控制器。
+///
+/// OCR 服务尚未装配（例如测试直接构造上下文）时为空操作；启动异常不阻断登录。
+fn auto_start_watch(controller: &Rc<StartupController>) {
+    let Some(services) = controller.context.ocr_services.get() else {
+        return;
+    };
+    let starter = Arc::clone(&services.starter);
+    controller.spawn_task(
+        move || -> Result<AutoStartOutcome, AppError> { Ok(starter.auto_start_if_needed()) },
+        |controller, result| match result {
+            Ok(outcome) => deliver_auto_start(controller, outcome),
+            Err(error) => warn!("文件夹监控自动恢复失败：{error}"),
+        },
+    );
+}
+
+/// 自动恢复结果对应的界面动作计划。
+pub struct AutoStartPlan {
+    /// 需要打开的警告弹窗（标题, 正文）；`None` 表示无需提示。
+    pub warning: Option<(&'static str, String)>,
+    /// 无警告时是否按窗口关闭行为隐藏到系统托盘。
+    pub hide_to_tray: bool,
+}
+
+/// 按自动恢复结果、窗口关闭行为与托盘可用性计算界面动作。
+///
+/// 形参 `outcome`：监控自动恢复结果；
+/// 形参 `close_action`：已配置的窗口关闭行为，`None` 表示尚未配置；
+/// 形参 `tray_available`：系统托盘是否可用。
+///
+/// 仅在启动正常（无需警告）且关闭行为为隐藏到托盘、托盘确实可用时才隐藏；任何警告
+/// 都必须保持窗口可见，避免用户看不到提示。
+pub fn plan_auto_start(
+    outcome: AutoStartOutcome,
+    close_action: Option<CloseAction>,
+    tray_available: bool,
+) -> AutoStartPlan {
+    match outcome {
+        AutoStartOutcome::DataNotReady(message) => AutoStartPlan {
+            warning: Some((WATCH_AUTO_START_TITLE, message)),
+            hide_to_tray: false,
+        },
+        AutoStartOutcome::StartFailed(message) => AutoStartPlan {
+            warning: Some((WATCH_AUTO_START_FAILED_TITLE, message)),
+            hide_to_tray: false,
+        },
+        AutoStartOutcome::Clean | AutoStartOutcome::Started => AutoStartPlan {
+            warning: None,
+            hide_to_tray: close_action == Some(CloseAction::HideToTray) && tray_available,
+        },
+    }
+}
+
+/// 处理监控自动恢复结果：需要时打开警告弹窗，否则按关闭行为隐藏到托盘。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `outcome`：监控自动恢复结果。
+fn deliver_auto_start(controller: &Rc<StartupController>, outcome: AutoStartOutcome) {
+    let close_action = controller
+        .context
+        .system_config
+        .get()
+        .and_then(|service| service.get_close_action());
+    let tray_available = controller
+        .window
+        .upgrade()
+        .is_some_and(|window| window.get_tray_available());
+    let plan = plan_auto_start(outcome, close_action, tray_available);
+    if let Some((title, message)) = plan.warning {
+        open_message(controller, MessageSpec::warning(title, message), None);
+        return;
+    }
+    if !plan.hide_to_tray {
+        return;
+    }
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    match window.window().hide() {
+        Ok(()) => info!("已按窗口关闭行为隐藏到系统托盘"),
+        Err(error) => warn!("自动隐藏到系统托盘失败：{error}"),
+    }
 }
 
 /// 重建扁平导航行模型（分组行 + 展开分组内的页面行）。
@@ -959,6 +1068,10 @@ fn clear_session_state(controller: &Rc<StartupController>, window: &AppWindow) {
     controller.reset_session_epoch();
     controller.clear_toasts();
     controller.context.watch_port.stop();
+    // 丢弃旧会话尚未消费的识别完成事件，避免新会话看到上一次登录的结果。
+    if let Some(services) = controller.context.ocr_services.get() {
+        services.clear_ui_events();
+    }
     reset_page_globals(window);
     reset_dialogs(controller);
 }
@@ -1076,9 +1189,13 @@ mod tests {
     use std::rc::Rc;
     use std::sync::RwLock;
 
-    use ol_core::model::{Role, User};
+    use ol_core::model::{CloseAction, Role, User};
+    use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 
-    use super::{ShellState, cached_page, reset_dialog_state, reset_session, with_page};
+    use super::{
+        ShellState, WATCH_AUTO_START_FAILED_TITLE, cached_page, plan_auto_start,
+        reset_dialog_state, reset_session, with_page,
+    };
     use crate::dialog::{DialogLayer, DialogUiState};
     use crate::image_preview::PreviewState;
     use crate::nav::PageId;
@@ -1133,6 +1250,47 @@ mod tests {
         assert!(state.current_page.is_none());
         assert!(state.cache.is_empty());
         assert_eq!(state.role, Role::Operator);
+    }
+
+    #[test]
+    fn should_plan_auto_start_warnings_and_hide_behavior() {
+        // 识别基础数据缺失：以「无法启动监控」为标题提示，窗口保持可见。
+        let not_ready = plan_auto_start(
+            AutoStartOutcome::DataNotReady("缺失正文".to_owned()),
+            Some(CloseAction::HideToTray),
+            true,
+        );
+        assert_eq!(
+            not_ready.warning,
+            Some((WATCH_AUTO_START_TITLE, "缺失正文".to_owned()))
+        );
+        assert!(!not_ready.hide_to_tray);
+
+        // 启动失败：以「监控启动失败」为标题提示，窗口保持可见。
+        let failed_message = "无法启动文件夹监控: C:/watch\n请检查目录权限后重试。".to_owned();
+        let failed = plan_auto_start(
+            AutoStartOutcome::StartFailed(failed_message.clone()),
+            Some(CloseAction::HideToTray),
+            true,
+        );
+        assert_eq!(
+            failed.warning,
+            Some((WATCH_AUTO_START_FAILED_TITLE, failed_message))
+        );
+        assert!(!failed.hide_to_tray);
+
+        // 正常结果：仅在关闭行为为隐藏到托盘且托盘可用时隐藏。
+        for outcome in [AutoStartOutcome::Clean, AutoStartOutcome::Started] {
+            let hidden = plan_auto_start(outcome.clone(), Some(CloseAction::HideToTray), true);
+            assert!(hidden.warning.is_none());
+            assert!(hidden.hide_to_tray);
+            assert!(
+                !plan_auto_start(outcome.clone(), Some(CloseAction::HideToTray), false)
+                    .hide_to_tray
+            );
+            assert!(!plan_auto_start(outcome.clone(), Some(CloseAction::Exit), true).hide_to_tray);
+            assert!(!plan_auto_start(outcome, None, true).hide_to_tray);
+        }
     }
 
     #[test]

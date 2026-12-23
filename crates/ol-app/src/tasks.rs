@@ -6,6 +6,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -51,7 +52,8 @@ impl TaskRunner {
     /// 形参 `worker_threads`：异步工作线程数；为 `0` 时使用运行时默认值。
     pub fn new_with_threads(worker_threads: usize) -> Result<Self, AppError> {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
-        builder.enable_time();
+        // 事件桥、HTTP 服务与端口连接需要 I/O 驱动与定时器，二者一起启用。
+        builder.enable_time().enable_io();
         if worker_threads > 0 {
             builder.worker_threads(worker_threads);
         }
@@ -99,6 +101,23 @@ impl TaskRunner {
                 });
             }
         });
+    }
+
+    /// 返回运行时的共享句柄，供需要直接启动异步任务的调用方（HTTP 服务、事件桥）使用。
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
+    /// 在共享运行时上后台执行一个不回收结果的异步任务。
+    ///
+    /// 形参 `future`：待执行的异步任务；任务 panic 或运行时关闭时由 tokio 自行记录，
+    /// 不进入界面完成队列。
+    pub fn spawn_detached<F>(&self, future: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        // 显式丢弃句柄即分离任务：结果只经注入通道回传，不进入界面完成队列。
+        drop(self.runtime.spawn(future));
     }
 
     /// 取出全部已完成的任务结果；锁中毒时返回空列表。
@@ -386,6 +405,39 @@ mod tests {
         assert!(is_current_login_request(PAGE_LOGIN, 2, 2));
         assert!(!is_current_login_request(PAGE_LOGIN, 1, 2));
         assert!(!is_current_login_request(PAGE_LICENSE, 2, 2));
+    }
+
+    #[test]
+    fn should_run_detached_future_with_io_driver() {
+        let runner = TaskRunner::new_with_threads(1).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        runner.spawn_detached(async move {
+            // 绑定本地端口依赖 I/O 驱动：未启用 enable_io 时会直接 panic。
+            let bound = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map(|listener| listener.local_addr().map(|addr| addr.port()));
+            let _ = sender.send(bound);
+        });
+
+        let bound = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("分离任务应在 2 秒内执行");
+        let port = bound
+            .expect("I/O 驱动应可用")
+            .expect("应取得内核分配的本地端口");
+        assert_ne!(port, 0);
+    }
+
+    #[test]
+    fn should_spawn_via_runtime_handle() {
+        let runner = TaskRunner::new_with_threads(1).unwrap();
+        let handle = runner.runtime_handle();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        handle.spawn(async move {
+            let _ = sender.send(7_u8);
+        });
+
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(2)), Ok(7));
     }
 
     #[test]
