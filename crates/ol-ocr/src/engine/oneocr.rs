@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -53,7 +53,7 @@ pub fn is_available(data_dir: &Path, tier: ModelTier) -> bool {
 /// 搜索指定档位的 OneOCR 原生目录，命中三件套齐全的目录才算可用。
 ///
 /// 搜索顺序：`{data_dir}/oneocr/{变体}` → Appx 安装目录 → `C:\Program Files\WindowsApps` 枚举。
-/// WindowsApps 来源会先复制到 `{data_dir}/oneocr/{源目录名}` 再返回，规避系统目录 ACL 与文件占用。
+/// WindowsApps 来源会先复制到 `{data_dir}/oneocr/{变体目录名}` 再返回，规避系统目录 ACL 与文件占用。
 ///
 /// 形参 `data_dir`：数据根目录；
 /// 形参 `tier`：模型档位；非 OneOCR 档位返回 `None`。
@@ -68,12 +68,12 @@ pub fn find_native_dir(data_dir: &Path, tier: ModelTier) -> Option<PathBuf> {
     let pattern = package_pattern(tier)?;
     for install_location in appx_install_locations(pattern) {
         if let Some(found) = first_valid_native_dir(&install_candidates(tier, &install_location)) {
-            return accessible_native_dir(data_dir, &found);
+            return accessible_native_dir(data_dir, dir_name, &found);
         }
     }
 
     first_valid_native_dir(&windows_apps_candidates(tier, pattern))
-        .and_then(|found| accessible_native_dir(data_dir, &found))
+        .and_then(|found| accessible_native_dir(data_dir, dir_name, &found))
 }
 
 /// 返回档位对应的 Appx 包名通配符；非 OneOCR 档位返回 `None`。
@@ -132,29 +132,22 @@ fn absolute_normalized(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// 返回复制到可写目录时使用的子目录名：取来源目录名，无法取得时用 `oneocr`。
-///
-/// 形参 `native_dir`：原生文件来源目录。
-fn runtime_name_of(native_dir: &Path) -> String {
-    absolute_normalized(native_dir)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "oneocr".to_owned())
-}
-
 /// 把 WindowsApps 来源复制到可写目录；其他来源原样返回。
 ///
 /// 目标文件与来源大小一致视为已复制并跳过；大小变化（组件升级）会覆盖。
 /// 创建目录或复制失败时返回 `None` 并记录告警。
 ///
 /// 形参 `data_dir`：数据根目录，复制目标为 `{data_dir}/oneocr/{runtime_name}`；
+/// 形参 `runtime_name`：变体目录名（`SnippingTool`/`Photos`），使用变体名而非来源目录名，
+/// 保证 Photos 的主 Appx 布局（安装根目录，目录名形如 `Microsoft.Windows.Photos_<版本>_x64__...`）
+/// 也落到 `{data_dir}/oneocr/Photos`：下次启动命中分发目录快路径，升级只覆盖同一目录；
 /// 形参 `source`：已命中的原生目录。
-fn accessible_native_dir(data_dir: &Path, source: &Path) -> Option<PathBuf> {
+fn accessible_native_dir(data_dir: &Path, runtime_name: &str, source: &Path) -> Option<PathBuf> {
     let source_lower = source.to_string_lossy().to_ascii_lowercase();
     if !source_lower.contains("windowsapps") {
         return Some(source.to_path_buf());
     }
-    let target_dir = absolute_normalized(&data_dir.join("oneocr").join(runtime_name_of(source)));
+    let target_dir = absolute_normalized(&data_dir.join("oneocr").join(runtime_name));
     if let Err(error) = std::fs::create_dir_all(&target_dir) {
         warn!(directory = %target_dir.display(), %error, "创建 OneOCR 可写目录失败");
         return None;
@@ -302,13 +295,24 @@ fn query_appx_install_locations(package_pattern: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 读取子进程输出管道并按行返回（忽略读取错误）。
+/// 读取子进程输出管道并按行解码为字符串。
+///
+/// 按字节切分后逐行 `from_utf8_lossy`：Windows PowerShell 在中文控制台（GBK/OEM 代码页）
+/// 下可能输出非法 UTF-8，逐行替换可避免 `lines()` 因解码错误整体丢弃；读取失败返回空列表。
 ///
 /// 形参 `stream`：子进程的 stdout 或 stderr 管道。
-fn read_pipe_lines(stream: impl Read) -> Vec<String> {
-    BufReader::new(stream)
-        .lines()
-        .map_while(Result::ok)
+fn read_pipe_lines(mut stream: impl Read) -> Vec<String> {
+    let mut bytes = Vec::new();
+    if stream.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    bytes
+        .split(|byte| *byte == b'\n')
+        .map(|line| {
+            String::from_utf8_lossy(line)
+                .trim_end_matches('\r')
+                .to_owned()
+        })
         .collect()
 }
 
@@ -434,12 +438,23 @@ trait OneOcrHandle: Send + Sync {
     fn recognize(&self, image: &DynamicImage) -> Result<Vec<OcrTextBlock>, AppError>;
 }
 
-impl OneOcrHandle for OcrEngine {
+/// 池内独占引擎：vendor 引擎的 `run(&self)` 与选项设置会改写原生 pipeline 状态，
+/// 且未承诺 `Sync`；以互斥量包出串行访问，使句柄满足池要求的 `Send + Sync`。
+///
+/// 池借用租约已保证同一实例仅一个线程使用，互斥量只用于让编译器认可 `Sync`，
+/// 正常路径不产生实际争用。
+struct PooledEngine {
+    /// 受互斥保护的原生引擎。
+    engine: Mutex<OcrEngine>,
+}
+
+impl OneOcrHandle for PooledEngine {
     /// 以 RGBA 缓冲调用 OneOCR，并映射为共享文本块。
     ///
     /// 形参 `image`：已解码图像。
     fn recognize(&self, image: &DynamicImage) -> Result<Vec<OcrTextBlock>, AppError> {
-        let result = self
+        let engine = lock_unpoisoned(&self.engine);
+        let result = engine
             .run(ImageInput::Buffer(opaque_rgba8(image)))
             .map_err(|error| AppError::internal(format!("OneOCR 识别失败: {error}")))?;
         Ok(blocks_from_result(&result))
@@ -459,7 +474,11 @@ fn create_engine(native_dir: &Path) -> Result<Arc<dyn OneOcrHandle>, AppError> {
         ..OcrOptions::default()
     };
     OcrEngine::new_at(native_dir, options)
-        .map(|engine| Arc::new(engine) as Arc<dyn OneOcrHandle>)
+        .map(|engine| {
+            Arc::new(PooledEngine {
+                engine: Mutex::new(engine),
+            }) as Arc<dyn OneOcrHandle>
+        })
         .map_err(|error| AppError::internal(format!("OneOCR 引擎创建失败: {error}")))
 }
 
@@ -770,9 +789,9 @@ mod tests {
 
     use super::{
         AcquireError, EngineFactory, EnginePool, LineSample, MAX_RECOGNITION_LINE_COUNT,
-        OneOcrHandle, OneOcrPool, accessible_native_dir, average_confidence, blocks_from_samples,
-        find_native_dir, first_valid_native_dir, has_required_files, install_candidates,
-        opaque_rgba8, package_pattern, runtime_name_of,
+        OneOcrHandle, OneOcrPool, absolute_normalized, accessible_native_dir, average_confidence,
+        blocks_from_samples, find_native_dir, first_valid_native_dir, has_required_files,
+        install_candidates, opaque_rgba8, package_pattern,
     };
     use image::{DynamicImage, Rgb, RgbImage, Rgba, RgbaImage};
     use ol_core::error::AppError;
@@ -938,12 +957,6 @@ mod tests {
         );
         assert!(install_candidates(ModelTier::V6Small, &install).is_empty());
 
-        assert_eq!(
-            runtime_name_of(&install.join("SnippingTool")),
-            "SnippingTool"
-        );
-        assert_eq!(runtime_name_of(Path::new(r"C:\")), "oneocr");
-
         assert!(first_valid_native_dir(&[data_dir.join("missing")]).is_none());
         let packaged = data_dir.join("oneocr").join("SnippingTool");
         assert!(!has_required_files(&packaged));
@@ -974,7 +987,7 @@ mod tests {
         std::fs::write(source.join("oneocr.onemodel"), b"model").expect("写 model");
         std::fs::write(source.join("onnxruntime.dll"), b"onnx").expect("写 onnx");
 
-        let target = accessible_native_dir(&data_dir, &source).expect("复制成功");
+        let target = accessible_native_dir(&data_dir, "SnippingTool", &source).expect("复制成功");
         assert_eq!(target, data_dir.join("oneocr").join("SnippingTool"));
         assert_eq!(
             std::fs::read(target.join("oneocr.dll")).expect("读目标 dll"),
@@ -983,7 +996,7 @@ mod tests {
 
         // 同大小视为已复制：改写目标同大小内容后再次复制应保持目标不变。
         std::fs::write(target.join("oneocr.dll"), b"zzz").expect("改写目标 dll");
-        accessible_native_dir(&data_dir, &source).expect("再次复制");
+        accessible_native_dir(&data_dir, "SnippingTool", &source).expect("再次复制");
         assert_eq!(
             std::fs::read(target.join("oneocr.dll")).expect("读目标 dll"),
             b"zzz"
@@ -991,16 +1004,34 @@ mod tests {
 
         // 大小变化（组件升级）触发覆盖。
         std::fs::write(source.join("oneocr.dll"), b"longer dll").expect("写新 dll");
-        accessible_native_dir(&data_dir, &source).expect("覆盖复制");
+        accessible_native_dir(&data_dir, "SnippingTool", &source).expect("覆盖复制");
         assert_eq!(
             std::fs::read(target.join("oneocr.dll")).expect("读目标 dll"),
             b"longer dll"
         );
 
+        // Photos 主 Appx 布局为安装根目录：复制目标必须使用变体目录名，
+        // 使下次启动命中 `{data_dir}/oneocr/Photos` 快路径。
+        let photos_root = data_dir
+            .join("windowsapps")
+            .join("Microsoft.Windows.Photos_2026.1.0.0_x64__8wekyb3d8bbwe");
+        write_native_files(&photos_root);
+        let photos_target =
+            accessible_native_dir(&data_dir, "Photos", &photos_root).expect("Photos 复制成功");
+        assert_eq!(photos_target, data_dir.join("oneocr").join("Photos"));
+        assert!(photos_target.join("oneocr.dll").is_file());
+        assert_eq!(
+            find_native_dir(&data_dir, ModelTier::Photos),
+            Some(photos_target.clone())
+        );
+
         // 非 WindowsApps 来源原样返回。
         let plain = data_dir.join("plain");
         write_native_files(&plain);
-        assert_eq!(accessible_native_dir(&data_dir, &plain), Some(plain));
+        assert_eq!(
+            accessible_native_dir(&data_dir, "SnippingTool", &plain),
+            Some(plain)
+        );
 
         std::fs::remove_dir_all(&data_dir).expect("清理临时目录");
     }
@@ -1069,7 +1100,9 @@ mod tests {
     #[test]
     #[ignore = "需要本机 Windows 11 SnippingTool/Photos 的 OneOCR 原生文件"]
     fn should_load_oneocr_dll_and_model_from_absolute_variant_dir() {
-        let explicit = std::env::var_os("OL_ONEOCR_DATA_DIR").map(PathBuf::from);
+        let explicit = std::env::var_os("OL_ONEOCR_DIR")
+            .or_else(|| std::env::var_os("OL_ONEOCR_DATA_DIR"))
+            .map(|value| absolute_normalized(Path::new(&value)));
         let data_dir = explicit
             .clone()
             .unwrap_or_else(|| PathBuf::from("E:/projects/opti-label/data"));
@@ -1077,12 +1110,21 @@ mod tests {
             // 显式指定数据目录却找不到原生文件时判失败，避免环境配置错误被静默跳过。
             assert!(
                 explicit.is_none(),
-                "OL_ONEOCR_DATA_DIR 下未找到 OneOCR 三件套: {}",
+                "OL_ONEOCR_DIR/OL_ONEOCR_DATA_DIR 下未找到 OneOCR 三件套: {}",
                 data_dir.display()
             );
             eprintln!("跳过：未找到 OneOCR 原生文件: {}", data_dir.display());
             return;
         };
+        if explicit.is_some() {
+            // 显式目录必须自包含：Appx 来源应已复制到该目录下，而不是继续使用系统安装目录。
+            assert!(
+                native_dir.starts_with(&data_dir),
+                "OneOCR 原生目录不在显式数据目录下: {} (data_dir: {})",
+                native_dir.display(),
+                data_dir.display()
+            );
+        }
 
         let options = OcrOptions {
             max_recognition_line_count: MAX_RECOGNITION_LINE_COUNT,

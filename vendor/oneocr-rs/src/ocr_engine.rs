@@ -346,7 +346,8 @@ impl Drop for OcrEngine {
     }
 }
 
-// 安全依据：函数指针与库句柄只读共享；每个引擎实例的 pipeline/process options 由
-// 借用池租约保证同一时刻仅一个线程使用，Drop 与使用之间由租约隔离。
+// 安全依据：引擎只允许转移所有权、不允许安全代码并发共享；原生函数表可跨线程调用，
+// pipeline/process options 的使用由调用方（ol-ocr 的池租约与每实例互斥量）串行化。
+// `Sync` 不在此断言：`run(&self)` 与选项设置会改写原生 pipeline 状态，任何安全调用方
+// 的并发共享都必须自带互斥保护。
 unsafe impl Send for OcrEngine {}
-unsafe impl Sync for OcrEngine {}
