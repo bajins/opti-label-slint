@@ -626,6 +626,17 @@ mod tests {
     }
 
     #[test]
+    fn should_pick_even_significand_on_equidistant_shortest_decimals() {
+        // p >= 2 的等距分支：位模式 1_194_441_040 的 f32 精确值为 45497.3125，位于
+        // 45497.312 与 45497.313 的中点；Rust 最短表示取后者（奇数有效数字），
+        // Java 规范要求取偶数有效数字的前者。用位模式构造以免字面量触发精度告警。
+        let tied = f32::from_bits(1_194_441_040);
+        assert_eq!(f64::from(tied), 45497.3125);
+        assert_eq!(java_float_to_string(tied), "45497.312");
+        assert_eq!(java_float_to_string(-tied), "-45497.312");
+    }
+
+    #[test]
     fn should_use_java_scientific_thresholds() {
         assert_eq!(java_float_to_string(0.001), "0.001");
         assert_eq!(java_float_to_string(0.0001), "1.0E-4");

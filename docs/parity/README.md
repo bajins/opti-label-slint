@@ -58,3 +58,5 @@
 | P-52 | 真实引擎/条码集成测试以 `#[ignore]` 门控（`OL_PADDLE_MODEL_DIR`/`OL_ONEOCR_DIR`/`OL_OCR_TEST_IMAGE`）；默认与源项目内 OneOCR 路径仅做只读三件套检查后直接使用（分发包命中时不会触发 Appx 复制），仅显式指向其他可写目录才允许 Appx 回退复制；显式 Paddle 模型目录支持 data 根/标准模型目录，非标准直接模型目录暂存到 `%TEMP%`；无模型/OneOCR 环境跳过，不阻断 CI；显式配置但资源无法解析时直接失败 | 原生模型与 Appx 组件不适合纳入默认 CI，且测试必须保持源项目只读；本机真实冒烟结果见 `docs/build-notes.md` | 待 P6 签收 |
 | P-53 | 条码识别每次请求派生独立 worker 线程，经进程级互斥串行（源为单线程执行器排队）；超过 30s join 上限后调用方降级无条码继续，后台线程完成扫描后自然退出；共享原图以 `Arc` 传递避免深拷贝。代价：病态超长扫描叠加持续请求时 worker 线程数可增长 | 线程模型差异；正常负载下保持单线程串行与降级语义 | 待 P6 签收 |
 | P-54 | OCR HTTP 服务绑定 `0.0.0.0` 且无鉴权，`/api/ocr/recognize` 接受任意本地可读图片路径并在归档开启时移动文件（源 Spring 应用同构）。属继承的安全暴露，需 P6 签收；若要求收敛，后续改为回环绑定或 token 校验 | 与源服务端同构的继承性安全暴露 | 待 P6 签收 |
+| P-55 | `javacompat::floatdec` 的 `add/sub/mul/div/round_half_up` 对非有限输入（NaN/±Infinity）回退为 IEEE 原生结果或原值；源 `new BigDecimal(Float.toString(v))` 抛 `NumberFormatException` | Rust 签名不可失败且库层禁止 panic；非有限值无法由 JSON 模板数据产生（模板数值均为有限十进制），不影响用户可见结果 | 待 P6 签收 |
+| P-56 | JSON 显式 `null` 的 `PanelDataSource.datasets`、`PanelDataset.fields/calcFields` 归一为空列表；Java/Jackson 对可空 List 字段保留 null | 模型层按源 `new ArrayList<>()` 默认空列表建模，且源消费端对列表均有 null 守卫；缺键、空列表与显式 null 语义等价 | 待 P6 签收 |

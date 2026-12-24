@@ -278,6 +278,19 @@ fn should_roundtrip_full_panel_json() {
     assert_eq!(decoded.font_v_align, None);
     assert_eq!(decoded.ext_props, None);
 
+    // 面板级可空字段 tableNotPrintHeight：显式 null 与缺键均为 None。
+    let mut panel_with_null_height = expected_panel.clone();
+    panel_with_null_height["tableNotPrintHeight"] = Value::Null;
+    let panel: PrintPanel = serde_json::from_value(panel_with_null_height).unwrap();
+    assert_eq!(panel.table_not_print_height, None);
+    let mut panel_without_height = expected_panel.clone();
+    panel_without_height
+        .as_object_mut()
+        .unwrap()
+        .remove("tableNotPrintHeight");
+    let panel: PrintPanel = serde_json::from_value(panel_without_height).unwrap();
+    assert_eq!(panel.table_not_print_height, None);
+
     // 列表字段缺键为 []，显式 null 同样归一为空列表。
     let dataset: PanelDataset = serde_json::from_str(r#"{"id":"set-1"}"#).unwrap();
     assert!(dataset.fields.is_empty());
@@ -301,4 +314,39 @@ fn should_roundtrip_full_panel_json() {
         serde_json::from_str(r#"{"modelList":null,"queryParamList":null}"#).unwrap();
     assert_eq!(null_panel.model_list, None);
     assert_eq!(null_panel.query_param_list, None);
+}
+
+#[test]
+fn should_ignore_unknown_fields_when_decoding() {
+    // Jackson 默认忽略未知字段：解码成功且不影响已知字段，重新序列化不再带出未知键。
+    let panel: PrintPanel = serde_json::from_str(
+        r#"{
+            "paperWidth": 100.5,
+            "unknownPanelField": {"nested": 1},
+            "modelList": [
+                {"classify": "text", "top": 7, "unknownModelField": [1, 2]}
+            ],
+            "unknownTail": null
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(panel.paper_width, 100.5);
+    assert_eq!(panel.model_list.as_ref().map(Vec::len), Some(1));
+    let model = &panel.model_list.as_ref().unwrap()[0];
+    assert_eq!(model.classify.as_deref(), Some("text"));
+    assert_eq!(model.top, 7);
+
+    let value = serde_json::to_value(model).unwrap();
+    assert!(value.get("unknownModelField").is_none());
+    assert_eq!(value["top"], Value::from(7));
+
+    // 数据集/字段同样忽略未知键且不影响已知字段。
+    let dataset: PanelDataset = serde_json::from_str(
+        r#"{"id":"set-1","query":"select 1","unknownDatasetField":true,
+            "fields":[{"id":"f1","type":"text","unknownField":"x"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(dataset.query.as_deref(), Some("select 1"));
+    assert_eq!(dataset.fields.len(), 1);
+    assert_eq!(dataset.fields[0].id.as_deref(), Some("f1"));
 }
