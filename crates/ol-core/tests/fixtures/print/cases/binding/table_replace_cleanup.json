@@ -1,0 +1,9 @@
+{
+  "mode": "table",
+  "text": "$P{p}|$T{t}|$T{missing}",
+  "datas": [{"p": "P1"}],
+  "tableData": {"t": "T1"},
+  "currentPage": 2,
+  "totalPage": 3,
+  "tableSort": 4
+}

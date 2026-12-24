@@ -1,0 +1,8 @@
+{
+  "mode": "datasource",
+  "text": "$P{Date}|$P{custom}|$P{currentPage}",
+  "datas": [{"custom": "row", "currentPage": 50}],
+  "currentPage": 1,
+  "totalPage": 2,
+  "sysParams": {"custom": "sys", "Date": "1999-12-31"}
+}

@@ -1,0 +1,7 @@
+{
+  "mode": "table",
+  "text": "$T{t}|$P{missing}|$P{p}|$T{spare}",
+  "datas": [{"p": "P1"}],
+  "tableData": {"t": "T1"},
+  "tableSort": 2
+}

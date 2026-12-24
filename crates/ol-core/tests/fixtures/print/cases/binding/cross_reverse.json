@@ -1,0 +1,5 @@
+{
+  "mode": "datasource",
+  "text": "$P{a}",
+  "datas": [{"b": "X", "a": "$P{b}"}]
+}

@@ -1,0 +1,9 @@
+{
+  "mode": "datasource",
+  "text": "$P{plain}|$P{num}",
+  "datas": [{"plain": "abc", "num": 12}],
+  "params": [
+    {"id": "plain", "timeFormat": "yyyy/MM/dd"},
+    {"id": "num", "timeFormat": "yyyy"}
+  ]
+}

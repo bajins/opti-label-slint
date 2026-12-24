@@ -1,0 +1,5 @@
+{
+  "mode": "datasource",
+  "text": "$P{l}|$P{m}",
+  "datas": [{"l": [1, "a", null, {"k": "v"}, [2, 3]], "m": {"b": 2, "a": "x", "n": null}}]
+}

@@ -197,6 +197,7 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
         ".json",
         &golden_keys,
     );
+    let binding = assert_group(&root, "binding", ".json", "binding", ".json", &golden_keys);
     let validate = assert_group(
         &root,
         "validate",
@@ -233,18 +234,20 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
     assert_min("decode/xml", decode_xml, 6);
     assert_min("decode/json", decode_json, 6);
     assert_min("decode/yaml", decode_yaml, 4);
+    assert_min("binding", binding, 10);
     assert_min("instruction", instruction_total, 13 * 4);
     assert_min("dispatch", dispatch, 4);
     assert_min("validate", validate, 6);
 
     // 反向检查：golden/ 下每个文件都必须能追溯到一个用例，防止遗留孤立 Golden。
     let mut expected_golden = BTreeSet::new();
-    let group_specs: [(&str, &str, &str, &str); 8] = [
+    let group_specs: [(&str, &str, &str, &str); 9] = [
         ("math", ".json", "math", ".json"),
         ("model", ".json", "model", ".json"),
         ("decode/xml", ".xml", "decode/xml", ".json"),
         ("decode/json", ".json", "decode/json", ".json"),
         ("decode/yaml", ".yaml", "decode/yaml", ".json"),
+        ("binding", ".json", "binding", ".json"),
         ("dispatch", ".json", "dispatch", ".json"),
         ("validate", ".json", "validate", ".json"),
         ("instruction/zpl", ".json", "instruction/zpl", ".txt"),

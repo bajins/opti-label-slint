@@ -1,0 +1,8 @@
+{
+  "mode": "datasource",
+  "text": "$P{Entry}|$P{currentPage}|$P{tableSort}",
+  "datas": [{"Entry": "row-entry", "currentPage": 99, "tableSort": 42}],
+  "currentPage": 2,
+  "totalPage": 4,
+  "tableSort": 6
+}

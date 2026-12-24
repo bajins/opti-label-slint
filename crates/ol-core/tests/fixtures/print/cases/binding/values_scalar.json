@@ -1,0 +1,5 @@
+{
+  "mode": "datasource",
+  "text": "$P{i}|$P{d}|$P{big}|$P{b}",
+  "datas": [{"i": 7, "d": 1.0, "big": 10000000.0, "b": true}]
+}

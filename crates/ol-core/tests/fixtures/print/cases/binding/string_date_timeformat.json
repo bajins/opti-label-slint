@@ -1,0 +1,10 @@
+{
+  "mode": "datasource",
+  "text": "$P{s1}|$P{s2}|$P{s3}",
+  "datas": [{"s1": "2026-01-02", "s2": "2026-01-02 03:04:05", "s3": "2026/01/02 03:04"}],
+  "params": [
+    {"id": "s1", "timeFormat": "yyyy/MM/dd"},
+    {"id": "s2", "timeFormat": "HH:mm"},
+    {"id": "s3", "timeFormat": "yyyy-MM-dd HH:mm"}
+  ]
+}

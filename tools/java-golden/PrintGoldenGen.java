@@ -133,6 +133,7 @@ public final class PrintGoldenGen {
         runGroup("decode-xml", () -> runDecodeXml(casesDir, outDir));
         runGroup("decode-json", () -> runDecodeJson(casesDir, outDir));
         runGroup("decode-yaml", () -> runDecodeYaml(casesDir, outDir));
+        runGroup("binding", () -> runBinding(casesDir, outDir));
         runGroup("instruction", () -> runInstruction(casesDir, outDir));
         runGroup("dispatch", () -> runDispatch(casesDir, outDir));
         runGroup("validate", () -> runValidate(casesDir, outDir));
@@ -535,6 +536,105 @@ public final class PrintGoldenGen {
     private static void writeDecodedPanel(Path target, PrintPanel panel) throws IOException {
         String content = panel == null ? "null\n" : MAPPER.writeValueAsString(panel) + "\n";
         writeText(target, content);
+    }
+
+    // ===== binding 组 =====
+
+    /**
+     * 执行 binding 组：调用 {@link AutoPrintUtil#replaceDatasourceParameterByData}（$P{}）与
+     * {@link AutoPrintUtil#replaceTableParameterByData}（$P{} 后 $T{}），把结果文本写入
+     * golden/binding/&lt;name&gt;.json 的 {@code {"text": ...}}。
+     * <p>
+     * 用例字段：mode（datasource|table）、text、datas、typedDatas、params（id/timeFormat）、
+     * currentPage、totalPage、tableSort、sysParams、tableData。首行数据合并 typedDatas 后作为
+     * dataMap；table 模式额外构造 codeText=text 的 PrintModel 并传入 tableData。
+     * 每个用例都强制补齐六个日期内置变量（用例显式值优先），经 pushSysParams 落地、finally 清除。
+     * </p>
+     *
+     * @param casesDir cases 根目录
+     * @param outDir   golden 输出根目录
+     * @throws Exception 读写或未知 mode 时抛出
+     */
+    private static void runBinding(Path casesDir, Path outDir) throws Exception {
+        List<Path> files = listFiles(casesDir.resolve("binding"), ".json");
+        for (Path file : files) {
+            JsonNode node = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+            String mode = textOf(node, "mode");
+            if (mode == null || mode.isEmpty()) {
+                mode = "datasource";
+            }
+            String text = textOf(node, "text");
+            if (text == null) {
+                text = "";
+            }
+            List<Map<String, Object>> datas = readDatas(node.get("datas"));
+            applyTypedDatas(node.get("typedDatas"), datas);
+            Map<String, Object> dataMap = datas.isEmpty() ? null : datas.get(0);
+            List<ModelParameter> params = readBindingParams(node.get("params"));
+            int currentPage = node.has("currentPage") ? node.get("currentPage").asInt() : 1;
+            int totalPage = node.has("totalPage") ? node.get("totalPage").asInt() : 1;
+            int tableSort = node.has("tableSort") ? node.get("tableSort").asInt() : 1;
+            Map<String, String> sysParams = readSysParams(node.get("sysParams"));
+            String result;
+            PrintModelUtil.pushSysParams(sysParams);
+            try {
+                switch (mode) {
+                    case "datasource":
+                        result = AutoPrintUtil.replaceDatasourceParameterByData(text, dataMap,
+                                currentPage, totalPage, tableSort, params);
+                        break;
+                    case "table":
+                        PrintModel model = new PrintModel();
+                        model.setCodeText(text);
+                        Map<String, Object> tableData = readObject(node.get("tableData"));
+                        result = AutoPrintUtil.replaceTableParameterByData(model, tableData, dataMap,
+                                currentPage, totalPage, tableSort, params);
+                        break;
+                    default:
+                        throw new IllegalArgumentException("未知 binding mode: " + mode);
+                }
+            } finally {
+                PrintModelUtil.clearSysParams();
+            }
+            Map<String, Object> golden = new LinkedHashMap<>();
+            golden.put("text", result);
+            writeJson(outDir.resolve("binding").resolve(stemOf(file) + ".json"), golden);
+            increment("binding");
+        }
+    }
+
+    /**
+     * 读取 binding 用例的参数配置列表（仅 id 与 timeFormat 参与值格式化）。
+     *
+     * @param node params 节点，可为 null
+     * @return 参数配置列表（始终可修改）
+     */
+    private static List<ModelParameter> readBindingParams(JsonNode node) {
+        List<ModelParameter> params = new ArrayList<>();
+        if (node == null || node.isNull() || !node.isArray()) {
+            return params;
+        }
+        for (JsonNode item : node) {
+            ModelParameter param = new ModelParameter();
+            param.setId(textOf(item, "id"));
+            param.setTimeFormat(textOf(item, "timeFormat"));
+            params.add(param);
+        }
+        return params;
+    }
+
+    /**
+     * 读取 JSON 对象为保持键序的 Map；节点缺失或为 null 时返回 null。
+     *
+     * @param node 对象节点
+     * @return LinkedHashMap 或 null
+     */
+    private static Map<String, Object> readObject(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        return MAPPER.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() {
+        });
     }
 
     // ===== instruction 组 =====

@@ -77,7 +77,7 @@ cargo test -p ol-core --test print_golden_manifest
 
 ## 用例组
 
-生成器按组执行，计数以 stdout 摘要（`PrintGoldenGen 完成: math=54 model=10 ...`）为准：
+生成器按组执行，计数以 stdout 摘要（`PrintGoldenGen 完成: math=54 model=10 ... binding=20 ...`）为准：
 
 | 组 | 用例数 | 输入 | Golden | 说明 |
 | --- | --- | --- | --- | --- |
@@ -86,6 +86,7 @@ cargo test -p ol-core --test print_golden_manifest
 | `decode/xml` | 8 | `cases/decode/xml/*.xml` | `golden/decode/xml/<name>.json`（失败为字面量 `null`） | `DecodeXMLDoc.decodeXMLDoc(byte[])` |
 | `decode/json` | 12 | `cases/decode/json/*.json` | `golden/decode/json/<name>.json` | 派生 6 例（每个可解码 XML 一例）+ 手写 6 例（`invalid_json`、`empty` 等） |
 | `decode/yaml` | 11 | `cases/decode/yaml/*.yaml` | `golden/decode/yaml/<name>.json` | 派生 6 例（每个可解码 XML 一例）+ 手写 5 例（`invalid_yaml`、`scalar` 等） |
+| `binding` | 20 | `cases/binding/*.json`（`mode` + `text` + 数据/参数） | `golden/binding/<name>.json`（`{"text": "<替换结果>"}`） | `AutoPrintUtil.replaceDatasourceParameterByData`（`$P{}`）与 `replaceTableParameterByData`（`$P{}` 后 `$T{}`）：内置变量/`sysParams` 覆盖、null、标量与嵌套值 `toString`、`Date`/`BigDecimal`/`Long`、`timeFormat`、交叉占位符、表格替换与未匹配清理 |
 | `instruction` | 68 | `cases/instruction/{zpl,tspl,epl,escpos}/*.json`（每组 17 例） | `golden/instruction/<lang>/<name>.txt` | 四种生成器 `generate(...)` 输出的 UTF-8 字节原样写入 |
 | `dispatch` | 7 | `cases/dispatch/*.json` | `golden/dispatch/<name>.json`（`{"frames": ["<base64>", ...]}`） | `InstructionPrintUtil.doPrint` 逐帧发送的字节（伪 `PrintService`，不打真实打印机） |
 | `validate` | 11 | `cases/validate/*.json` | `golden/validate/<name>.json`（`{"errors": [{"model": <下标|"paper"|null>, "message": ...}]}`） | `DesignerSaveValidator.validate(panel, paper, models, paperW, paperH)`，`model` 用 `models` 下标表示 |
@@ -105,10 +106,10 @@ cargo test -p ol-core --test print_golden_manifest
 ## 时间确定性
 
 源 `AutoPrintUtil.replaceDatasourceParameterByData` 在没有 `sysParams` 覆盖时用墙钟生成
-`Date/Time/Datetime/Year/Month/Day`。生成器对**每一个** `instruction`、`dispatch` 用例强制补齐
+`Date/Time/Datetime/Year/Month/Day`。生成器对**每一个** `binding`、`instruction`、`dispatch` 用例强制补齐
 这六个键（`Date=2026-01-02`、`Time=03:04:05`、`Datetime=2026-01-02 03:04:05`、`Year=2026`、
-`Month=01`、`Day=02`），用例显式提供的值优先，经 `PrintModelUtil.pushSysParams` 在 `finally` 中清除；
-`dates_and_sysparams` 用例同时固定显式覆盖值（`Date=1999-12-31`）与 `requestTimeZone`
+`Month=01`、`Day=02`），用例显式提供的值优先，`binding` 同样经 `PrintModelUtil.pushSysParams`
+在 `finally` 中清除；`dates_and_sysparams` 用例同时固定显式覆盖值（`Date=1999-12-31`）与 `requestTimeZone`
 （`typedDatas` 中以 `java.util.TimeZone` 对象承载，取 `Asia/Shanghai`）。
 `var_text_bind` 用例的 `Date` 类型数据值由生成器以**系统默认时区**的本地时间构造，
 故要求生成与验收处于同一时区；跨时区重生成需要连同该用例一并复核。
@@ -130,6 +131,26 @@ JSON 无法表达 Java 运行时类型，`instruction`/`dispatch` 用例可用 `
 | `Null` | 忽略 | `null` |
 
 `sysParams` 为 `Map<String,String>`，经 `pushSysParams` 在数据行与内置变量之后落地，优先于二者。
+
+## binding 组
+
+`cases/binding/<name>.json` 的 schema：
+
+| 字段 | 说明 |
+| --- | --- |
+| `mode` | `datasource`（调用 `replaceDatasourceParameterByData`）或 `table`（构造 `codeText=text` 的 `PrintModel` 后调用 `replaceTableParameterByData`） |
+| `text` | 待替换文本 |
+| `datas` | 数据行数组；首行合并 `typedDatas` 后作为 `$P{}` 数据源 |
+| `typedDatas` | 同 `instruction` 组，用于承载 JSON 无法表达的 `Date`/`BigDecimal`/`Long` 等运行时类型 |
+| `params` | 参数配置数组（`{"id": ..., "timeFormat": ...}`），用于值格式化的 `timeFormat` 分支 |
+| `currentPage` / `totalPage` / `tableSort` | 内置变量入参（缺省 1） |
+| `sysParams` | 线程级系统参数覆盖（缺省时仍强制补齐六个日期变量） |
+| `tableData` | `table` 模式下的 `$T{}` 表格行数据；缺失时传 `null`（不替换也不清理 `$T{}`） |
+
+Golden 为 `{"text": "<源实现输出>"}`。`$P{}` 的交叉占位符（值中含另一占位符）在源实现中依赖
+`HashMap` 遍历顺序：`cross_reverse` 用例 Java 得 `X`、Rust 按插入序得空串，`cross_forward`
+两侧恰好一致；Java 值保留在 Golden 中，Rust 测试按插入序断言并登记 parity（见
+`docs/parity/README.md` P-61）。`cross_symmetric` 的结果与遍历顺序无关，参与逐字节比对。
 
 ## 已知源行为备注
 

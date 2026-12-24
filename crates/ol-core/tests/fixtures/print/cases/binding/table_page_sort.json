@@ -1,0 +1,9 @@
+{
+  "mode": "table",
+  "text": "$P{currentPage}/$P{totalPage}/$P{tableSort}|$T{n}",
+  "datas": [{}],
+  "tableData": {"n": 3},
+  "currentPage": 2,
+  "totalPage": 4,
+  "tableSort": 9
+}

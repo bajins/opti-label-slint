@@ -1,0 +1,8 @@
+{
+  "mode": "datasource",
+  "text": "$P{Entry}|$P{currentPage}/$P{totalPage}|$P{Page X of Y}|$P{tableSort}",
+  "datas": [{}],
+  "currentPage": 3,
+  "totalPage": 7,
+  "tableSort": 5
+}

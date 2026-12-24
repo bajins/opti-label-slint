@@ -1,0 +1,6 @@
+{
+  "mode": "datasource",
+  "text": "$P{big}",
+  "datas": [{}],
+  "typedDatas": [{"key": "big", "type": "BigDecimal", "value": "1234.500"}]
+}

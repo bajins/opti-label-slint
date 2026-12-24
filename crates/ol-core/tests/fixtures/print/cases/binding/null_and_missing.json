@@ -1,0 +1,5 @@
+{
+  "mode": "datasource",
+  "text": "[$P{n}][$P{x}]",
+  "datas": [{"n": null}]
+}

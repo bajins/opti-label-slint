@@ -1,0 +1,6 @@
+{
+  "mode": "datasource",
+  "text": "$P{d}",
+  "datas": [{}],
+  "typedDatas": [{"key": "d", "type": "Date", "value": "2026-01-02 03:04:05"}]
+}

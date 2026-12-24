@@ -1,0 +1,5 @@
+{
+  "mode": "table",
+  "text": "$P{p}|$T{t}",
+  "datas": [{"p": "P1"}]
+}
