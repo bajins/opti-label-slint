@@ -404,3 +404,53 @@ mod tspl {
         );
     }
 }
+
+mod epl {
+    use ol_core::print::context::PdfPrintContext;
+    use ol_core::print::instruction::InstructionKind;
+    use ol_core::print::instruction::epl::generate_epl;
+    use ol_core::print::instruction::generate_by_kind;
+    use ol_core::print::model::PrintPanel;
+
+    /// EPL 指令 Golden：覆盖 SIZE/PRINT、文本、条码、二维码、图形、图片、表格分页与上下文。
+    #[test]
+    fn should_match_epl_instruction_goldens_byte_for_byte() {
+        super::assert_instruction_goldens(
+            "epl",
+            generate_epl,
+            &[
+                "barcode_code128",
+                "barcode_formats",
+                "ctx_landscape_variants",
+                "dates_and_sysparams",
+                "escpos_rich",
+                "image_png",
+                "image_skip",
+                "multi_datas_pages",
+                "qrcode_levels",
+                "shapes_lines",
+                "table_basic",
+                "table_head_fix_hidden",
+                "table_need_print_skip",
+                "table_paging",
+                "text_align_multiline",
+                "text_basic",
+                "var_text_bind",
+            ],
+        );
+    }
+
+    /// `InstructionKind::Epl` 分派应接入 EPL 生成器并输出 SIZE/PRINT 包裹。
+    #[test]
+    fn should_dispatch_epl_kind_to_generator() {
+        let output = generate_by_kind(
+            InstructionKind::Epl,
+            &PrintPanel::default(),
+            &[],
+            &PdfPrintContext::create_default(),
+            &super::case_env(&serde_json::Value::Null),
+        )
+        .expect("EPL 生成器应已接入分派");
+        assert_eq!(output, "SIZE 0 mm,0 mm\nCLS\nPRINT 1\n");
+    }
+}

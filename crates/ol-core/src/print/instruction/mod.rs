@@ -13,6 +13,7 @@
 //! 设计意图：公共编排只做组件遍历、数据绑定、坐标换算与分派，不输出任何语言指令；
 //! 四种语言生成器只需实现 [`InstructionEmitter`]，从而与源模板方法模式保持一致。
 
+pub mod epl;
 pub mod tspl;
 pub mod zpl;
 
@@ -314,7 +315,7 @@ pub enum InstructionKind {
 
 /// 按指令语言分派具体生成器。
 ///
-/// 显式接缝：已接入 ZPL 与 TSPL 生成器；EPL/ESC-POS 在 Task 9–10 接入，尚未接入的语言返回
+/// 显式接缝：已接入 ZPL、TSPL 与 EPL 生成器；ESC/POS 在 Task 10 接入，尚未接入的语言返回
 /// `None`，由分派层转为内部错误，不使用 `panic!`/`unimplemented!`。Task 13 终验所有语言接入。
 ///
 /// 形参 `kind`：指令语言；
@@ -332,7 +333,8 @@ pub fn generate_by_kind(
     match kind {
         InstructionKind::Zpl => Some(zpl::generate_zpl(panel, datas, ctx, env)),
         InstructionKind::Tspl => Some(tspl::generate_tspl(panel, datas, ctx, env)),
-        InstructionKind::Epl | InstructionKind::EscPos => None,
+        InstructionKind::Epl => Some(epl::generate_epl(panel, datas, ctx, env)),
+        InstructionKind::EscPos => None,
     }
 }
 
