@@ -551,7 +551,7 @@
 - 源项目只读复核：`git -C E:\projects\opti-label status --porcelain` 在全部任务前后一致；`%TEMP%` 临时目录清理。
 - 真实/门控项：`OL_TEST_PRINTER` 的 winspool 发送、`OL_WINSPOOL_EXPECT_PRINTER` 的枚举命中；无实体打印机时记录跳过原因与替代证据。
 - 行为边界：指令生成不依赖列/行布局；TSPL `PRINT` 取 `resolveCopies`（≤0→1）、EPL 恒 1；ESC/POS 文本化；`templateFormat` 显式注册才走生成；空模板与空数据都不发送。
-- parity 登记（从 P-54 之后续写，状态 `待 P6 签收`）：XML 仅 UTF-8/解析器差异、YAML 引擎差异、Jackson 类型宽容差异、交叉占位符依赖 JVM HashMap 顺序、`printAttribute=None` 容错、JPEG/透明图像解码像素差异、Win32 枚举列表/顺序/去重差异、Winspool RAW 错误文案/作业名差异、格式注册表仅内置三格式、`PrintData` 中 Date/BigDecimal 承载策略、`floatdec` 非有限输入 IEEE 回退与 JSON 显式 null 列表归一（P-55/P-56 已登记）。P-15 更新为已接入真实 Winspool 枚举；P-37 仍由 P3c 关闭。
+- parity 登记（从 P-54 之后续写，状态 `待 P6 签收`）：XML 仅 UTF-8/解析器差异（P-57）、YAML 引擎差异（P-59）、Jackson 类型宽容差异（P-58）、交叉占位符依赖 JVM HashMap 顺序、`printAttribute=None` 容错、JPEG/透明图像解码像素差异、Win32 枚举列表/顺序/去重差异、Winspool RAW 错误文案/作业名差异、格式注册表仅内置三格式（P-60）、`PrintData` 中 Date/BigDecimal 承载策略、`floatdec` 非有限输入 IEEE 回退与 JSON 显式 null 列表归一（P-55/P-56 已登记）。P-15 更新为已接入真实 Winspool 枚举；P-37 仍由 P3c 关闭。
 - 文档：`docs/build-notes.md` 追加 P3a Golden 生成方法/环境（JDK 25、`target\classes` 与 fat jar SHA256、PowerShell 5.1 脚本）、覆盖与验收结果；`docs/specs/03-print-domain.md` 记录错误文案 `打印服务异常:` 与差异引用；`CLAUDE.md` FFI 白名单（若批准）。
 
 **验收命令：**

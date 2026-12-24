@@ -1,18 +1,24 @@
 //! P3a 打印模板解码 Golden 校验。
 //!
-//! 本文件由 XML/JSON/YAML 三组解码 Golden 共用（当前仅 XML 组）：读取仓库内
-//! `tests/fixtures/print/cases/decode/xml/*.xml`，经 `decode_xml_bytes` 解码后与
-//! `golden/decode/xml/*.json` 递归比对；Golden 为字面量 `null` 表示源实现解码失败，
+//! 本文件由 XML/JSON/YAML 三组解码 Golden 共用：读取仓库内
+//! `tests/fixtures/print/cases/decode/<格式>/*`，经对应解码器解码后与
+//! `golden/decode/<格式>/*.json` 递归比对；Golden 为字面量 `null` 表示源实现解码失败，
 //! 断言返回 `None`。同时移植源 `ClXmlFixtureDecodeTest` 与 `DecodeXMLDocNormalizeTest`
-//! 的语义断言，并覆盖默认值、非法 UTF-8 替换与 DOCTYPE/XXE 拒绝。
-//! 夹具是源实现的字节级真理来源，本测试只读不写。
+//! 的语义断言，并覆盖默认值、非法 UTF-8 替换、DOCTYPE/XXE 拒绝、JSON/YAML 容错边界、
+//! 格式注册表与内容嗅探。夹具是源实现的字节级真理来源，本测试只读不写。
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ol_core::print::decode::TemplateFormat;
+use ol_core::print::decode::decode_by_name;
+use ol_core::print::decode::decode_json;
 use ol_core::print::decode::decode_xml;
 use ol_core::print::decode::decode_xml_bytes;
+use ol_core::print::decode::decode_yaml;
+use ol_core::print::decode::is_registered_format;
 use ol_core::print::decode::px_to_mm;
+use ol_core::print::decode::sniff;
 use ol_core::print::model::PrintModel;
 use ol_core::print::model::PrintPanel;
 use serde_json::Value;
@@ -25,14 +31,23 @@ fn fixture_root() -> PathBuf {
         .join("print")
 }
 
-/// XML 解码用例目录。
-fn xml_cases_dir() -> PathBuf {
-    fixture_root().join("cases").join("decode").join("xml")
+/// 指定格式的解码用例目录。
+///
+/// 形参 `format`：格式目录名（`xml`/`json`/`yaml`）。
+fn format_cases_dir(format: &str) -> PathBuf {
+    fixture_root().join("cases").join("decode").join(format)
 }
 
-/// XML 解码 Golden 目录。
-fn xml_goldens_dir() -> PathBuf {
-    fixture_root().join("golden").join("decode").join("xml")
+/// 指定格式的解码 Golden 目录。
+///
+/// 形参 `format`：格式目录名（`xml`/`json`/`yaml`）。
+fn format_goldens_dir(format: &str) -> PathBuf {
+    fixture_root().join("golden").join("decode").join(format)
+}
+
+/// XML 解码用例目录。
+fn xml_cases_dir() -> PathBuf {
+    format_cases_dir("xml")
 }
 
 /// 列出目录下指定扩展名的文件并按路径排序。
@@ -63,6 +78,15 @@ fn read_json(path: &Path) -> Value {
         .unwrap_or_else(|error| panic!("解析 JSON 失败 {}: {error}", path.display()))
 }
 
+/// 读取指定格式的用例字节。
+///
+/// 形参 `format`：格式目录名（`xml`/`json`/`yaml`）；
+/// 形参 `name`：用例文件名（含扩展名）。
+fn read_case_bytes(format: &str, name: &str) -> Vec<u8> {
+    let path = format_cases_dir(format).join(name);
+    fs::read(&path).unwrap_or_else(|error| panic!("读取用例失败 {}: {error}", path.display()))
+}
+
 /// 读取 XML 夹具文本。
 ///
 /// 形参 `name`：夹具文件名（位于 `cases/decode/xml`）。
@@ -70,6 +94,67 @@ fn read_xml_case(name: &str) -> String {
     let path = xml_cases_dir().join(name);
     fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("读取 XML 失败 {}: {error}", path.display()))
+}
+
+/// 字节解码函数签名：输入模板字节，输出解码面板。
+type ByteDecoder = fn(&[u8]) -> Option<PrintPanel>;
+
+/// JSON 解码字节入口：先按 UTF-8 损失性解码，对齐 Java `new String(bytes, UTF_8)`。
+///
+/// 形参 `bytes`：JSON 模板字节。
+fn decode_json_bytes(bytes: &[u8]) -> Option<PrintPanel> {
+    decode_json(&String::from_utf8_lossy(bytes))
+}
+
+/// YAML 解码字节入口：先按 UTF-8 损失性解码，对齐 Java `new String(bytes, UTF_8)`。
+///
+/// 形参 `bytes`：YAML 模板字节。
+fn decode_yaml_bytes(bytes: &[u8]) -> Option<PrintPanel> {
+    decode_yaml(&String::from_utf8_lossy(bytes))
+}
+
+/// 逐用例解码并与 Golden 比对：`null` Golden 断言 `None`，其余比较 JSON 值。
+///
+/// 形参 `format`：格式目录名（`xml`/`json`/`yaml`）；
+/// 形参 `extension`：用例文件扩展名；
+/// 形参 `decode`：字节解码函数；
+/// 形参 `min_cases`：Golden 语料的最低用例数（防止目录意外清空或漏拷）。
+fn assert_format_goldens(format: &str, extension: &str, decode: ByteDecoder, min_cases: usize) {
+    let cases_dir = format_cases_dir(format);
+    let goldens_dir = format_goldens_dir(format);
+    let cases = files_with_extension(&cases_dir, extension);
+    assert!(
+        cases.len() >= min_cases,
+        "{format} 解码用例数 {} 低于 Golden 语料的最低覆盖 {min_cases}",
+        cases.len()
+    );
+    for case_path in cases {
+        let bytes = fs::read(&case_path)
+            .unwrap_or_else(|error| panic!("读取用例失败 {}: {error}", case_path.display()));
+        let file_stem = case_path
+            .file_stem()
+            .expect("用例应有文件名")
+            .to_string_lossy();
+        let golden_path = goldens_dir.join(format!("{file_stem}.json"));
+        let golden = read_json(&golden_path);
+        let actual = decode(&bytes);
+        match golden {
+            Value::Null => assert!(
+                actual.is_none(),
+                "{} 的 Golden 为 null，解码应返回 None",
+                case_path.display()
+            ),
+            expected => {
+                let panel = actual.unwrap_or_else(|| panic!("{} 应可解码", case_path.display()));
+                assert_eq!(
+                    serde_json::to_value(&panel).expect("面板应可序列化"),
+                    expected,
+                    "{} 的解码结果与 Golden 不一致",
+                    case_path.display()
+                );
+            }
+        }
+    }
 }
 
 /// 按组件类型查找首个模型。
@@ -102,40 +187,220 @@ fn count_models(panel: &PrintPanel, classify: &str) -> usize {
 
 #[test]
 fn should_match_xml_decode_goldens() {
-    let cases_dir = xml_cases_dir();
-    let goldens_dir = xml_goldens_dir();
-    let cases = files_with_extension(&cases_dir, "xml");
-    assert!(
-        cases.len() >= 8,
-        "XML 解码用例数 {} 低于 Golden 语料的最低覆盖",
-        cases.len()
+    assert_format_goldens("xml", "xml", decode_xml_bytes, 8);
+}
+
+#[test]
+fn should_match_json_decode_goldens() {
+    // 12 例：6 例由 XML 派生 + 6 例手写（空/空对象/非法/显式 null/未知字段/pager）。
+    assert_format_goldens("json", "json", decode_json_bytes, 12);
+}
+
+#[test]
+fn should_match_yaml_decode_goldens() {
+    // 11 例：6 例由 XML 派生 + 5 例手写（非法/顶层列表/标量/未知字段/全字段）。
+    assert_format_goldens("yaml", "yaml", decode_yaml_bytes, 11);
+}
+
+#[test]
+fn should_preserve_derived_properties_across_json_and_yaml() {
+    // 派生用例把 XML 解码结果经 Jackson/SnakeYAML 序列化，字段值与 XML 一致；
+    // 逐格式断言组件数、纸张、extProps/fontVAlign 的 null、isFix 与数据源列表。
+    let decoders: [(&str, &str, ByteDecoder); 2] = [
+        ("json", "json", decode_json_bytes),
+        ("yaml", "yaml", decode_yaml_bytes),
+    ];
+    for (format, extension, decode) in decoders {
+        let carr_name = format!("carr_label_temp_cl_01.{extension}");
+        let carr = decode(&read_case_bytes(format, &carr_name))
+            .unwrap_or_else(|| panic!("{format} 的 carr 派生用例应可解码"));
+        assert_eq!((carr.paper_width, carr.paper_height), (120.0, 80.0));
+        assert_eq!(carr.paper_scale, 1);
+        assert_eq!(carr.model_list.as_ref().map(Vec::len), Some(3));
+        assert_eq!(carr.model_parameter_list.as_ref().map(Vec::len), Some(71));
+        assert!(carr.datasource_list.is_none());
+        assert!(carr.query_param_list.is_none());
+        let panel = first_model(&carr, "panel");
+        assert_eq!(panel.is_fix, 0);
+        assert!(panel.ext_props.is_none());
+        assert!(panel.font_v_align.is_none());
+        let var_text = first_model(&carr, "varText");
+        assert_eq!(var_text.code_text.as_deref(), Some("$P{carr_code}"));
+        assert_eq!(var_text.pre_value.as_deref(), Some("carr_code"));
+        let qrcode = first_model(&carr, "qrcode");
+        assert_eq!(qrcode.qr_error_level.as_deref(), Some("H"));
+        assert!(qrcode.ext_props.is_none());
+        assert!(qrcode.font_v_align.is_none());
+
+        let seq_name = format!("seq_lpn_label_temp_cl_01.{extension}");
+        let seq = decode(&read_case_bytes(format, &seq_name))
+            .unwrap_or_else(|| panic!("{format} 的 seq_lpn 派生用例应可解码"));
+        assert_eq!((seq.paper_width, seq.paper_height), (60.0, 40.0));
+        assert_eq!(seq.paper_scale, 5);
+        assert_eq!(seq.model_list.as_ref().map(Vec::len), Some(38));
+        assert_eq!(count_models(&seq, "line"), 12);
+        assert_eq!(count_models(&seq, "varText"), 10);
+        assert_eq!(seq.model_parameter_list.as_ref().map(Vec::len), Some(34));
+        assert!(seq.datasource_list.is_none());
+        let panel = first_model(&seq, "panel");
+        assert_eq!(panel.is_fix, 0);
+        // seq_lpn 的全部组件在 XML 中显式 isFix="0"，派生 JSON/YAML 必须保持 0。
+        let text = first_model(&seq, "text");
+        assert_eq!(text.is_fix, 0);
+        assert!(
+            text.code_text
+                .as_deref()
+                .is_some_and(|content| content.starts_with("<div>"))
+        );
+        assert!(text.font_v_align.is_none());
+        assert!(text.ext_props.is_none());
+    }
+}
+
+#[test]
+fn should_ignore_unknown_fields_and_return_none_on_broken_or_empty() {
+    // JSON：未知字段忽略，数据源列表照常解析（datasets 缺省为空列表）。
+    let json = decode_json_bytes(&read_case_bytes("json", "unknown_fields.json"))
+        .expect("JSON 未知字段应容忍");
+    assert_eq!(json.char_set.as_deref(), Some("UTF-8"));
+    let models = json.model_list.as_ref().expect("应含 modelList");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].ext_props.as_ref().map(|map| map.len()), Some(1));
+    let datasources = json.datasource_list.as_ref().expect("应含 datasourceList");
+    assert_eq!(datasources.len(), 1);
+    assert_eq!(datasources[0].r#type.as_deref(), Some("DATABASE"));
+    assert_eq!(datasources[0].datasets.len(), 1);
+    assert!(datasources[0].datasets[0].fields.is_empty());
+    assert!(datasources[0].datasets[0].calc_fields.is_empty());
+
+    // JSON 空串、空白、非对象、标量与类型错误 → None。
+    assert!(decode_json("").is_none());
+    assert!(decode_json(" \n\t ").is_none());
+    assert!(decode_json("[]").is_none());
+    assert!(decode_json("12345").is_none());
+    assert!(decode_json("\"text\"").is_none());
+    assert!(decode_json(r#"{"gridSize": {"a": 1}}"#).is_none());
+
+    // YAML：未知字段忽略，可选字段 null 等价缺键。
+    let yaml = decode_yaml_bytes(&read_case_bytes("yaml", "unknown_fields.yaml"))
+        .expect("YAML 未知字段应容忍");
+    assert_eq!(yaml.char_set.as_deref(), Some("UTF-8"));
+    assert_eq!(yaml.model_list.as_ref().map(Vec::len), Some(1));
+    assert_eq!(yaml.model_parameter_list.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        decode_yaml("{}").map(|panel| (panel.bg_color, panel.model_list)),
+        decode_yaml("bgColor: null\nmodelList: null")
+            .map(|panel| (panel.bg_color, panel.model_list))
     );
-    for case_path in cases {
-        let bytes = fs::read(&case_path)
-            .unwrap_or_else(|error| panic!("读取用例失败 {}: {error}", case_path.display()));
-        let file_stem = case_path
-            .file_stem()
-            .expect("用例应有文件名")
-            .to_string_lossy();
-        let golden_path = goldens_dir.join(format!("{file_stem}.json"));
-        let golden = read_json(&golden_path);
-        let actual = decode_xml_bytes(&bytes);
-        match golden {
-            Value::Null => assert!(
-                actual.is_none(),
-                "{} 的 Golden 为 null，解码应返回 None",
-                case_path.display()
-            ),
-            expected => {
-                let panel = actual.unwrap_or_else(|| panic!("{} 应可解码", case_path.display()));
-                assert_eq!(
-                    serde_json::to_value(&panel).expect("面板应可序列化"),
-                    expected,
-                    "{} 的解码结果与 Golden 不一致",
-                    case_path.display()
-                );
-            }
-        }
+    // YAML 顶层非映射（列表/标量）、空文本、空白与注释文档 → None。
+    assert!(decode_yaml_bytes(&read_case_bytes("yaml", "non_mapping.yaml")).is_none());
+    assert!(decode_yaml_bytes(&read_case_bytes("yaml", "scalar.yaml")).is_none());
+    assert!(decode_yaml("").is_none());
+    assert!(decode_yaml(" \n\t ").is_none());
+    assert!(decode_yaml("# 只有注释\n").is_none());
+}
+
+#[test]
+fn should_sniff_formats_with_java_trim_semantics() {
+    assert_eq!(sniff(b""), TemplateFormat::Yaml);
+    assert_eq!(sniff(b" \t\r\n"), TemplateFormat::Yaml);
+    assert_eq!(sniff(b"<model/>"), TemplateFormat::Xml);
+    assert_eq!(sniff(b" \t<model/>"), TemplateFormat::Xml);
+    assert_eq!(sniff(br#"{"charSet": "UTF-8"}"#), TemplateFormat::Json);
+    assert_eq!(sniff(b"[1, 2]"), TemplateFormat::Json);
+    assert_eq!(sniff(b"charSet: UTF-8"), TemplateFormat::Yaml);
+    // Java String.trim 去掉 <= U+0020：SOH 前导被去掉后按 XML 嗅探。
+    assert_eq!(sniff("\u{0001}<model/>".as_bytes()), TemplateFormat::Xml);
+    // U+3000 全角空格不属于 Java trim 范围，首字符即非 `<`/`{`/`[` → YAML。
+    assert_eq!(sniff("\u{3000}<model/>".as_bytes()), TemplateFormat::Yaml);
+    // 仅由控制字符/空白组成的输入 trim 后为空 → YAML。
+    assert_eq!(
+        sniff("\u{0001}\u{001F} \t".as_bytes()),
+        TemplateFormat::Yaml
+    );
+}
+
+#[test]
+fn should_register_lookup_and_decode_by_name() {
+    // 三种内置格式可按名解码，结果与直接解码一致。
+    for (format, name) in [
+        ("xml", "minimal_text.xml"),
+        ("json", "minimal_text.json"),
+        ("yaml", "minimal_text.yaml"),
+    ] {
+        let bytes = read_case_bytes(format, name);
+        let by_name =
+            decode_by_name(format, &bytes).unwrap_or_else(|| panic!("{format} 应按注册名解码成功"));
+        let direct = match format {
+            "xml" => decode_xml_bytes(&bytes),
+            "json" => decode_json_bytes(&bytes),
+            _ => decode_yaml_bytes(&bytes),
+        };
+        assert_eq!(Some(by_name), direct, "{format} 的按名解码应与直接解码一致");
+        assert!(is_registered_format(format));
+    }
+
+    // 未注册、空串与大小写不匹配 → None（对齐源 Map.get(format) 精确匹配）。
+    let json = read_case_bytes("json", "minimal_text.json");
+    assert!(decode_by_name("JSON", &json).is_none());
+    assert!(decode_by_name("", &json).is_none());
+    assert!(decode_by_name("rdlx", &json).is_none());
+    assert!(!is_registered_format("JSON"));
+    assert!(!is_registered_format(""));
+
+    // 分派不嗅探：JSON 内容按 xml 解码必须失败；若走 sniff 会被改成 json 并成功。
+    assert!(decode_by_name("xml", br#"{"charSet":"UTF-8"}"#).is_none());
+    // YAML 语法本身接受 JSON 流映射，按 yaml 分派可正常得到字段（非嗅探结果）。
+    assert_eq!(
+        decode_by_name("yaml", br#"{"charSet":"UTF-8"}"#).and_then(|panel| panel.char_set),
+        Some("UTF-8".to_owned())
+    );
+
+    // 三种格式统一 UTF-8 lossy（对齐 Java new String(bytes, UTF_8)）。
+    let lossy = decode_by_name("json", b"{\"charSet\":\"\xFF\"}").expect("非法 UTF-8 应替换");
+    assert_eq!(lossy.char_set.as_deref(), Some("\u{FFFD}"));
+}
+
+#[test]
+fn should_match_json_decoder_nulls_and_type_coercions() {
+    // 显式 null 与缺键：可选字段保持 None，列表字段保持显式空列表。
+    let panel = decode_json_bytes(&read_case_bytes("json", "nulls_and_missing.json"))
+        .expect("显式 null 应可解码");
+    assert_eq!(panel.bg_color, None);
+    assert_eq!((panel.paper_width, panel.paper_height), (0.0, 0.0));
+    assert!(panel.print_attribute.is_none());
+    assert!(panel.model_list.is_none());
+    assert_eq!(panel.model_parameter_list, Some(Vec::new()));
+    assert!(panel.datasource_list.is_none());
+    assert!(panel.query_param_list.is_none());
+    assert!(panel.table_not_print_height.is_none());
+
+    // 空对象全部取模型默认值（Golden empty_object.json 的期望）。
+    let empty =
+        decode_json_bytes(&read_case_bytes("json", "empty_object.json")).expect("空对象应可解码");
+    assert_eq!(empty, PrintPanel::default());
+
+    // P-58：Jackson 3 接受字符串↔数字/布尔等宽容转换，serde_json 严格拒绝 → None。
+    for coerced in [
+        r#"{"gridSize": "5"}"#,
+        r#"{"paperWidth": "12.5"}"#,
+        r#"{"charSet": 123}"#,
+        r#"{"modelList": [{"border": 1}]}"#,
+        r#"{"modelList": [{"zIndex": 7.9}]}"#,
+    ] {
+        assert!(
+            decode_json(coerced).is_none(),
+            "Jackson 宽容形态不应被 serde_json 接受: {coerced}"
+        );
+    }
+
+    // 双方都拒绝：对象→字符串、布尔→整数、显式 null→未容错的基本类型。
+    for rejected in [
+        r#"{"charSet": {"a": 1}}"#,
+        r#"{"gridSize": true}"#,
+        r#"{"gridSize": null}"#,
+    ] {
+        assert!(decode_json(rejected).is_none(), "应拒绝: {rejected}");
     }
 }
 
