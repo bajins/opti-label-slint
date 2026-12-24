@@ -69,3 +69,7 @@
 | P-63 | `text` 组件 5 码元前缀截断落在 UTF-16 代理对中间时，Rust 回退到该字符起始边界（保留完整字符）并告警；Java `substring(5)` 保留孤立代理，最终编码显示为 `?`（与 P-12 同类） | 语言字符串表示差异；仅影响非 BMP 前缀文本 | 待 P6 签收 |
 | P-64 | 日期格式化仅支持 `javacompat::datetime` 的 java.time 模式子集：参数 `timeFormat`、内置日期变量与 `format_date_for_param` 遇到不支持的 Java 模式字母时回退原串/缺省格式并告警（源 `DateTimeFormatter` 支持完整模式） | 模式引擎子集差异；Golden 覆盖模板常用模式 | 待 P6 签收 |
 | P-65 | 非表格动态组件（`barcode/qrcode/varText/dynImage`）的 `codeText` 为 `null` 时，Rust 按空串处理并输出空内容；源 `resolveCodeText` 虽先把局部变量归一为空串，却仍把 `model` 传入 `replaceDatasourceParameterByData` 重新读取 `null`，在内置占位符遍历时对 `null` 调用 `contains` 抛 NPE（表格路径源已显式归一为空串，无差异） | 畸形模板容错差异：源崩溃、Rust 降级为空内容 | 待 P6 签收 |
+| P-66 | 指令编排读取边距时源 `leftMargin/topMargin` 直接调用 `panel.getPrintAttribute().getPrintLeftMargin()`，`printAttribute` 为 null 时抛 NPE；Rust 侧 `printAttribute` 为 `None` 时边距按 0 并告警（`Some` 且字段 null 仍按源视为 0），不 panic、不抛错 | 新增容错：缺 `printAttribute` 的畸形模板源崩溃、Rust 按 0 边距输出 | 待 P6 签收 |
+| P-67 | 指令分派仅接收内存模板字节；源 `InstructionPrintUtil.readTemplate` 的 `tempPath` 文件回退（`BufferedReader.readLine` 逐行拼接并丢弃换行）不在 P3a 分派范围，由 P3c Provider 按源补齐 | 阶段范围：文件读取属于 Provider/队列层，内存字节路径与源 `tempDataByte` 分支一致 | 待 P6 签收 |
+| P-68 | `plan::parse_float_safely`（表格 `preValue` 表头高度）在 `java_is_blank` 检查后经 `java_trim` 去除首尾 `<= U+0020` 空白、接受 `f/F/d/D` 后缀再交 Rust `f32` 解析；不接受 Java `Float.parseFloat` 的十六进制浮点与 Unicode 数字（与 P-57 XML 属性解析同口径） | 解析器实现差异；模板 `preValue` 为普通十进制表头高度，Golden 不受影响 | 待 P6 签收 |
+| P-69 | `printTableDatas` 数组元素非对象时源按 `List<Map>` 强转，访问到该行会抛类型转换异常；Rust 将非对象元素归一为空行（畸形模板容错，不 panic） | 畸形模板容错差异：源崩溃、Rust 降级为空行 | 待 P6 签收 |

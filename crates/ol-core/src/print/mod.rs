@@ -6,4 +6,7 @@
 pub mod context;
 pub mod data;
 pub mod decode;
+pub mod dispatch;
+pub mod instruction;
 pub mod model;
+pub mod plan;

@@ -4794,6 +4794,7 @@ dependencies = [
  "flate2",
  "fs2",
  "hex",
+ "image",
  "network-interface",
  "pcre2",
  "r2d2",
