@@ -298,6 +298,13 @@ mod tests {
                 .expect("非法 UTF-8 应按 lossy 解码发送");
         assert_eq!(frames, vec!["x\u{FFFD}y".as_bytes().to_vec()]);
 
+        // 代理区序列 ED A0 80：Rust 逐非法字节替换为 3 个 U+FFFD；Java 将整个畸形序列
+        // 替换为 1 个 U+FFFD（替换粒度差异登记于 docs/parity/README.md P-71）。
+        let frames =
+            render_instruction_frames(kind, None, b"\xED\xA0\x80", &[PrintData::new()], &ctx, &env)
+                .expect("代理区字节应按 lossy 解码发送");
+        assert_eq!(frames, vec!["\u{FFFD}\u{FFFD}\u{FFFD}".as_bytes().to_vec()]);
+
         // 按数据行条目顺序依次字面量替换：前键值中的占位符可被后键展开，反之不回扫。
         let forward = data(vec![("a", json!("#b#")), ("b", json!("X"))]);
         let frames = render_instruction_frames(kind, None, b"#a#", &[forward], &ctx, &env)

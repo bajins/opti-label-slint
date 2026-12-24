@@ -662,13 +662,10 @@ fn emit_table_segment<E: InstructionEmitter + ?Sized>(
             header_h_dot,
             BorderType::FourLine,
         );
-        let header_row = if segment.table_row_start < total_rows {
-            rows.get(segment.table_row_start)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            PrintData::new()
-        };
+        let header_row = rows
+            .get(segment.table_row_start)
+            .cloned()
+            .unwrap_or_default();
         let data_map = extract_print_data(data_object);
         for &header_index in &groups.header {
             if let Some(header_model) = models.get(header_index) {
@@ -908,9 +905,12 @@ pub fn decode_base64_image(data: &str) -> Option<DynamicImage> {
 
 /// 将图片最近邻缩放到目标尺寸并转为单色位图字节（每像素 1 bit，黑色=1，MSB 优先）。
 ///
-/// 目标尺寸按 `max(1, target_w) × max(1, target_h)` 取整；源像素取 `floor(x * src / dst)`，
-/// 与 Java `Graphics2D` 最近邻插值的块复制行为一致。灰度按 `getRGB` 的 RGB 通道均值取整，
-/// 小于 128 视为黑色；透明通道按 RGB 通道取值（测试使用不透明 PNG）。
+/// 目标尺寸按 `max(1, target_w) × max(1, target_h)` 取整；源像素按目标像素中心采样
+/// `src = floor((x + 0.5) * src / dst)`，与 Java2D `Graphics2D.drawImage` 的
+/// `NEAREST_NEIGHBOR` 行为一致（JDK 25 实测：3→2 取源 0、2，2→1 取源 1，2→3 取 0、1、1）。
+/// 空源图（任一维为 0）直接返回空字节与 `bytesPerRow = 0`，不访问像素、不 panic。
+/// 灰度按 `getRGB` 的 RGB 通道均值取整，小于 128 视为黑色；透明通道按 RGB 通道取值
+/// （测试使用不透明 PNG）。
 ///
 /// 形参 `img`：原始图片；
 /// 形参 `target_w`：目标宽度（坐标单位）；
@@ -920,15 +920,19 @@ pub fn scale_to_mono_hex(img: &DynamicImage, target_w: i32, target_h: i32) -> (V
     let target_w = target_w.max(1) as u32;
     let target_h = target_h.max(1) as u32;
     let rgb = img.to_rgb8();
-    let src_w = rgb.width().max(1);
-    let src_h = rgb.height().max(1);
+    let src_w = rgb.width();
+    let src_h = rgb.height();
+    if src_w == 0 || src_h == 0 {
+        return (Vec::new(), 0);
+    }
     let bytes_per_row = (target_w as usize).div_ceil(8);
     let mut bytes = vec![0u8; bytes_per_row * target_h as usize];
     for y in 0..target_h {
-        let src_y = ((u64::from(y) * u64::from(src_h)) / u64::from(target_h))
+        // 目标像素中心采样：src = floor((2*y + 1) * src_h / (2 * target_h))。
+        let src_y = ((2 * u64::from(y) + 1) * u64::from(src_h) / (2 * u64::from(target_h)))
             .min(u64::from(src_h - 1)) as u32;
         for x in 0..target_w {
-            let src_x = ((u64::from(x) * u64::from(src_w)) / u64::from(target_w))
+            let src_x = ((2 * u64::from(x) + 1) * u64::from(src_w) / (2 * u64::from(target_w)))
                 .min(u64::from(src_w - 1)) as u32;
             let pixel = rgb.get_pixel(src_x, src_y);
             let gray = (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])) / 3;
@@ -2228,9 +2232,44 @@ mod tests {
         assert_eq!(bpr, 2);
         assert_eq!(bytes, vec![0xF8, 0x00, 0x07, 0xC0]);
 
-        // 目标尺寸 0 按 1 处理。
+        // 目标尺寸 0 按 1 处理；2→1 中心采样取源 (1,1)（黑）。
         let (bytes, bpr) = scale_to_mono_hex(&decoded, 0, 0);
         assert_eq!(bpr, 1);
         assert_eq!(bytes, vec![0x80]);
+
+        // 区分性向量（Java2D 中心采样）：
+        // 2→1 取源 x=1（白）→ 0x00；块采样取 x=0（黑）会得到 0x80。
+        let mut row = RgbImage::new(2, 1);
+        row.put_pixel(0, 0, Rgb([0, 0, 0]));
+        row.put_pixel(1, 0, Rgb([255, 255, 255]));
+        let row = DynamicImage::ImageRgb8(row);
+        assert_eq!(scale_to_mono_hex(&row, 1, 1), (vec![0x00], 1));
+
+        // 3→2 取源 x=0、2（均黑）→ 0b1100_0000；块采样取 0、1 会得到 0x80。
+        let mut row = RgbImage::new(3, 1);
+        row.put_pixel(0, 0, Rgb([0, 0, 0]));
+        row.put_pixel(1, 0, Rgb([255, 255, 255]));
+        row.put_pixel(2, 0, Rgb([0, 0, 0]));
+        let row = DynamicImage::ImageRgb8(row);
+        assert_eq!(scale_to_mono_hex(&row, 2, 1), (vec![0xC0], 1));
+
+        // 2→3 放大取源 0、1、1（黑、白、白）→ 仅 x=0 置位 0x80。
+        let mut row = RgbImage::new(2, 1);
+        row.put_pixel(0, 0, Rgb([0, 0, 0]));
+        row.put_pixel(1, 0, Rgb([255, 255, 255]));
+        let row = DynamicImage::ImageRgb8(row);
+        assert_eq!(scale_to_mono_hex(&row, 3, 1), (vec![0x80], 1));
+
+        // 纵向同样按中心采样：3→2 取源 y=0、2（均黑）→ 两行 0x80。
+        let mut column = RgbImage::new(1, 3);
+        column.put_pixel(0, 0, Rgb([0, 0, 0]));
+        column.put_pixel(0, 1, Rgb([255, 255, 255]));
+        column.put_pixel(0, 2, Rgb([0, 0, 0]));
+        let column = DynamicImage::ImageRgb8(column);
+        assert_eq!(scale_to_mono_hex(&column, 1, 2), (vec![0x80, 0x80], 1));
+
+        // 0 维源图早退：返回空字节与 bytesPerRow=0，不 panic。
+        let empty = DynamicImage::ImageRgb8(RgbImage::new(0, 0));
+        assert_eq!(scale_to_mono_hex(&empty, 4, 4), (Vec::new(), 0));
     }
 }

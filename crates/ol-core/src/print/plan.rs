@@ -144,8 +144,8 @@ pub fn group_components(panel: &PrintPanel) -> ComponentGroups {
     let mut header = Vec::new();
     let mut other = Vec::new();
     for (index, model) in models.iter().enumerate() {
-        let is_table = Some(index) == table || model.classify.as_deref() == Some("table");
-        if is_table || model.in_table {
+        // table 索引由 classify 查找得出，classify 检查同时覆盖首个 table 与后续 table。
+        if model.classify.as_deref() == Some("table") || model.in_table {
             continue;
         }
         let in_header_region = table_geometry.is_some_and(|(top, header_height, left, right)| {
