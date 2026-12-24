@@ -14,6 +14,7 @@
 //! 四种语言生成器只需实现 [`InstructionEmitter`]，从而与源模板方法模式保持一致。
 
 pub mod epl;
+pub mod escpos;
 pub mod tspl;
 pub mod zpl;
 
@@ -315,8 +316,8 @@ pub enum InstructionKind {
 
 /// 按指令语言分派具体生成器。
 ///
-/// 显式接缝：已接入 ZPL、TSPL 与 EPL 生成器；ESC/POS 在 Task 10 接入，尚未接入的语言返回
-/// `None`，由分派层转为内部错误，不使用 `panic!`/`unimplemented!`。Task 13 终验所有语言接入。
+/// 显式接缝：ZPL、TSPL、EPL 与 ESC/POS 四种语言均已接入；保留 `Option` 返回以便未来
+/// 新增语言时由分派层转为内部错误，不使用 `panic!`/`unimplemented!`。
 ///
 /// 形参 `kind`：指令语言；
 /// 形参 `panel`：已解码的模板面板；
@@ -334,7 +335,7 @@ pub fn generate_by_kind(
         InstructionKind::Zpl => Some(zpl::generate_zpl(panel, datas, ctx, env)),
         InstructionKind::Tspl => Some(tspl::generate_tspl(panel, datas, ctx, env)),
         InstructionKind::Epl => Some(epl::generate_epl(panel, datas, ctx, env)),
-        InstructionKind::EscPos => None,
+        InstructionKind::EscPos => Some(escpos::generate_escpos(panel, datas, ctx, env)),
     }
 }
 

@@ -1,6 +1,6 @@
 //! P3a 打印指令生成器 Golden 校验：各语言指令文本逐字节对齐源生成器。
 //!
-//! 本文件按指令语言分模块（`zpl`，后续追加 `tspl`/`epl`/`escpos`），共用夹具读取、
+//! 本文件按指令语言分模块（`zpl`/`tspl`/`epl`/`escpos`），共用夹具读取、
 //! 面板反序列化、`typedDatas` 合并、上下文与固定指令环境构造辅助：读取仓库内
 //! `cases/instruction/<lang>/*.json`，调用对应语言生成器后与 `golden/instruction/<lang>/<name>.txt`
 //! 的 UTF-8 原始字节逐字节比对。夹具是源实现的字节级真理来源，本测试只读不写。
@@ -16,6 +16,9 @@ use ol_core::print::context::InstructionEnv;
 use ol_core::print::context::PageOrientation;
 use ol_core::print::context::PdfPrintContext;
 use ol_core::print::data::PrintData;
+use ol_core::print::instruction::InstructionKind;
+use ol_core::print::instruction::generate_by_kind;
+use ol_core::print::model::PrintModel;
 use ol_core::print::model::PrintPanel;
 use serde_json::Value;
 
@@ -256,6 +259,88 @@ fn assert_instruction_goldens(lang: &str, generate: InstructionGenerate, require
     }
 }
 
+/// 四语言静态组件分派：`staticBarcode`/`staticQrcode` 不参与 `$P{}`/`$T{}` 绑定，
+/// 动态 `barcode`/`qrcode` 正常完成替换。
+#[test]
+fn should_dispatch_static_components_in_all_languages() {
+    let code_model = |classify: &str, code_text: &str, top: i32| -> PrintModel {
+        let code_format = if classify.contains("Qrcode") {
+            "QR_CODE"
+        } else {
+            "CODE_128"
+        };
+        PrintModel {
+            classify: Some(classify.to_owned()),
+            code_text: Some(code_text.to_owned()),
+            left: 10,
+            top,
+            width: 20,
+            height: 10,
+            code_format: Some(code_format.to_owned()),
+            ..PrintModel::default()
+        }
+    };
+    let panel = PrintPanel {
+        model_list: Some(vec![
+            code_model("barcode", "$P{code}", 10),
+            code_model("staticBarcode", "$P{code}/$T{col}", 20),
+            code_model("qrcode", "$P{qr}", 30),
+            code_model("staticQrcode", "$P{qr}/$T{col}", 40),
+        ]),
+        ..PrintPanel::default()
+    };
+    let mut row = PrintData::new();
+    row.insert("code".to_owned(), Value::String("DYN-CODE".to_owned()));
+    row.insert("qr".to_owned(), Value::String("DYN-QR".to_owned()));
+    let rows = [row];
+    let ctx = PdfPrintContext::create_default();
+    let env = case_env(&Value::Null);
+
+    for kind in [
+        InstructionKind::Zpl,
+        InstructionKind::Tspl,
+        InstructionKind::Epl,
+        InstructionKind::EscPos,
+    ] {
+        let output = generate_by_kind(kind, &panel, &rows, &ctx, &env)
+            .unwrap_or_else(|| panic!("{kind:?} 生成器应已接入分派"));
+        assert!(
+            output.contains("DYN-CODE"),
+            "{kind:?} 动态 barcode 应替换 $P{{code}}：\n{output}"
+        );
+        assert!(
+            output.contains("DYN-QR"),
+            "{kind:?} 动态 qrcode 应替换 $P{{qr}}：\n{output}"
+        );
+        let static_barcode_lines: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("$P{code}/$T{col}"))
+            .collect();
+        assert_eq!(
+            static_barcode_lines.len(),
+            1,
+            "{kind:?} staticBarcode 应原样保留占位符：\n{output}"
+        );
+        assert!(
+            !static_barcode_lines[0].contains("DYN-CODE"),
+            "{kind:?} staticBarcode 不应绑定数据：\n{output}"
+        );
+        let static_qrcode_lines: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("$P{qr}/$T{col}"))
+            .collect();
+        assert_eq!(
+            static_qrcode_lines.len(),
+            1,
+            "{kind:?} staticQrcode 应原样保留占位符：\n{output}"
+        );
+        assert!(
+            !static_qrcode_lines[0].contains("DYN-QR"),
+            "{kind:?} staticQrcode 不应绑定数据：\n{output}"
+        );
+    }
+}
+
 mod zpl {
     use chrono::NaiveDate;
     use ol_core::print::context::InstructionEnv;
@@ -452,5 +537,55 @@ mod epl {
         )
         .expect("EPL 生成器应已接入分派");
         assert_eq!(output, "SIZE 0 mm,0 mm\nCLS\nPRINT 1\n");
+    }
+}
+
+mod escpos {
+    use ol_core::print::context::PdfPrintContext;
+    use ol_core::print::instruction::InstructionKind;
+    use ol_core::print::instruction::escpos::generate_escpos;
+    use ol_core::print::instruction::generate_by_kind;
+    use ol_core::print::model::PrintPanel;
+
+    /// ESC/POS 指令 Golden：覆盖头尾、文本、条码、二维码、图形、图片、表格分页与上下文。
+    #[test]
+    fn should_match_escpos_instruction_goldens_byte_for_byte() {
+        super::assert_instruction_goldens(
+            "escpos",
+            generate_escpos,
+            &[
+                "barcode_code128",
+                "barcode_formats",
+                "ctx_landscape_variants",
+                "dates_and_sysparams",
+                "escpos_rich",
+                "image_png",
+                "image_skip",
+                "multi_datas_pages",
+                "qrcode_levels",
+                "shapes_lines",
+                "table_basic",
+                "table_head_fix_hidden",
+                "table_need_print_skip",
+                "table_paging",
+                "text_align_multiline",
+                "text_basic",
+                "var_text_bind",
+            ],
+        );
+    }
+
+    /// `InstructionKind::EscPos` 分派应接入 ESC/POS 生成器并输出可读标记包裹。
+    #[test]
+    fn should_dispatch_escpos_kind_to_generator() {
+        let output = generate_by_kind(
+            InstructionKind::EscPos,
+            &PrintPanel::default(),
+            &[],
+            &PdfPrintContext::create_default(),
+            &super::case_env(&serde_json::Value::Null),
+        )
+        .expect("ESC/POS 生成器应已接入分派");
+        assert_eq!(output, "ESC @\nESC d 1\n");
     }
 }
