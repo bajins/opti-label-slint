@@ -372,3 +372,35 @@ mod zpl {
         );
     }
 }
+
+mod tspl {
+    use ol_core::print::instruction::tspl::generate_tspl;
+
+    /// TSPL 指令 Golden：覆盖 SIZE/PRINT、文本、条码、二维码、图形、图片、表格分页与上下文。
+    #[test]
+    fn should_match_tspl_instruction_goldens_byte_for_byte() {
+        super::assert_instruction_goldens(
+            "tspl",
+            generate_tspl,
+            &[
+                "barcode_code128",
+                "barcode_formats",
+                "ctx_landscape_variants",
+                "dates_and_sysparams",
+                "escpos_rich",
+                "image_png",
+                "image_skip",
+                "multi_datas_pages",
+                "qrcode_levels",
+                "shapes_lines",
+                "table_basic",
+                "table_head_fix_hidden",
+                "table_need_print_skip",
+                "table_paging",
+                "text_align_multiline",
+                "text_basic",
+                "var_text_bind",
+            ],
+        );
+    }
+}
