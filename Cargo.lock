@@ -4799,6 +4799,7 @@ dependencies = [
  "r2d2",
  "r2d2_sqlite",
  "rand 0.10.5",
+ "roxmltree",
  "rsa",
  "rusqlite",
  "rust_xlsxwriter",

@@ -4,4 +4,5 @@
 //! 随后续任务加入。
 
 pub mod context;
+pub mod decode;
 pub mod model;
