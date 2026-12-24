@@ -2,7 +2,7 @@
 //!
 //! 本模块保持纯逻辑与数据层，不依赖 Slint 或 Windows API：`decode` 解析 XML/JSON/YAML，
 //! `data` 完成 `$P{}`/`$T{}` 绑定，`plan` 生成表格分页计划，`instruction` 提供公共编排与
-//! 四语言生成器接缝，`dispatch` 负责显式格式/占位符分派与帧发送；模板保存前校验在后续任务加入。
+//! 四语言生成器接缝，`dispatch` 负责显式格式/占位符分派与帧发送，`validate` 负责模板保存前校验。
 
 pub mod context;
 pub mod data;
@@ -11,3 +11,4 @@ pub mod dispatch;
 pub mod instruction;
 pub mod model;
 pub mod plan;
+pub mod validate;
