@@ -99,7 +99,7 @@ mod tests {
         // serde_json 对未标注容错的基元字段同样失败。
         assert!(decode_json(r#"{"gridSize": null}"#).is_none());
         assert!(decode_json(r#"{"modelList": [{"zIndex": null}]}"#).is_none());
-        // isFix 是模型层的显式容错（null→0），属已知差异（P-56/P-58）。
+        // isFix 是模型层的显式容错（null→0），属已知差异（P-58）。
         let panel =
             decode_json(r#"{"modelList": [{"isFix": null}]}"#).expect("isFix null 应容错为 0");
         assert_eq!(

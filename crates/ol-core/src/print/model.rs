@@ -15,12 +15,13 @@ use serde::Serialize;
 
 use crate::javacompat::str::java_is_blank;
 
-/// 反序列化基本类型：JSON `null` 归一为该类型的默认值。
+/// 反序列化基本类型：JSON/YAML `null` 归一为该类型的默认值。
 ///
-/// 对齐 Jackson 对 primitive 字段 `null → 0/false` 的默认行为（如 `isFix: null` 解为 0）；
-/// 缺省键由结构体级 `#[serde(default)]` 处理。
+/// 这是模型层的显式容错（`isFix: null` 解为 0）；Jackson 3 默认
+/// `FAIL_ON_NULL_FOR_PRIMITIVES=true`，会把 `null`→primitive 视为错误，差异登记于
+/// `docs/parity/README.md`（P-58）。缺省键由结构体级 `#[serde(default)]` 处理。
 ///
-/// 形参 `deserializer`：待读取的 JSON 反序列化器。
+/// 形参 `deserializer`：待读取的反序列化器。
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
