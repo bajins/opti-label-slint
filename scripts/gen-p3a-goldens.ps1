@@ -98,8 +98,7 @@ function Remove-Tree {
 
 function Get-ManifestMap {
     param(
-        [string]$ManifestFile,
-        [string]$GoldenRoot
+        [string]$ManifestFile
     )
     $map = @{}
     foreach ($line in (Get-Content -LiteralPath $ManifestFile -Encoding UTF8)) {
@@ -248,7 +247,7 @@ try {
         Assert-TreeEqual -Label '派生 cases 树' -Expected $repoCaseHashes -Actual $runCaseHashes
         $repoGoldenHashes = Get-TreeHashes -Root $OutDir
         Assert-TreeEqual -Label 'golden 树' -Expected $hash1 -Actual $repoGoldenHashes
-        $manifestMap = Get-ManifestMap -ManifestFile $manifestPath -GoldenRoot $OutDir
+        $manifestMap = Get-ManifestMap -ManifestFile $manifestPath
         Assert-TreeEqual -Label 'MANIFEST 与 golden' -Expected $hash1 -Actual $manifestMap
         Write-Host 'VERIFY PASS: golden、派生 cases、MANIFEST 全部一致（未改写仓库文件）'
     } else {

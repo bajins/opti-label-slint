@@ -30,9 +30,23 @@
 
 - JDK：`javac 25.0.5.1` / `java 25.0.5.1`（LTS）。
 - 依赖：从 fat jar 的 `BOOT-INF/lib` 解压的 137 个 jar，平铺到 `%TEMP%` 的临时目录后作为 classpath
-  （不使用 fat jar 的应用类）。关键依赖版本：jackson-databind 3.1.8、jackson-core 3.1.8、
-  jackson-annotations 2.21、dom4j 2.2.0、snakeyaml 2.7、commons-lang3 3.22.0、slf4j-api 2.0.20、
-  pdfbox 3.0.8、spring-web / spring-core 7.1.0。
+  （不使用 fat jar 的应用类）。137 个 jar 的集合由上表 fat jar 的 SHA256 唯一确定（fat jar 内容不变则
+  依赖集合不变），不单独固化逐项清单；核对 SHA256 后可用下列命令复现枚举（`<source>` 为源项目根目录）：
+
+  ```powershell
+  # 系统 tar 可直接读取 zip 格式的 fat jar
+  & C:\Windows\System32\tar.exe -tf '<source>\target\opti-label-1.0.0-shaded.jar' |
+      Select-String '^BOOT-INF/lib/[^/]+\.jar$'
+
+  # tar 不可用时改用 .NET ZipFile
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::OpenRead('<source>\target\opti-label-1.0.0-shaded.jar').Entries |
+      Where-Object { $_.FullName -match '^BOOT-INF/lib/[^/]+\.jar$' } |
+      ForEach-Object { $_.FullName } | Sort-Object
+  ```
+
+  关键依赖版本：jackson-databind 3.1.8、jackson-core 3.1.8、jackson-annotations 2.21、dom4j 2.2.0、
+  snakeyaml 2.7、commons-lang3 3.22.0、slf4j-api 2.0.20、pdfbox 3.0.8、spring-web / spring-core 7.1.0。
 - 生成器：`tools/java-golden/PrintGoldenGen.java`（默认包，UTF-8 无 BOM，中文注释）。
 
 ## 复现命令
@@ -70,8 +84,8 @@ cargo test -p ol-core --test print_golden_manifest
 | `math` | 54 | `cases/math/*.json`（`op` + 字符串 `args`） | `golden/math/<name>.json`（`{"result": ...}` 或除零 `{"error": "除数不能为0"}`） | `BigDecimalUtil.add/sub/mul/div/round`、`Float/Double.toString`、`Math.round(float)` |
 | `model` | 10 | `cases/model/*.json`（`sample`） | `golden/model/<sample>.json` | 默认对象与全字段对象的 Jackson 序列化（null 保留、基本类型 0/false、列表 `[]`） |
 | `decode/xml` | 8 | `cases/decode/xml/*.xml` | `golden/decode/xml/<name>.json`（失败为字面量 `null`） | `DecodeXMLDoc.decodeXMLDoc(byte[])` |
-| `decode/json` | 12 | `cases/decode/json/*.json` | `golden/decode/json/<name>.json` | 派生 2 例 + 手写 5 例 + `invalid_json`/`empty`（另有 3 个派生文件与其它组共用命名） |
-| `decode/yaml` | 11 | `cases/decode/yaml/*.yaml` | `golden/decode/yaml/<name>.json` | 派生 2 例 + 手写 5 例 |
+| `decode/json` | 12 | `cases/decode/json/*.json` | `golden/decode/json/<name>.json` | 派生 6 例（每个可解码 XML 一例）+ 手写 6 例（`invalid_json`、`empty` 等） |
+| `decode/yaml` | 11 | `cases/decode/yaml/*.yaml` | `golden/decode/yaml/<name>.json` | 派生 6 例（每个可解码 XML 一例）+ 手写 5 例（`invalid_yaml`、`scalar` 等） |
 | `instruction` | 68 | `cases/instruction/{zpl,tspl,epl,escpos}/*.json`（每组 17 例） | `golden/instruction/<lang>/<name>.txt` | 四种生成器 `generate(...)` 输出的 UTF-8 字节原样写入 |
 | `dispatch` | 7 | `cases/dispatch/*.json` | `golden/dispatch/<name>.json`（`{"frames": ["<base64>", ...]}`） | `InstructionPrintUtil.doPrint` 逐帧发送的字节（伪 `PrintService`，不打真实打印机） |
 | `validate` | 11 | `cases/validate/*.json` | `golden/validate/<name>.json`（`{"errors": [{"model": <下标|"paper"|null>, "message": ...}]}`） | `DesignerSaveValidator.validate(panel, paper, models, paperW, paperH)`，`model` 用 `models` 下标表示 |
@@ -121,5 +135,5 @@ JSON 无法表达 Java 运行时类型，`instruction`/`dispatch` 用例可用 `
 
 - `div(x, 0)` 抛 `IllegalArgumentException("除数不能为0")`，Golden 记录为 `{"error": "除数不能为0"}`。
 - 带 `<!DOCTYPE>`（含外部实体声明）的 XML 被安全解析配置拒绝，Golden 为 `null`。
-- `instruction` 用例中出现 `<image>` 组件时，图片按 base64 解码失败仅静默跳过（对齐源 `warn` 行为），
-  `image_png` 用例的 8×8 黑色 PNG 自身自检通过（生成器内断言其解码尺寸正确）。
+- `instruction` 用例中出现 `<image>` 组件时，图片按 base64 解码，解码失败仅静默跳过（对齐源 `warn` 行为）；
+  生成器不校验图片内容，`image_png` 用例只是提供一段 8×8 PNG 的 base64 输入。

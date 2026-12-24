@@ -266,18 +266,71 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
     assert!(orphan.is_empty(), "存在无对应用例的孤立 Golden: {orphan:?}");
 }
 
+/// 在文本中查找机器相关路径片段，命中时返回附近片段用于定位：
+/// Windows 盘符路径（盘符前不得紧邻字母/数字，排除 `https://`、`file:///` 等 URL 协议）、
+/// 用户目录（`/Users/`、`\Users\`、`/home/`、`\home\`）与已知用户名。
+fn machine_path_hint(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        let is_drive_path = bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'/' || bytes[i + 2] == b'\\')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+        if is_drive_path {
+            return Some(path_snippet(&lower, i));
+        }
+    }
+    for fragment in ["/users/", "\\users\\", "/home/", "\\home\\", "bajins"] {
+        if let Some(index) = lower.find(fragment) {
+            return Some(path_snippet(&lower, index));
+        }
+    }
+    None
+}
+
+/// 截取命中位置起的可读片段（ASCII 命中点必为字符边界）。
+fn path_snippet(text: &str, index: usize) -> String {
+    text[index..].chars().take(32).collect()
+}
+
 #[test]
-fn should_keep_golden_free_of_absolute_paths() {
-    let root = fixture_root();
-    for rel in list_files(&root.join("golden")) {
-        let path = root.join("golden").join(&rel);
-        let bytes = fs::read(&path).expect("读取 Golden 失败");
-        let text = String::from_utf8_lossy(&bytes);
+fn should_distinguish_machine_paths_from_urls() {
+    for sample in [
+        r"C:\Users\alice\file.txt",
+        r"E:\projects\opti-label\target",
+        "/Users/alice/file.txt",
+        r"\Users\alice\file.txt",
+        "/home/bob/notes.txt",
+        r"\home\bob\notes.txt",
+        "user bajins",
+    ] {
         assert!(
-            !text.contains("E:\\projects")
-                && !text.contains("C:\\Users")
-                && !text.contains("bajins"),
-            "Golden 不应包含绝对路径或机器名: {rel}"
+            machine_path_hint(sample).is_some(),
+            "应识别为机器路径: {sample}"
         );
+    }
+    for sample in [
+        "https://example.invalid/data.json",
+        "jdbc:sqlite:demo.db",
+        "file:///nonexistent/xxe/secret.txt",
+        "http://apache.org/xml/features/disallow-doctype-decl",
+        "time 03:04:05",
+    ] {
+        assert!(machine_path_hint(sample).is_none(), "不应误报: {sample}");
+    }
+}
+
+#[test]
+fn should_keep_fixtures_free_of_machine_paths() {
+    let root = fixture_root();
+    for group in ["golden", "cases"] {
+        for rel in list_files(&root.join(group)) {
+            let bytes = fs::read(root.join(group).join(&rel)).expect("读取夹具失败");
+            let text = String::from_utf8_lossy(&bytes);
+            if let Some(hint) = machine_path_hint(&text) {
+                panic!("{group}/{rel} 不应包含绝对路径或机器名（命中 {hint:?}）");
+            }
+        }
     }
 }

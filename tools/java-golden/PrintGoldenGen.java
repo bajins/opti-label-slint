@@ -31,7 +31,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import javax.print.DocFlavor;
+import javax.print.DocPrintJob;
 import javax.print.PrintService;
+import javax.print.ServiceUIFactory;
 import javax.print.attribute.Attribute;
 import javax.print.attribute.AttributeSet;
 import javax.print.attribute.PrintServiceAttribute;
@@ -39,6 +41,7 @@ import javax.print.attribute.PrintServiceAttributeSet;
 import javax.print.attribute.standard.PrinterName;
 import javax.print.event.PrintServiceAttributeListener;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -223,6 +226,11 @@ public final class PrintGoldenGen {
             try {
                 result.put("result", evaluateMath(op, args));
             } catch (IllegalArgumentException ex) {
+                // 仅把 BigDecimalUtil.div 的除零业务错误记入 Golden；参数解析失败、未知 op 等
+                // 属于用例或 harness 错误，必须向上抛出使整次生成失败，不能伪装成期望输出
+                if (!"除数不能为0".equals(ex.getMessage())) {
+                    throw ex;
+                }
                 result.put("error", ex.getMessage());
             }
             writeJson(outDir.resolve("math").resolve(stemOf(file) + ".json"), result);
@@ -635,7 +643,7 @@ public final class PrintGoldenGen {
                 return Date.from(LocalDateTime.parse(value.replace(' ', 'T'))
                         .atZone(ZoneId.systemDefault()).toInstant());
             case "BigDecimal":
-                return new java.math.BigDecimal(value);
+                return new BigDecimal(value);
             case "Long":
                 return Long.valueOf(value);
             case "Integer":
@@ -848,7 +856,7 @@ public final class PrintGoldenGen {
         }
 
         @Override
-        public javax.print.DocPrintJob createPrintJob() {
+        public DocPrintJob createPrintJob() {
             return null;
         }
 
@@ -909,7 +917,7 @@ public final class PrintGoldenGen {
         }
 
         @Override
-        public javax.print.ServiceUIFactory getServiceUIFactory() {
+        public ServiceUIFactory getServiceUIFactory() {
             return null;
         }
     }
@@ -944,7 +952,9 @@ public final class PrintGoldenGen {
             }
             float paperW = node.has("paperW") ? (float) node.get("paperW").asDouble() : 0f;
             float paperH = node.has("paperH") ? (float) node.get("paperH").asDouble() : 0f;
-            List<ValidationError> errors = DesignerSaveValidator.validate(null, paper, models, paperW, paperH);
+            // 校验规则当前不读取 panel，但按接口约定传入非 null 实例（用例无 panel 字段）
+            List<ValidationError> errors = DesignerSaveValidator.validate(new PrintPanel(), paper, models,
+                    paperW, paperH);
             List<Map<String, Object>> encoded = new ArrayList<>();
             for (ValidationError error : errors) {
                 Map<String, Object> item = new LinkedHashMap<>();
