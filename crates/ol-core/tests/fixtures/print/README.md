@@ -88,8 +88,17 @@ cargo test -p ol-core --test print_golden_manifest
 | `decode/yaml` | 11 | `cases/decode/yaml/*.yaml` | `golden/decode/yaml/<name>.json` | 派生 6 例（每个可解码 XML 一例）+ 手写 5 例（`invalid_yaml`、`scalar` 等） |
 | `binding` | 20 | `cases/binding/*.json`（`mode` + `text` + 数据/参数） | `golden/binding/<name>.json`（`{"text": "<替换结果>"}`） | `AutoPrintUtil.replaceDatasourceParameterByData`（`$P{}`）与 `replaceTableParameterByData`（`$P{}` 后 `$T{}`）：内置变量/`sysParams` 覆盖、null、标量与嵌套值 `toString`、`Date`/`BigDecimal`/`Long`、`timeFormat`、交叉占位符、表格替换与未匹配清理 |
 | `instruction` | 68 | `cases/instruction/{zpl,tspl,epl,escpos}/*.json`（每组 17 例） | `golden/instruction/<lang>/<name>.txt` | 四种生成器 `generate(...)` 输出的 UTF-8 字节原样写入 |
-| `dispatch` | 7 | `cases/dispatch/*.json` | `golden/dispatch/<name>.json`（`{"frames": ["<base64>", ...]}`） | `InstructionPrintUtil.doPrint` 逐帧发送的字节（伪 `PrintService`，不打真实打印机） |
+| `dispatch` | 7 | `cases/dispatch/*.json` | `golden/dispatch/<name>.json`（`{"frames": ["<base64>", ...]}`） | `InstructionPrintUtil.doPrint` 逐帧发送的字节（伪 `PrintService`，不打真实打印机）；`generator_zpl_raw` 走显式 `json` 格式生成路径 |
 | `validate` | 11 | `cases/validate/*.json` | `golden/validate/<name>.json`（`{"errors": [{"model": <下标|"paper"|null>, "message": ...}]}`） | `DesignerSaveValidator.validate(panel, paper, models, paperW, paperH)`，`model` 用 `models` 下标表示 |
+
+合计 201 个 Golden（`math` 54 + `model` 10 + `decode` 31 + `binding` 20 + `instruction` 68 + `dispatch` 7 + `validate` 11），
+`cases/` 与 `golden/` 一一对应，逐文件 SHA256 固化于 `MANIFEST.sha256`。
+
+`binding` 组由 P3a 数据绑定实现阶段（Task 5）扩展 Java harness 新增：仅调用源
+`AutoPrintUtil.replaceDatasourceParameterByData`（`$P{}`）与 `replaceTableParameterByData`
+（`$P{}` 后 `$T{}`）两个 public 方法，不属于 Task 1 的初始语料。`dispatch` 的
+`generator_zpl_raw` 对应的显式格式生成路径已由 P3a 四语言生成器完整接入，Task 6 期间的
+生成器占位接缝已移除，不存在未接入语言。
 
 ## 派生 JSON/YAML 用例
 

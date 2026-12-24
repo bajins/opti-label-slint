@@ -164,6 +164,85 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 - `cargo build -p ol-app`：通过。
 - 本波次唯一提交：`fix(p2): address final whole-branch review findings`（提交号以仓库历史为准，完整修复报告见 SDD 工作区）。
 
+### 3.7 P3a 打印指令域 Golden 与验收（2026-12-24）
+
+> 状态：**PASS**。Golden 全部由源 Java 项目（JDK 25.0.5.1）编译产物实测生成，
+> 夹具来源与 SHA256 固化见 `crates/ol-core/tests/fixtures/print/README.md`。
+
+**生成环境与可复现性**
+
+| 项目 | 取值 |
+| --- | --- |
+| JDK | `javac 25.0.5.1` / `java 25.0.5.1`（LTS） |
+| 源应用类 | 源项目 `target\classes`（695 个文件）；树哈希 `5a13567c52e60415c64baa9985749987a1335def7928f873aa81edf9ae666e9f` |
+| 源 fat jar | `opti-label-1.0.0-shaded.jar`（220,500,004 B）；SHA256 `aef88bef77b9699b1f84b5be62acc3d9621cf02f29420cb738eaa98149225bcf` |
+| 依赖 | fat jar `BOOT-INF/lib` 的 137 个 jar 平铺到 `%TEMP%`；集合由 fat jar SHA256 唯一确定 |
+| 脚本 | `scripts/gen-p3a-goldens.ps1`（Windows PowerShell 5.1 兼容，UTF-8 BOM） |
+| 生成器 | `tools/java-golden/PrintGoldenGen.java`（默认包，UTF-8 无 BOM） |
+
+`-Verify` 模式在 `%TEMP%\ol-p3a-golden-<pid>` 复制 cases 后运行两次 Java 生成器，
+比较两棵输出树 SHA256（确定性）、与仓库 `golden/` 和 `MANIFEST.sha256` 逐文件比对，
+并断言派生 JSON/YAML 用例可复现；脚本前后各执行一次源项目
+`git status --porcelain` 并断言一致（源项目只读）。本机执行命令（不使用
+`-ExecutionPolicy Bypass`）：
+
+```powershell
+powershell -NoProfile -Command "$env:PATH='C:\Windows\System32;C:\Windows;C:\Program Files\Git\cmd;C:\Program Files\Common Files\Oracle\Java\javapath;' + $env:PATH; & 'E:\projects\opti-label-slint\scripts\gen-p3a-goldens.ps1' -Verify"
+```
+
+结果：`PrintGoldenGen 完成: math=54 model=10 decode-xml=8 decode-json=12 decode-yaml=11 binding=20 instruction=68 dispatch=7 validate=11`，
+`生成 golden 文件数: 201`，`VERIFY PASS`，`源项目 git status 前后一致`（7.1s）。
+源项目工作区在验收前后均为既有 ` M pom.xml`，内容未变化。
+
+**测试覆盖与验收结果**
+
+以下命令均在仓库根执行，统一前置：
+
+```bash
+export PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH"
+export PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe"
+export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
+```
+
+| 命令 | 结果 | 耗时（热缓存） |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 通过 | 0.8s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0.9s |
+| `cargo test -p ol-core print`（库内过滤） | 104 passed / 0 failed / 1 ignored | 1.8s |
+| `cargo test -p ol-core --test print_golden_manifest` | 4 passed | 0.4s |
+| `cargo test -p ol-core --test print_model_golden` | 4 passed | 0.4s |
+| `cargo test -p ol-core --test print_decode_golden` | 13 passed | 0.4s |
+| `cargo test -p ol-core --test print_binding_golden` | 1 passed（20 用例） | 0.3s |
+| `cargo test -p ol-core --test print_instruction_golden` | 8 passed（68 用例 × 4 语言） | 0.4s |
+| `cargo test -p ol-core --test print_dispatch_golden` | 1 passed（7 用例） | 0.3s |
+| `cargo test -p ol-core --test print_validate_golden` | 1 passed（11 用例） | 0.3s |
+| `cargo test -p ol-core --test print_acceptance` | 5 passed（端到端汇总） | 0.4s |
+| `cargo test -p ol-app winspool` | 3 passed / 1 ignored | 0.6s |
+| `cargo test --workspace` | 748 passed / 0 failed / 9 ignored | 33.5s |
+| `cargo build -p ol-app` | 通过 | 0.5s |
+
+`print_acceptance.rs` 的 5 项端到端测试：代表性指令用例（`var_text_bind`、
+`table_paging`、`multi_datas_pages`、`dates_and_sysparams`、`image_png`、
+`ctx_landscape_variants`、`text_basic`）从用例 `panel` 经 `decode_json` 解码后由
+`generate_by_kind` 四语言生成并逐字节比对 Golden；占位符分派帧与发送条件（空模板/空数据
+不产生帧）及 `generator_zpl_raw` 显式 `json` 路径；代表性 `$P{}`/`$T{}` 绑定；
+全部 11 个保存校验用例；源 `carr`/`seq_lpn` 夹具解码与 XML→JSON 往返一致性。
+
+**真实打印机门控**
+
+本机无实体打印机（系统仅有 `Microsoft Print to PDF`、`OneNote (Desktop)`、
+`导出为WPS PDF` 三个虚拟打印机），真机 RAW 发送未执行：
+
+- 替代证据 1：`cargo test -p ol-app winspool` 的 `should_list_printers_without_empty_names_or_duplicates`
+  通过——真实调用 `EnumPrintersW` 枚举本机打印机并校验无空名/无重复。
+- 替代证据 2：`should_wrap_raw_printer_backend` 以不存在的打印机验证错误路径与句柄释放
+  （50 次调用无 panic、错误含打印机名与 Win32 错误码）；`should_reject_empty_printer_name_without_ffi`
+  验证空名不进入 FFI。
+- 门控项：`cargo test -p ol-app winspool -- --ignored --nocapture` 输出
+  `跳过真实打印机发送：未设置 OL_TEST_PRINTER（本机无实体打印机）`，测试按跳过逻辑返回
+  （1 passed / 0 ignored）；设置 `OL_TEST_PRINTER` 后即可执行 `^XA^XZ` 真机发送。
+- 枚举命中门控：设置 `OL_WINSPOOL_EXPECT_PRINTER` 时断言枚举结果包含指定名称；本机未设置。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |
