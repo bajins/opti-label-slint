@@ -1,0 +1,13 @@
+charSet: UTF-8
+unknownTop: 1
+printAttribute:
+  printCopyNum: 2
+  unknownAttr: x
+modelList:
+- classify: varText
+  codeText: $P{name}
+  unknownModelField: true
+modelParameterList:
+- id: p1
+  text: P
+  unknownParam: 3

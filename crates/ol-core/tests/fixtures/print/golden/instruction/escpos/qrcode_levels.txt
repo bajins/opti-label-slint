@@ -1,0 +1,35 @@
+ESC @
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 0
+GS ( k 49 80 0 5 QR-数据
+GS ( k 49 81 0
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 1
+GS ( k 49 80 0 7 FIXED-M
+GS ( k 49 81 0
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 2
+GS ( k 49 80 0 5 QR-数据
+GS ( k 49 81 0
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 3
+GS ( k 49 80 0 7 FIXED-H
+GS ( k 49 81 0
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 2
+GS ( k 49 80 0 5 QR-数据
+GS ( k 49 81 0
+GS ( k 49 49 2
+GS ( k 49 50 8
+GS ( k 49 51 3
+GS ( k 49 80 0 9 STATIC-QR
+GS ( k 49 81 0
+ESC a 0
+GS ! 0
+QR-数据
+ESC d 1

@@ -1,0 +1,87 @@
+bgColor: null
+bgImage: null
+charSet: null
+datasourceId: null
+datasourceList: null
+datasourceName: 数据源
+firstPageTableHeadHidden: 0
+gridShow: 1
+gridSize: 8
+modelList:
+- {background: null, barCodeFontPaddingType: 0, border: false, borderColor: null,
+  borderLineSolid: false, borderWidth: 0, classify: text, codeFormat: null, codeHeight: 0,
+  codeText: 12345文本, codeTextSize: 0, codeWidth: 0, extProps: null, fontAlign: null,
+  fontBold: false, fontColor: null, fontEdit: false, fontFamily: null, fontItalic: false,
+  fontSize: 0.0, fontUnderline: false, fontVAlign: null, height: 35, inTable: false,
+  isFix: 1, left: 0, letterSpacing: 0.0, lineHeight: 0.0, needPrint: null, preValue: null,
+  qrCodeTextFont: null, qrErrorLevel: null, rotate: 0, tableTextFirstShow: 0, title: 边界,
+  top: -18, width: 0, zIndex: 0}
+- {background: null, barCodeFontPaddingType: 0, border: true, borderColor: null, borderLineSolid: false,
+  borderWidth: 0, classify: unknownNode, codeFormat: null, codeHeight: 0, codeText: null,
+  codeTextSize: 0, codeWidth: 0, extProps: null, fontAlign: null, fontBold: false,
+  fontColor: null, fontEdit: false, fontFamily: null, fontItalic: false, fontSize: 0.0,
+  fontUnderline: false, fontVAlign: null, height: 0, inTable: false, isFix: 1, left: 0,
+  letterSpacing: 0.0, lineHeight: 0.0, needPrint: null, preValue: null, qrCodeTextFont: null,
+  qrErrorLevel: null, rotate: 0, tableTextFirstShow: 0, title: null, top: 0, width: 0,
+  zIndex: 0}
+- {background: null, barCodeFontPaddingType: 0, border: true, borderColor: null, borderLineSolid: false,
+  borderWidth: 0, classify: panel, codeFormat: null, codeHeight: 0, codeText: null,
+  codeTextSize: 0, codeWidth: 0, extProps: null, fontAlign: null, fontBold: false,
+  fontColor: null, fontEdit: false, fontFamily: null, fontItalic: false, fontSize: 0.0,
+  fontUnderline: false, fontVAlign: null, height: 35, inTable: false, isFix: 0, left: 0,
+  letterSpacing: 0.0, lineHeight: 0.0, needPrint: null, preValue: null, qrCodeTextFont: null,
+  qrErrorLevel: null, rotate: 0, tableTextFirstShow: 0, title: 面板, top: 0, width: 35,
+  zIndex: 1}
+modelParameterList:
+- addNumber: 0
+  autoAdd: null
+  autoReset: null
+  fx: []
+  icon: null
+  id: no_attrs
+  layer: []
+  parentId: null
+  preValue: ''
+  resetDate: 0
+  resetValue: 0
+  text: null
+  timeFormat: null
+  value: null
+- addNumber: 0
+  autoAdd: Y
+  autoReset: D
+  fx: []
+  icon: null
+  id: custom
+  layer: []
+  parentId: vn_
+  preValue: ''
+  resetDate: 0
+  resetValue: 3
+  text: t
+  timeFormat: yyyy-MM-dd
+  value: null
+- addNumber: 0
+  autoAdd: null
+  autoReset: null
+  fx: []
+  icon: null
+  id: custom_missing_parent
+  layer: []
+  parentId: null
+  preValue: ''
+  resetDate: 0
+  resetValue: 0
+  text: t2
+  timeFormat: null
+  value: null
+paperHeight: 50.5
+paperScale: 0
+paperWidth: 100.5
+printAttribute: {printBottomMargin: 0, printCopyNum: 1, printLeftMargin: 0, printOrientation: p,
+  printPaperColMargin: 0, printPaperColNum: 3, printPaperHeight: 1.0, printPaperRowMargin: 0,
+  printPaperRowNum: 1, printPaperWidth: 1.0, printRightMargin: 0, printTopMargin: 0}
+queryParamList: null
+tableHeadFix: 2
+tableId: null
+tableNotPrintHeight: 5

@@ -1,0 +1,139 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "qrcode",
+        "left": 5,
+        "top": 5,
+        "width": 30,
+        "height": 30,
+        "codeText": "$P{qr}",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 30,
+        "codeHeight": 30,
+        "qrErrorLevel": "L",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "qrcode",
+        "left": 23,
+        "top": 5,
+        "width": 30,
+        "height": 30,
+        "codeText": "FIXED-M",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 30,
+        "codeHeight": 30,
+        "qrErrorLevel": "M",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "qrcode",
+        "left": 41,
+        "top": 5,
+        "width": 30,
+        "height": 30,
+        "codeText": "$P{qr}",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 30,
+        "codeHeight": 30,
+        "qrErrorLevel": "Q",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "qrcode",
+        "left": 59,
+        "top": 5,
+        "width": 30,
+        "height": 30,
+        "codeText": "FIXED-H",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 30,
+        "codeHeight": 30,
+        "qrErrorLevel": "H",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "qrcode",
+        "left": 77,
+        "top": 5,
+        "width": 30,
+        "height": 30,
+        "codeText": "$P{qr}",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 30,
+        "codeHeight": 30,
+        "qrErrorLevel": "UNKNOWN",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "staticQrcode",
+        "left": 5,
+        "top": 40,
+        "width": 40,
+        "height": 40,
+        "codeText": "STATIC-QR",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 40,
+        "codeHeight": 40,
+        "qrErrorLevel": "H",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "varText",
+        "left": 5,
+        "top": 85,
+        "width": 40,
+        "height": 10,
+        "codeText": "$P{qr}",
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {
+      "qr": "QR-数据"
+    }
+  ]
+}

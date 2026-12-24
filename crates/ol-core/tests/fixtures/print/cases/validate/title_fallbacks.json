@@ -1,0 +1,57 @@
+{
+  "paper": {
+    "classify": "panel",
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "title": "纸张"
+  },
+  "models": [
+    {
+      "classify": "qrcode",
+      "left": 0,
+      "top": 0,
+      "width": 0,
+      "height": 0,
+      "title": "",
+      "codeText": "$T{x}"
+    },
+    {
+      "classify": "qrcode",
+      "left": 0,
+      "top": 0,
+      "width": 0,
+      "height": 0,
+      "title": "   ",
+      "codeText": "$T{x}"
+    },
+    {
+      "classify": "qrcode",
+      "left": 0,
+      "top": 0,
+      "width": 0,
+      "height": 0,
+      "codeText": "$T{x}"
+    },
+    {
+      "classify": "",
+      "left": 0,
+      "top": 0,
+      "width": 0,
+      "height": 0,
+      "title": "  ",
+      "codeText": "$T{x}"
+    },
+    {
+      "classify": null,
+      "left": 0,
+      "top": 0,
+      "width": 0,
+      "height": 0,
+      "codeText": "$T{x}"
+    }
+  ],
+  "paperW": 100.0,
+  "paperH": 80.0
+}

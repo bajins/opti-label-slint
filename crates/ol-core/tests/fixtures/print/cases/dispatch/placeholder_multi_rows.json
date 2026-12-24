@@ -1,0 +1,12 @@
+{
+  "toolName": "EPL",
+  "template": "#id#",
+  "printDatas": [
+    {
+      "id": "A"
+    },
+    {
+      "id": "B"
+    }
+  ]
+}

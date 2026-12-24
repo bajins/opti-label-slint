@@ -1,0 +1,103 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "table",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 50,
+        "preValue": "10",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "text",
+        "left": 12,
+        "top": 12,
+        "width": 30,
+        "height": 8,
+        "codeText": "12345表头A",
+        "inTable": false,
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      },
+      {
+        "classify": "varText",
+        "left": 45,
+        "top": 12,
+        "width": 30,
+        "height": 8,
+        "codeText": "$T{col2}",
+        "inTable": false,
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 25,
+        "width": 30,
+        "height": 8,
+        "codeText": "$T{col1}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      },
+      {
+        "classify": "text",
+        "left": 45,
+        "top": 25,
+        "width": 30,
+        "height": 8,
+        "codeText": "12345$T{col2}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {
+      "printTableDatas": [
+        {
+          "col1": "v0",
+          "col2": "甲"
+        },
+        {
+          "col1": "v1",
+          "col2": "乙"
+        },
+        {
+          "col1": "v2",
+          "col2": "丙"
+        }
+      ],
+      "name": "ignore"
+    }
+  ]
+}

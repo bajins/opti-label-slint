@@ -1,0 +1,2 @@
+# 打印指令 Golden 为逐字节基线，禁止 Git 做换行转换（评审要求）。
+crates/ol-core/tests/fixtures/print/** -text

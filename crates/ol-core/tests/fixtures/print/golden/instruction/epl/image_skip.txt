@@ -1,0 +1,3 @@
+SIZE 100 mm,100 mm
+CLS
+PRINT 1

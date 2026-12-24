@@ -1,0 +1,107 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "table",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 40,
+        "preValue": "8",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true,
+        "needPrint": "N"
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 20,
+        "width": 30,
+        "height": 6,
+        "codeText": "$T{c1}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 11,
+        "width": 30,
+        "height": 6,
+        "codeText": "$T{h}",
+        "inTable": false,
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 55,
+        "width": 40,
+        "height": 8,
+        "codeText": "12345跳过",
+        "needPrint": "y",
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 65,
+        "width": 40,
+        "height": 8,
+        "codeText": "12345空白照常",
+        "needPrint": " ",
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      },
+      {
+        "classify": "varText",
+        "left": 5,
+        "top": 75,
+        "width": 40,
+        "height": 8,
+        "codeText": "$P{name}",
+        "needPrint": "N",
+        "fontFamily": "SansSerif",
+        "fontSize": 6.0
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {
+      "printTableDatas": [
+        {
+          "c1": "v",
+          "h": "H"
+        }
+      ],
+      "name": "n"
+    }
+  ]
+}

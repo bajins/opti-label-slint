@@ -1,0 +1,167 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 120.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 120.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "line",
+        "left": 5,
+        "top": 5,
+        "width": 60,
+        "height": 5,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true,
+        "codeFormat": "l"
+      },
+      {
+        "classify": "line",
+        "left": 5,
+        "top": 12,
+        "width": 5,
+        "height": 40,
+        "border": true,
+        "borderWidth": 2,
+        "borderColor": "#FFFFFF",
+        "borderLineSolid": true,
+        "codeFormat": "p"
+      },
+      {
+        "classify": "line",
+        "left": 15,
+        "top": 12,
+        "width": 40,
+        "height": 20,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true,
+        "codeFormat": "up"
+      },
+      {
+        "classify": "line",
+        "left": 60,
+        "top": 12,
+        "width": 40,
+        "height": 20,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true,
+        "codeFormat": "down"
+      },
+      {
+        "classify": "line",
+        "left": 105,
+        "top": 12,
+        "width": 30,
+        "height": 10,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "box",
+        "left": 5,
+        "top": 40,
+        "width": 40,
+        "height": 20,
+        "border": true,
+        "borderWidth": 2,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "box",
+        "left": 50,
+        "top": 40,
+        "width": 40,
+        "height": 20,
+        "border": true,
+        "borderWidth": 0,
+        "borderColor": "#FFFFFF",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "circle",
+        "left": 5,
+        "top": 65,
+        "width": 30,
+        "height": 30,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "ellipse",
+        "left": 40,
+        "top": 65,
+        "width": 50,
+        "height": 25,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "circleRectangle",
+        "left": 5,
+        "top": 95,
+        "width": 40,
+        "height": 15,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "breakeLine",
+        "left": 50,
+        "top": 95,
+        "width": 40,
+        "height": 8,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "arrow",
+        "left": 100,
+        "top": 95,
+        "width": 40,
+        "height": 8,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {}
+  ]
+}

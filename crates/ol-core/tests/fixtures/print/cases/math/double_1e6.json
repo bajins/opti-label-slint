@@ -1,0 +1,6 @@
+{
+  "op": "doubleToString",
+  "args": [
+    "1e6"
+  ]
+}

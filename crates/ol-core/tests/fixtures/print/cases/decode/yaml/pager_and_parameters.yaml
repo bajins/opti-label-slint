@@ -1,0 +1,86 @@
+bgColor: '#FAFAFA'
+bgImage: img/bg.png
+charSet: utf-8
+datasourceId: ds_1
+datasourceList: null
+datasourceName: 数据源
+firstPageTableHeadHidden: 1
+gridShow: 1
+gridSize: 4
+modelList:
+- {background: '#EEEEEE', barCodeFontPaddingType: 0, border: false, borderColor: null,
+  borderLineSolid: false, borderWidth: 0, classify: text, codeFormat: CODE_128, codeHeight: 0,
+  codeText: '12345$P{custom_a}', codeTextSize: 0, codeWidth: 0, extProps: null, fontAlign: null,
+  fontBold: false, fontColor: null, fontEdit: false, fontFamily: null, fontItalic: false,
+  fontSize: 9.5, fontUnderline: false, fontVAlign: null, height: 14, inTable: false,
+  isFix: 1, left: 4, letterSpacing: 0.0, lineHeight: 0.0, needPrint: N, preValue: p,
+  qrCodeTextFont: 宋体, qrErrorLevel: M, rotate: 90, tableTextFirstShow: 0, title: 参数文本,
+  top: 4, width: 71, zIndex: 2}
+modelParameterList:
+- {addNumber: 0, autoAdd: null, autoReset: null, fx: null, icon: db, id: db_, layer: null,
+  parentId: null, preValue: null, resetDate: 0, resetValue: 0, text: 数据库参数, timeFormat: null,
+  value: null}
+- {addNumber: 0, autoAdd: null, autoReset: null, fx: null, icon: fx, id: fx_, layer: null,
+  parentId: null, preValue: null, resetDate: 0, resetValue: 0, text: 表达式参数, timeFormat: null,
+  value: null}
+- {addNumber: 0, autoAdd: null, autoReset: null, fx: null, icon: vn, id: vn_, layer: null,
+  parentId: null, preValue: null, resetDate: 0, resetValue: 0, text: 变量参数, timeFormat: null,
+  value: null}
+- {addNumber: 0, autoAdd: null, autoReset: null, fx: null, icon: tb, id: tb_, layer: null,
+  parentId: null, preValue: null, resetDate: 0, resetValue: 0, text: 表格参数, timeFormat: null,
+  value: null}
+- {addNumber: 0, autoAdd: null, autoReset: null, fx: null, icon: sys, id: sys_, layer: null,
+  parentId: null, preValue: null, resetDate: 0, resetValue: 0, text: 系统参数, timeFormat: null,
+  value: null}
+- addNumber: 5
+  autoAdd: Y
+  autoReset: M
+  fx: [fx1, fx2]
+  icon: ca
+  id: custom_a
+  layer: [L1, L2]
+  parentId: vn_
+  preValue: old
+  resetDate: 30
+  resetValue: 9
+  text: 自定义A
+  timeFormat: yyyy/MM/dd HH:mm
+  value: $P{x}
+- addNumber: 0
+  autoAdd: Y
+  autoReset: null
+  fx: []
+  icon: null
+  id: custom_b
+  layer: []
+  parentId: vn_
+  preValue: ''
+  resetDate: 0
+  resetValue: 0
+  text: 自定义B
+  timeFormat: null
+  value: null
+- addNumber: 0
+  autoAdd: null
+  autoReset: null
+  fx: []
+  icon: null
+  id: sys_ext
+  layer: []
+  parentId: sys_
+  preValue: ''
+  resetDate: 0
+  resetValue: 0
+  text: 系统扩展
+  timeFormat: null
+  value: null
+paperHeight: 50.25
+paperScale: 1
+paperWidth: 100.5
+printAttribute: {printBottomMargin: 7, printCopyNum: 3, printLeftMargin: 4, printOrientation: landscape,
+  printPaperColMargin: 1, printPaperColNum: 2, printPaperHeight: 51.5, printPaperRowMargin: 2,
+  printPaperRowNum: 3, printPaperWidth: 101.5, printRightMargin: 5, printTopMargin: 6}
+queryParamList: null
+tableHeadFix: 2
+tableId: tb_1
+tableNotPrintHeight: 7

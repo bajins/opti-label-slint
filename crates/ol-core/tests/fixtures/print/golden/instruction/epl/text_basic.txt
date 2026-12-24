@@ -1,0 +1,4 @@
+SIZE 100 mm,100 mm
+CLS
+T 80,80,3,17,0,"hello"
+PRINT 1

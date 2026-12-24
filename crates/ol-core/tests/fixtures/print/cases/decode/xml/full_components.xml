@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="utf-8" pagerWidth="80" pagerHeight="60" pagerScale="2">
+  <pager printCopyNum="2" printPagerWidth="80" printPagerHeight="60" printLeftMargin="2" printRightMargin="2" printTopMargin="3" printBottomMargin="3" printPagerColNum="1" printPagerRowNum="1" printPagerColMargin="0" printPagerRowMargin="0" printOrientation="p" />
+  <text tableTextFirstShow="2" isFix="1" zindex="10" width="283" height="57" top="28" left="57" background="#FFFFFF">
+    <title>文本</title>
+    <border borderWidth="2" borderColor="#112233" borderLineSolid="true">true</border>
+    <codeText preValue="pre" fontFamily="黑体" fontSize="12.0" fontAlign="center" fontVAlign="center" fontColor="#000000" fontUnderline="true" fontBold="true" fontItalic="true" fontEdit="true" codeFormat="TEXT" codeHeight="30" codeWidth="20" rotate="0" qrErrorLevel="H" codeTextSize="8" needPrint="Y" qrCodeTextFont="宋体">12345文本</codeText>
+  </text>
+  <varText tableTextFirstShow="0" isFix="0" zindex="11" width="200" height="30" top="100" left="10" inTable="true">
+    <title>变量</title>
+    <border>false</border>
+    <codeText fontFamily="宋体" fontSize="9">$P{name}</codeText>
+  </varText>
+  <barcode barCodeFontPaddingType="1" tableTextFirstShow="0" isFix="0" zindex="12" width="225" height="46" top="150" left="10">
+    <title>条码</title>
+    <border>false</border>
+    <codeText codeFormat="CODE_128" preValue="lpn" codeHeight="46" codeWidth="225" rotate="0" codeTextSize="0" qrCodeTextFont="">1234567890</codeText>
+  </barcode>
+  <staticBarcode barCodeFontPaddingType="2" tableTextFirstShow="0" isFix="0" zindex="13" width="180" height="40" top="200" left="10">
+    <title>静态条码</title>
+    <border>false</border>
+    <codeText codeFormat="EAN_13" codeHeight="40" codeWidth="180" rotate="90" codeTextSize="6" qrCodeTextFont="Arial">6901234567892</codeText>
+  </staticBarcode>
+  <qrcode tableTextFirstShow="0" isFix="0" zindex="14" width="173" height="173" top="250" left="10">
+    <title>二维码</title>
+    <border>false</border>
+    <codeText codeFormat="QR_CODE" preValue="qr" codeHeight="173" codeWidth="173" qrErrorLevel="H">$P{qr}</codeText>
+  </qrcode>
+  <staticQrcode tableTextFirstShow="0" isFix="0" zindex="15" width="120" height="120" top="430" left="10">
+    <title>静态二维码</title>
+    <border>false</border>
+    <codeText codeFormat="QR_CODE" codeHeight="120" codeWidth="120" qrErrorLevel="L">STATIC-QR</codeText>
+  </staticQrcode>
+  <image tableTextFirstShow="0" isFix="0" zindex="16" width="100" height="100" top="560" left="10">
+    <title>图片</title>
+    <border>false</border>
+    <codeText preValue="imgdata" needPrint="N">ignored</codeText>
+  </image>
+  <dynImage tableTextFirstShow="0" isFix="0" zindex="17" width="80" height="60" top="670" left="10">
+    <title>动态图片</title>
+    <border>false</border>
+    <codeText preValue="dyn" needPrint="Y">$P{img}</codeText>
+  </dynImage>
+  <line tableTextFirstShow="0" isFix="0" zindex="18" width="300" height="10" top="740" left="10">
+    <title>线</title>
+    <border borderWidth="3" borderColor="#FFFFFF" borderLineSolid="false">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <line tableTextFirstShow="0" isFix="0" zindex="19" width="300" height="10" top="760" left="10">
+    <title>斜线</title>
+    <border>false</border>
+    <codeText codeFormat="up" />
+  </line>
+  <box tableTextFirstShow="0" isFix="0" zindex="20" width="100" height="50" top="780" left="10">
+    <title>矩形</title>
+    <border borderWidth="2" borderColor="#808080" borderLineSolid="true">true</border>
+    <codeText />
+  </box>
+  <circle tableTextFirstShow="0" isFix="0" zindex="21" width="40" height="40" top="840" left="10">
+    <title>圆</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText />
+  </circle>
+  <ellipse tableTextFirstShow="0" isFix="0" zindex="22" width="60" height="30" top="890" left="10">
+    <title>椭圆</title>
+    <border>false</border>
+    <codeText />
+  </ellipse>
+  <circleRectangle tableTextFirstShow="0" isFix="0" zindex="23" width="60" height="30" top="930" left="10">
+    <title>圆角矩形</title>
+    <border>false</border>
+    <codeText />
+  </circleRectangle>
+  <breakeLine tableTextFirstShow="0" isFix="0" zindex="24" width="60" height="10" top="970" left="10">
+    <title>换行线</title>
+    <border>false</border>
+    <codeText />
+  </breakeLine>
+  <arrow tableTextFirstShow="0" isFix="0" zindex="25" width="60" height="10" top="990" left="10">
+    <title>箭头</title>
+    <border>false</border>
+    <codeText />
+  </arrow>
+  <table tableTextFirstShow="0" isFix="1" zindex="26" width="400" height="200" top="1020" left="10">
+    <title>表格</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText preValue="10" />
+  </table>
+  <unknownNode foo="bar"><title>未知节点</title></unknownNode>
+</model>

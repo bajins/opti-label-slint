@@ -1,0 +1,121 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 30.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 30.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "table",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 26,
+        "preValue": "6",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 11,
+        "width": 30,
+        "height": 5,
+        "codeText": "$T{h}",
+        "inTable": false,
+        "fontFamily": "SansSerif",
+        "fontSize": 4.0
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 18,
+        "width": 30,
+        "height": 5,
+        "codeText": "$T{c1}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 4.0
+      },
+      {
+        "classify": "text",
+        "left": 45,
+        "top": 18,
+        "width": 30,
+        "height": 5,
+        "codeText": "12345$T{c2}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 4.0
+      }
+    ],
+    "modelParameterList": [],
+    "table_head_fix": 1,
+    "first_page_table_head_hidden": 1
+  },
+  "datas": [
+    {
+      "printTableDatas": [
+        {
+          "c1": "r0",
+          "c2": "x0",
+          "h": "H"
+        },
+        {
+          "c1": "r1",
+          "c2": "x1",
+          "h": "H"
+        },
+        {
+          "c1": "r2",
+          "c2": "x2",
+          "h": "H"
+        },
+        {
+          "c1": "r3",
+          "c2": "x3",
+          "h": "H"
+        },
+        {
+          "c1": "r4",
+          "c2": "x4",
+          "h": "H"
+        },
+        {
+          "c1": "r5",
+          "c2": "x5",
+          "h": "H"
+        },
+        {
+          "c1": "r6",
+          "c2": "x6",
+          "h": "H"
+        },
+        {
+          "c1": "r7",
+          "c2": "x7",
+          "h": "H"
+        }
+      ]
+    }
+  ]
+}

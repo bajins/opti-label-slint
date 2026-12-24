@@ -1,0 +1,20 @@
+bgColor: '#FFFFFF'
+paperWidth: 60.0
+paperHeight: 40.0
+paperScale: 1
+charSet: UTF-8
+printAttribute:
+  printCopyNum: 1
+  printTopMargin: 0
+  printLeftMargin: 0
+modelList:
+- classify: text
+  title: 文本
+  left: 1
+  top: 2
+  width: 30
+  height: 10
+  codeText: '12345hello'
+  fontSize: 6.0
+  fontAlign: left
+modelParameterList: []

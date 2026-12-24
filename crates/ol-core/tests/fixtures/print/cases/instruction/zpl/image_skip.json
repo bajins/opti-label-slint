@@ -1,0 +1,69 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "image",
+        "left": 5,
+        "top": 5,
+        "width": 8,
+        "height": 8,
+        "preValue": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC",
+        "needPrint": "N"
+      },
+      {
+        "classify": "image",
+        "left": 5,
+        "top": 20,
+        "width": 8,
+        "height": 8,
+        "preValue": "not-base64!!",
+        "needPrint": "Y"
+      },
+      {
+        "classify": "dynImage",
+        "left": 5,
+        "top": 35,
+        "width": 8,
+        "height": 8,
+        "codeText": "$P{img}",
+        "needPrint": "N"
+      },
+      {
+        "classify": "image",
+        "left": 5,
+        "top": 50,
+        "width": 8,
+        "height": 8,
+        "preValue": "",
+        "needPrint": "Y"
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {
+      "img": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"
+    }
+  ]
+}

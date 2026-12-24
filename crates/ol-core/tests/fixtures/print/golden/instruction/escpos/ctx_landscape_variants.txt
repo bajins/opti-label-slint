@@ -1,0 +1,11 @@
+ESC @
+ESC a 1
+GS ! 0
+横向标签
+GS k 73 10 9876543210
+GS ( k 49 49 2
+GS ( k 49 50 6
+GS ( k 49 51 1
+GS ( k 49 80 0 6 CTX-QR
+GS ( k 49 81 0
+ESC d 1

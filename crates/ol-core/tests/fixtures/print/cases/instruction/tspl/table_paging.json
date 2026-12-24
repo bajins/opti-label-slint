@@ -1,0 +1,146 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 40.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 40.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "table",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 30,
+        "preValue": "8",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 11,
+        "width": 30,
+        "height": 6,
+        "codeText": "$T{h1}",
+        "inTable": false,
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0
+      },
+      {
+        "classify": "varText",
+        "left": 12,
+        "top": 20,
+        "width": 30,
+        "height": 6,
+        "codeText": "$T{c1}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0
+      },
+      {
+        "classify": "varText",
+        "left": 45,
+        "top": 20,
+        "width": 30,
+        "height": 6,
+        "codeText": "$T{c2}",
+        "inTable": true,
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 2,
+        "width": 20,
+        "height": 5,
+        "codeText": "12345页眉",
+        "fontFamily": "SansSerif",
+        "fontSize": 4.0,
+        "fontColor": "#000000",
+        "fontAlign": "left",
+        "border": false,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      }
+    ],
+    "modelParameterList": [],
+    "table_not_print_height": 4
+  },
+  "datas": [
+    {
+      "printTableDatas": [
+        {
+          "c1": "row-0",
+          "c2": "值-0",
+          "h1": "H"
+        },
+        {
+          "c1": "row-1",
+          "c2": "值-1",
+          "h1": "H"
+        },
+        {
+          "c1": "row-2",
+          "c2": "值-2",
+          "h1": "H"
+        },
+        {
+          "c1": "row-3",
+          "c2": "值-3",
+          "h1": "H"
+        },
+        {
+          "c1": "row-4",
+          "c2": "值-4",
+          "h1": "H"
+        },
+        {
+          "c1": "row-5",
+          "c2": "值-5",
+          "h1": "H"
+        },
+        {
+          "c1": "row-6",
+          "c2": "值-6",
+          "h1": "H"
+        },
+        {
+          "c1": "row-7",
+          "c2": "值-7",
+          "h1": "H"
+        },
+        {
+          "c1": "row-8",
+          "c2": "值-8",
+          "h1": "H"
+        },
+        {
+          "c1": "row-9",
+          "c2": "值-9",
+          "h1": "H"
+        }
+      ]
+    }
+  ]
+}

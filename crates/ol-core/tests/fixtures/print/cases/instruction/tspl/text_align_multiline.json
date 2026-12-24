@@ -1,0 +1,111 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 5,
+        "width": 40,
+        "height": 12,
+        "codeText": "12345居中",
+        "fontFamily": "SansSerif",
+        "fontSize": 8.0,
+        "fontColor": "#000000",
+        "fontAlign": "center",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 20,
+        "width": 40,
+        "height": 12,
+        "codeText": "12345Right",
+        "fontFamily": "SansSerif",
+        "fontSize": 8.0,
+        "fontColor": "#000000",
+        "fontAlign": "right",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 35,
+        "width": 90,
+        "height": 20,
+        "codeText": "12345第一行\n第二行 &nbsp; A  B<div>X</div>&lt;tag&gt;<br/>",
+        "fontFamily": "SansSerif",
+        "fontSize": 10.0,
+        "fontColor": "#000000",
+        "fontAlign": "center",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 60,
+        "width": 60,
+        "height": 12,
+        "codeText": "12345\"引号\"\\反斜杠",
+        "fontFamily": "SansSerif",
+        "fontSize": 0.0,
+        "fontColor": "#000000",
+        "fontAlign": "unknown",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 75,
+        "width": 30,
+        "height": 8,
+        "codeText": "1234",
+        "fontFamily": "SansSerif",
+        "fontSize": 5.0,
+        "fontColor": "#000000",
+        "fontAlign": "left",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {}
+  ]
+}

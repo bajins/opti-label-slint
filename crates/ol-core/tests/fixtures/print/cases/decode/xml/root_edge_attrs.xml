@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="" tableHeadFix="2" firstPageTableHeadHidden="0" tablenotprintH="5" bgColor="" bgImage="" gradeShow="1" gradeSize="8" pagerWidth="100.5" pagerHeight="50.5" pagerScale="0" datasourceId="" datasourceName="数据源" tableId="" unknownRoot="ignored">
+  <pager printCopyNum="" printPagerWidth="" printPagerHeight="" printLeftMargin="" printRightMargin="" printTopMargin="" printBottomMargin="" printPagerColNum="3" printPagerRowNum="" printPagerColMargin="" printPagerRowMargin="" printOrientation="" />
+  <printConditions>[]</printConditions>
+  <parameter id="no_attrs" />
+  <parameter id="custom" text="t" parentId="vn_" autoAdd="Y" addNumber="" resetDate="bad" resetVaue="3" autoReset="D" timeFormat="yyyy-MM-dd" />
+  <parameter id="custom_missing_parent" text="t2" autoAdd="Y" addNumber="9" />
+  <text tableTextFirstShow="bad" isFix="bad" zindex="bad" width="bad" height="100" top="-50" left="0">
+    <title>边界</title>
+    <border>false</border>
+    <codeText fontFamily="null" fontSize="bad" fontAlign="" rotate="bad" needPrint="null" qrErrorLevel="null" preValue="null">12345文本</codeText>
+  </text>
+  <text />
+  <unknownNode foo="bar" />
+  <panel isFix="0" zindex="1" width="100" height="100" top="0" left="0" background="">
+    <title>面板</title>
+  </panel>
+</model>

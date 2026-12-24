@@ -1,0 +1,125 @@
+# P3a 打印指令域 Golden 夹具
+
+本目录保存 P3a（打印指令域）的**字节级 Golden**：全部由源 Java 项目
+`E:\projects\opti-label` 编译产物实测生成，不在仓库内手写期望输出。
+源项目只读：本目录的生成脚本不写入源项目任何文件。
+
+## 目录结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `cases/` | 生成器输入用例（JSON/XML/YAML 文本），由人工编写或从源项目派生 |
+| `golden/` | 源实现输出的结果（`*.json` 为紧凑 JSON + 末尾 `\n`；`instruction/**/*.txt` 为 UTF-8 原样字节） |
+| `MANIFEST.sha256` | `golden/` 下每个文件的 SHA256（小写十六进制），行格式 `<sha256>  golden/<相对路径>`，按路径排序、LF 换行 |
+
+仓库根 `.gitattributes` 将 `crates/ol-core/tests/fixtures/print/**` 标记为 `-text`，
+防止 Git 换行转换破坏字节 Golden。
+
+## 来源与版本
+
+生成日期：2026-12-24。源项目构建产物为同一次 `mvn` 构建（2026-12-19），
+脚本只读 `target\classes`（未混淆应用类）与 fat jar 内的依赖，不读取
+`BOOT-INF/classes`（部分已混淆，如 `print/a/a.class`，不可用）。
+
+| 产物 | 路径（源项目内） | SHA256 |
+| --- | --- | --- |
+| fat jar | `target\opti-label-1.0.0-shaded.jar`（220,500,004 B） | `aef88bef77b9699b1f84b5be62acc3d9621cf02f29420cb738eaa98149225bcf` |
+| 应用类 | `target\classes`（695 个文件；按“相对路径 + NUL + 各文件 SHA256 + LF”顺序汇总） | `5a13567c52e60415c64baa9985749987a1335def7928f873aa81edf9ae666e9f` |
+| 源模板 | `src\test\resources\fixtures\carr_label_temp_cl_01.xml` | `bf236cf8fdc4d3561b1fd372599b76f5bc3d7d3cfb4c982d78dd7baed10d7d60` |
+| 源模板 | `src\test\resources\fixtures\seq_lpn_label_temp_cl_01.xml` | `f33acba25a49fefa6ed7e1b55ffd00e0c62c3ea4a3b726ae5f2cefb5970df666` |
+
+- JDK：`javac 25.0.5.1` / `java 25.0.5.1`（LTS）。
+- 依赖：从 fat jar 的 `BOOT-INF/lib` 解压的 137 个 jar，平铺到 `%TEMP%` 的临时目录后作为 classpath
+  （不使用 fat jar 的应用类）。关键依赖版本：jackson-databind 3.1.8、jackson-core 3.1.8、
+  jackson-annotations 2.21、dom4j 2.2.0、snakeyaml 2.7、commons-lang3 3.22.0、slf4j-api 2.0.20、
+  pdfbox 3.0.8、spring-web / spring-core 7.1.0。
+- 生成器：`tools/java-golden/PrintGoldenGen.java`（默认包，UTF-8 无 BOM，中文注释）。
+
+## 复现命令
+
+```powershell
+# 生成（覆盖仓库 golden/ 与 MANIFEST.sha256；临时产物只写 %TEMP%）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1
+
+# 只校验不改写仓库（在 %TEMP% 复制 cases 后运行，再比对两次输出、派生 cases、golden 与 MANIFEST）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1 -Verify
+
+# 仓库内清单校验（不联网、不调用 Java）
+cargo test -p ol-core --test print_golden_manifest
+```
+
+脚本流程（Windows PowerShell 5.1 兼容；脚本文件本身带 UTF-8 BOM，避免 5.1 按 ANSI 解码中文）：
+
+1. `%TEMP%\ol-p3a-golden-<pid>` 下建 `deps`、`classes`、`out1`、`out2`；退出时清理（`-KeepTemp` 保留用于排查）。
+2. `tar -xf <shaded.jar> -C <temp> BOOT-INF/lib` 解压依赖并平铺到 `deps`；`tar` 不可用时回退
+   `System.IO.Compression.ZipFile`。
+3. `javac -encoding UTF-8 -cp "<source>\target\classes;<temp>\deps\*" -d <temp>\classes tools\java-golden\PrintGoldenGen.java`。
+4. 运行两次：
+   `java -Dfile.encoding=UTF-8 -Djava.io.tmpdir=<temp> -cp "<temp>\classes;<source>\target\classes;<temp>\deps\*" PrintGoldenGen <sourceRoot> <casesDir> <out1|out2>`，
+   比较两棵输出树 SHA256 完全一致（确定性）。
+5. 非 `-Verify` 时清空仓库 `golden/` 后拷贝 `out1`，重写 `MANIFEST.sha256`；`-Verify` 时改为逐文件比对。
+6. 脚本前后各执行一次 `git -C <source> status --porcelain` 并断言完全一致（源项目只读证据；
+   源项目已有既有改动 `M pom.xml`，以“前后一致”为准）。
+
+## 用例组
+
+生成器按组执行，计数以 stdout 摘要（`PrintGoldenGen 完成: math=54 model=10 ...`）为准：
+
+| 组 | 用例数 | 输入 | Golden | 说明 |
+| --- | --- | --- | --- | --- |
+| `math` | 54 | `cases/math/*.json`（`op` + 字符串 `args`） | `golden/math/<name>.json`（`{"result": ...}` 或除零 `{"error": "除数不能为0"}`） | `BigDecimalUtil.add/sub/mul/div/round`、`Float/Double.toString`、`Math.round(float)` |
+| `model` | 10 | `cases/model/*.json`（`sample`） | `golden/model/<sample>.json` | 默认对象与全字段对象的 Jackson 序列化（null 保留、基本类型 0/false、列表 `[]`） |
+| `decode/xml` | 8 | `cases/decode/xml/*.xml` | `golden/decode/xml/<name>.json`（失败为字面量 `null`） | `DecodeXMLDoc.decodeXMLDoc(byte[])` |
+| `decode/json` | 12 | `cases/decode/json/*.json` | `golden/decode/json/<name>.json` | 派生 2 例 + 手写 5 例 + `invalid_json`/`empty`（另有 3 个派生文件与其它组共用命名） |
+| `decode/yaml` | 11 | `cases/decode/yaml/*.yaml` | `golden/decode/yaml/<name>.json` | 派生 2 例 + 手写 5 例 |
+| `instruction` | 68 | `cases/instruction/{zpl,tspl,epl,escpos}/*.json`（每组 17 例） | `golden/instruction/<lang>/<name>.txt` | 四种生成器 `generate(...)` 输出的 UTF-8 字节原样写入 |
+| `dispatch` | 7 | `cases/dispatch/*.json` | `golden/dispatch/<name>.json`（`{"frames": ["<base64>", ...]}`） | `InstructionPrintUtil.doPrint` 逐帧发送的字节（伪 `PrintService`，不打真实打印机） |
+| `validate` | 11 | `cases/validate/*.json` | `golden/validate/<name>.json`（`{"errors": [{"model": <下标|"paper"|null>, "message": ...}]}`） | `DesignerSaveValidator.validate(panel, paper, models, paperW, paperH)`，`model` 用 `models` 下标表示 |
+
+## 派生 JSON/YAML 用例
+
+源项目自带的 `min_pack_label_temp_ar_01.rdlx-json`、`seq_lpn_label_temp_ar_01.rdlx-json`
+是 ActiveReports 报表定义（顶层 `isDirty/displayName/definition`，没有 `modelList/paperScale/printAttribute`），
+**不是**打印模板 JSON，源 print 测试也只使用两个 XML，因此不作为用例。
+
+`cases/decode/json/<同名>.json` 与 `cases/decode/yaml/<同名>.yaml` 由生成器每次运行时重写：
+`DecodeXMLDoc.decodeXMLDoc` 读取 `cases/decode/xml/<同名>.xml` 得到 `PrintPanel`，用 Jackson
+`writeValueAsString` 写成紧凑 JSON（末尾 `\n`），再用 SnakeYAML `Yaml.dump` 写出 YAML。
+因此这两个目录只能由脚本重新生成，不得手工修改；`-Verify` 在 `%TEMP%` 的 cases 副本上运行，
+并断言副本中重写的派生文件与仓库完全一致（证明派生可复现）。
+
+## 时间确定性
+
+源 `AutoPrintUtil.replaceDatasourceParameterByData` 在没有 `sysParams` 覆盖时用墙钟生成
+`Date/Time/Datetime/Year/Month/Day`。生成器对**每一个** `instruction`、`dispatch` 用例强制补齐
+这六个键（`Date=2026-01-02`、`Time=03:04:05`、`Datetime=2026-01-02 03:04:05`、`Year=2026`、
+`Month=01`、`Day=02`），用例显式提供的值优先，经 `PrintModelUtil.pushSysParams` 在 `finally` 中清除；
+`dates_and_sysparams` 用例同时固定显式覆盖值（`Date=1999-12-31`）与 `requestTimeZone`
+（`typedDatas` 中以 `java.util.TimeZone` 对象承载，取 `Asia/Shanghai`）。
+`var_text_bind` 用例的 `Date` 类型数据值由生成器以**系统默认时区**的本地时间构造，
+故要求生成与验收处于同一时区；跨时区重生成需要连同该用例一并复核。
+
+生成脚本每次运行两次并比较输出树 SHA256，用于发现随时间的漂移；验收时建议跨时间段
+（至少间隔 2 小时）再执行一次 `-Verify`。
+
+## typedDatas 与 sysParams
+
+JSON 无法表达 Java 运行时类型，`instruction`/`dispatch` 用例可用 `typedDatas` 在首行数据中合并：
+
+| `type` | 取值 | 构造结果 |
+| --- | --- | --- |
+| `Date` | `yyyy-MM-dd HH:mm:ss`（系统默认时区） | `java.util.Date` |
+| `BigDecimal` | 十进制字符串 | `java.math.BigDecimal` |
+| `Long` / `Integer` / `Double` / `Boolean` | 字面量 | 对应包装类型 |
+| `TimeZone` | 时区 ID（如 `Asia/Shanghai`） | `java.util.TimeZone` |
+| `String` | 任意文本 | `String` |
+| `Null` | 忽略 | `null` |
+
+`sysParams` 为 `Map<String,String>`，经 `pushSysParams` 在数据行与内置变量之后落地，优先于二者。
+
+## 已知源行为备注
+
+- `div(x, 0)` 抛 `IllegalArgumentException("除数不能为0")`，Golden 记录为 `{"error": "除数不能为0"}`。
+- 带 `<!DOCTYPE>`（含外部实体声明）的 XML 被安全解析配置拒绝，Golden 为 `null`。
+- `instruction` 用例中出现 `<image>` 组件时，图片按 base64 解码失败仅静默跳过（对齐源 `warn` 行为），
+  `image_png` 用例的 8×8 黑色 PNG 自身自检通过（生成器内断言其解码尺寸正确）。

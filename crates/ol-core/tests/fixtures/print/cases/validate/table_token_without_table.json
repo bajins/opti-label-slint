@@ -1,0 +1,23 @@
+{
+  "paper": {
+    "classify": "panel",
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "title": "纸张"
+  },
+  "models": [
+    {
+      "classify": "varText",
+      "left": 10,
+      "top": 10,
+      "width": 20,
+      "height": 10,
+      "title": "动态",
+      "codeText": "$T{col1}"
+    }
+  ],
+  "paperW": 100.0,
+  "paperH": 80.0
+}

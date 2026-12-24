@@ -1,0 +1,54 @@
+{
+  "toolName": "ZPL",
+  "generator": {
+    "lang": "zpl",
+    "panel": {
+      "bgColor": "#FFFFFF",
+      "gridShow": 0,
+      "gridSize": 4,
+      "paperWidth": 100.0,
+      "paperHeight": 100.0,
+      "paperScale": 1,
+      "charSet": "UTF-8",
+      "printAttribute": {
+        "printCopyNum": 1,
+        "printPaperWidth": 100.0,
+        "printPaperHeight": 100.0,
+        "printLeftMargin": 0,
+        "printTopMargin": 0,
+        "printRightMargin": 0,
+        "printBottomMargin": 0,
+        "printPaperColNum": 1,
+        "printPaperRowNum": 1,
+        "printPaperColMargin": 0,
+        "printPaperRowMargin": 0,
+        "printOrientation": "p"
+      },
+      "modelList": [
+        {
+          "classify": "text",
+          "left": 10,
+          "top": 10,
+          "width": 80,
+          "height": 20,
+          "codeText": "12345hello",
+          "fontFamily": "SansSerif",
+          "fontSize": 6.0,
+          "fontColor": "#000000",
+          "fontAlign": "left",
+          "border": true,
+          "borderWidth": 1,
+          "borderColor": "#000000",
+          "borderLineSolid": true
+        }
+      ],
+      "modelParameterList": []
+    },
+    "datas": [
+      {}
+    ]
+  },
+  "printDatas": [
+    {}
+  ]
+}

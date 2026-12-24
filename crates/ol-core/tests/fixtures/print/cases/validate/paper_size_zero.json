@@ -1,0 +1,13 @@
+{
+  "paper": {
+    "classify": "panel",
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "title": "纸张"
+  },
+  "models": [],
+  "paperW": 0.0,
+  "paperH": 0.0
+}

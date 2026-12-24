@@ -1,0 +1,66 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "barcode",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 40,
+        "codeText": "$P{code}",
+        "codeFormat": "CODE_128",
+        "codeWidth": 80,
+        "codeHeight": 40,
+        "codeTextSize": 0,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true,
+        "rotate": 0
+      },
+      {
+        "classify": "staticBarcode",
+        "left": 10,
+        "top": 60,
+        "width": 80,
+        "height": 30,
+        "codeText": "STATIC-123",
+        "codeFormat": "CODE_128",
+        "codeWidth": 80,
+        "codeHeight": 30,
+        "rotate": 90,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {
+      "code": "1234567890"
+    }
+  ]
+}

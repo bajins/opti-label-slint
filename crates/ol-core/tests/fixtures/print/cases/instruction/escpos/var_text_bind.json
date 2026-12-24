@@ -1,0 +1,95 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "varText",
+        "left": 5,
+        "top": 5,
+        "width": 90,
+        "height": 15,
+        "codeText": "$P{name}|$P{missing}|$P{price}|$P{big}|$P{flag}|$P{d}|$P{when}",
+        "fontFamily": "黑体",
+        "fontSize": 8.0,
+        "fontAlign": "left"
+      },
+      {
+        "classify": "varText",
+        "left": 5,
+        "top": 25,
+        "width": 90,
+        "height": 15,
+        "codeText": "$P{currentPage}/$P{totalPage}|$P{Page X of Y}|$P{tableSort}|$P{Entry}",
+        "fontFamily": "黑体",
+        "fontSize": 8.0
+      }
+    ],
+    "modelParameterList": [
+      {
+        "id": "d",
+        "text": "日期",
+        "timeFormat": "yyyy/MM/dd"
+      },
+      {
+        "id": "when",
+        "text": "时间",
+        "timeFormat": "HH:mm"
+      }
+    ]
+  },
+  "datas": [
+    {}
+  ],
+  "typedDatas": [
+    {
+      "key": "big",
+      "type": "BigDecimal",
+      "value": "1234.500"
+    },
+    {
+      "key": "d",
+      "type": "Date",
+      "value": "2026-01-02 03:04:05"
+    },
+    {
+      "key": "when",
+      "type": "Date",
+      "value": "2026-01-02 03:04:05"
+    },
+    {
+      "key": "price",
+      "type": "Double",
+      "value": "3.5"
+    },
+    {
+      "key": "flag",
+      "type": "Boolean",
+      "value": "true"
+    },
+    {
+      "key": "name",
+      "type": "String",
+      "value": "张三"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "toolName": "ESCPOS",
+  "template": "#id#|#re#|#money#|#nl#",
+  "printDatas": [
+    {
+      "id": "007",
+      "re": "a\\b$1^c",
+      "money": "$100",
+      "nl": "line1\nline2"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"errors":[{"model":0,"message":"组件「qrcode」使用了表变量 $T{}，但模板没有表格"},{"model":1,"message":"组件「qrcode」使用了表变量 $T{}，但模板没有表格"},{"model":2,"message":"组件「qrcode」使用了表变量 $T{}，但模板没有表格"},{"model":3,"message":"组件「未命名组件」使用了表变量 $T{}，但模板没有表格"},{"model":4,"message":"组件「未命名组件」使用了表变量 $T{}，但模板没有表格"}]}

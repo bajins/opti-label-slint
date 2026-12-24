@@ -1,0 +1,9 @@
+{
+  "toolName": "TSPL",
+  "template": "#greeting#",
+  "printDatas": [
+    {
+      "greeting": "你好世界"
+    }
+  ]
+}

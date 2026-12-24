@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="utf-8" tableHeadFix="2" firstPageTableHeadHidden="1" tablenotprintH="7" bgColor="#FAFAFA" bgImage="img/bg.png" gradeShow="1" gradeSize="4" pagerWidth="100.5" pagerHeight="50.25" pagerScale="1" datasourceId="ds_1" datasourceName="数据源" tableId="tb_1">
+  <pager printCopyNum="3" printPagerWidth="101.5" printPagerHeight="51.5" printLeftMargin="4" printRightMargin="5" printTopMargin="6" printBottomMargin="7" printPagerColNum="2" printPagerRowNum="3" printPagerColMargin="1" printPagerRowMargin="2" printOrientation="landscape" />
+  <printConditions>[]</printConditions>
+  <parameter id="db_" text="数据库参数" icon="db" />
+  <parameter id="fx_" text="表达式参数" icon="fx" />
+  <parameter id="vn_" text="变量参数" icon="vn" />
+  <parameter id="tb_" text="表格参数" icon="tb" />
+  <parameter id="sys_" text="系统参数" icon="sys" />
+  <parameter id="custom_a" text="自定义A" icon="ca" value="$P{x}" parentId="vn_" preValue="old" fx="fx1,fx2" layer="L1,L2" autoAdd="Y" addNumber="5" resetDate="30" resetVaue="9" autoReset="M" timeFormat="yyyy/MM/dd HH:mm" />
+  <parameter id="custom_b" text="自定义B" parentId="vn_" autoAdd="Y" />
+  <parameter id="sys_ext" text="系统扩展" parentId="sys_" />
+  <text zindex="2" width="200" height="40" top="10" left="10" background="#EEEEEE">
+    <title>参数文本</title>
+    <border>false</border>
+    <codeText codeFormat="CODE_128" preValue="p" fontSize="9.5" rotate="90" needPrint="N" qrCodeTextFont="宋体" qrErrorLevel="M">12345$P{custom_a}</codeText>
+  </text>
+</model>

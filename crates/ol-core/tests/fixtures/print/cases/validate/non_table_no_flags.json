@@ -1,0 +1,31 @@
+{
+  "paper": {
+    "classify": "panel",
+    "left": 0,
+    "top": 0,
+    "width": 0,
+    "height": 0,
+    "title": "纸张"
+  },
+  "models": [
+    {
+      "classify": "text",
+      "left": 0,
+      "top": 0,
+      "width": 10,
+      "height": 10,
+      "title": "普通文本",
+      "codeText": "12345x"
+    },
+    {
+      "classify": "line",
+      "left": 0,
+      "top": 60,
+      "width": 10,
+      "height": 1,
+      "title": "线"
+    }
+  ],
+  "paperW": 100.0,
+  "paperH": 80.0
+}

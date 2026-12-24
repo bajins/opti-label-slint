@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="utf-8" tableHeadFix="0" firstPageTableHeadHidden="0" tablenotprintH="1" bgColor="" bgImage="" gradeShow="1" gradeSize="4" pagerWidth="120.0" pagerHeight="80.0" pagerScale="1" datasourceId="" datasourceName="" tableId="">
+  <pager printCopyNum="1" printPagerWidth="240.0" printPagerHeight="120.0" printLeftMargin="60" printRightMargin="0" printTopMargin="0" printBottomMargin="0" printPagerColNum="1" printPagerRowNum="1" printPagerColMargin="0" printPagerRowMargin="0" printOrientation="0" />
+  <printConditions>[]</printConditions>
+  <parameter id="fx_" text="自定义表达式" icon="fa fa-home fa-fw" />
+  <parameter id="vn_" text="自定义变量" icon="fa fa-home fa-fw" />
+  <parameter id="created_by" text="创建人" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="created_by" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="created_date" text="创建时间" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="created_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="global_id" text="全局编号" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="global_id" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="is_valid" text="启用" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="is_valid" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="org_code" text="组织编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="org_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="remark" text="备注" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="remark" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="updated_by" text="修改人" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="updated_by" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="updated_date" text="修改时间" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="updated_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_cap" text="载具容量" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="carr_cap" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="clean_times" text="清洁频率次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="clean_times" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="is_carr" text="载具" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="is_carr" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lifespan_times" text="寿命次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lifespan_times" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lifespan_warn_times" text="寿命预警次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lifespan_warn_times" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mixture_pattern" text="生产混工单模式" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mixture_pattern" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="country_code" text="国家地区编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="country_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="cust_code" text="客户编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="cust_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="cust_mtrl_code" text="客户物料编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="cust_mtrl_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="dc" text="D/C" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="dc" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="is_lpn_used" text="已使用" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="is_lpn_used" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="is_print" text="已打印" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="is_print" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="is_rma" text="客退品" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="is_rma" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lotno" text="生产批次" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lotno" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_crs_type" text="容器混装模式" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_crs_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_loc_stat" text="容器位置状态" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_loc_stat" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_nest_type" text="容器嵌套模式" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_nest_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_pkg_cap" text="容器容量" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_pkg_cap" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_qty" text="数量" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_qty" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_type" text="LPN类型" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_unit_type" text="容量单位" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_unit_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_use_type" text="容器用途" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="lpn_use_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_code" text="制造商编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mf_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_date" text="生产日期" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mf_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_mtrl_code" text="制造商物料编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mf_mtrl_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mtrl_code" text="物料编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mtrl_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mtrl_qtys" text="物料总数量" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="mtrl_qtys" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="pack_qty" text="最小包装数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="pack_qty" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="po_code" text="采购单编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="po_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="print_by" text="打印人" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="print_by" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="print_cn" text="打印次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="print_cn" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="print_date" text="打印时间" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="print_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="reg_src_type" text="来源" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="reg_src_type" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="ro_code" text="收料单编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="ro_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="sku_code" text="SKU编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="sku_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="sup_code" text="供应商编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="sup_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="sup_mtrl_code" text="供应商物料编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="sup_mtrl_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="used_by" text="使用人" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="used_by" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="used_date" text="使用时间" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="used_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_name" text="载具名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="carr_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_stat" text="载具状态" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="carr_stat" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="clean_count" text="清洁次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="clean_count" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="hold_by" text="锁定人" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="hold_by" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="hold_cause" text="锁定原因" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="hold_cause" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="hold_date" text="锁定时间" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="hold_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="tot_used_times" text="总使用次数" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="tot_used_times" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_code" text="载具编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="105,108" preValue="carr_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_md_code" text="载具型号编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="carr_md_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="carr_md_name" text="载具型号名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="" preValue="carr_md_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="tb_" text="Table变量" icon="fa fa-home fa-fw" />
+  <parameter id="sys_" text="模板变量" icon="fa fa-home fa-fw" />
+  <parameter id="currentPage" text="currentPage" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="totalPage" text="totalPage" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Page X of Y" text="Page X of Y" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="Page 1 of 1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Date" text="Date" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="2018-01-01" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Time" text="Time" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="12:00:00" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Datetime" text="Datetime" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="2018-01-01 12:00:00" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="tableSort" text="tableSort" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Year" text="Year" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="2020" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Month" text="Month" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="12" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Day" text="Day" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="12" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <panel tableTextFirstShow="0" isFix="0" zindex="101" width="340" height="227" top="0" left="20" background="#FFFFFF">
+    <title>制作面板</title>
+    <border borderWidth="1" borderColor="#1d4444" borderLineSolid="true">true</border>
+  </panel>
+  <varText tableTextFirstShow="0" isFix="0" zindex="108" width="338" height="20" top="194" left="0" background="" inTable="false">
+    <title>动态文本_8</title>
+    <border>false</border>
+    <codeText preValue="carr_code" fontFamily="黑体" fontSize="22.0" letter-spacing="1.0" line-height="20.0" fontAlign="center" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{carr_code}</codeText>
+  </varText>
+  <qrcode tableTextFirstShow="0" isFix="0" zindex="105" width="194" height="194" top="0" left="71" background="" inTable="false">
+    <title>动态二维_5</title>
+    <border>false</border>
+    <codeText codeFormat="QR_CODE" preValue="carr_code" codeHeight="194" codeWidth="194" qrErrorLevel="H">$P{carr_code}</codeText>
+  </qrcode>
+</model>
+

@@ -1,0 +1,84 @@
+{
+  "panel": {
+    "bgColor": "#FFFFFF",
+    "gridShow": 0,
+    "gridSize": 4,
+    "paperWidth": 120.0,
+    "paperHeight": 60.0,
+    "paperScale": 1,
+    "charSet": "UTF-8",
+    "printAttribute": {
+      "printCopyNum": 1,
+      "printPaperWidth": 120.0,
+      "printPaperHeight": 60.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printRightMargin": 0,
+      "printBottomMargin": 0,
+      "printPaperColNum": 1,
+      "printPaperRowNum": 1,
+      "printPaperColMargin": 0,
+      "printPaperRowMargin": 0,
+      "printOrientation": "p"
+    },
+    "modelList": [
+      {
+        "classify": "text",
+        "left": 5,
+        "top": 5,
+        "width": 60,
+        "height": 12,
+        "codeText": "12345横向标签",
+        "fontFamily": "SansSerif",
+        "fontSize": 8.0,
+        "fontColor": "#000000",
+        "fontAlign": "center",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "barcode",
+        "left": 5,
+        "top": 25,
+        "width": 60,
+        "height": 25,
+        "codeText": "9876543210",
+        "codeFormat": "CODE_128",
+        "codeWidth": 60,
+        "codeHeight": 25,
+        "codeTextSize": 0,
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      },
+      {
+        "classify": "qrcode",
+        "left": 70,
+        "top": 25,
+        "width": 20,
+        "height": 20,
+        "codeText": "CTX-QR",
+        "codeFormat": "QR_CODE",
+        "codeWidth": 20,
+        "codeHeight": 20,
+        "qrErrorLevel": "M",
+        "border": true,
+        "borderWidth": 1,
+        "borderColor": "#000000",
+        "borderLineSolid": true
+      }
+    ],
+    "modelParameterList": []
+  },
+  "datas": [
+    {}
+  ],
+  "ctx": {
+    "dpi": 300,
+    "copies": 3,
+    "orientation": "landscape"
+  }
+}

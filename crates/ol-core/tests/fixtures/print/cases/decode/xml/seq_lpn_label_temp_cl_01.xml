@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="utf-8" tableHeadFix="0" firstPageTableHeadHidden="0" tablenotprintH="1" bgColor="" bgImage="" gradeShow="1" gradeSize="4" pagerWidth="60.0" pagerHeight="40.0" pagerScale="5" datasourceId="" datasourceName="" tableId="">
+  <pager printCopyNum="1" printPagerWidth="60.0" printPagerHeight="45.0" printLeftMargin="0" printRightMargin="0" printTopMargin="0" printBottomMargin="0" printPagerColNum="1" printPagerRowNum="1" printPagerColMargin="0" printPagerRowMargin="0" printOrientation="0" />
+  <printConditions>[]</printConditions>
+  <parameter id="fx_" text="自定义表达式" icon="fa fa-home fa-fw" />
+  <parameter id="vn_" text="自定义变量" icon="fa fa-home fa-fw" />
+  <parameter id="lpn" text="LPN" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN编码,SDNC二维码,LPN编码1,LPN-QR-CODE,QR-T,TR" layer="111,116,180,183,179" preValue="lpn" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lotno" text="批次号" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="SDNC二维码,LPN-QR-CODE" layer="158" preValue="lotno" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="dc" text="D/C" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="QR-T" layer="" preValue="datecode" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mtrl_code" text="物料编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="125,179" preValue="mtrl_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mtrl_name" text="物料名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="138" preValue="mtrl_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mtrl_desc" text="物料规格" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="143" preValue="mtrl_desc" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="prod_code" text="产品编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="125,179" preValue="prod_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="prod_name" text="产品名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="138" preValue="prod_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="prod_desc" text="产品规格" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="143" preValue="prod_desc" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="prod_sku_code" text="产出品SKU编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="138" preValue="prod_sku_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="prod_lotno" text="产出品生产批次" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="143" preValue="prod_lotno" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lb_code" text="标签编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="125,179" preValue="lb_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lb_qty" text="标签数量" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="138" preValue="lb_qty" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mo_code" text="工单编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="143" preValue="mo_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_code" text="制造商编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="TR" layer="149,179" preValue="mf_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_name" text="制造商名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="165" preValue="mf_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="lpn_qty" text="QTY" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="173,179" preValue="lpn_qty" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="po_code" text="采购单编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="175" preValue="po_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="mf_date" text="生产日期" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="163,179" preValue="mf_date" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="sup_name" text="供应商名称" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="" layer="155" preValue="sup_name" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="LPN-QR-CODE" text="LPN-QR-CODE" icon="fa fa-scribd fa-fw" value="$P{lpn}&amp;$P{mtrl_code}&amp;$P{sup_code}&amp;$P{lpn_qty}&amp;$P{mf_date}&amp;$P{lotno}" parentId="fx_" fx="" layer="" preValue="lpn&amp;mtrl_code&amp;sup_code&amp;lpn_qty&amp;mf_date&amp;lotno" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="sup_code" text="供应商编码" icon="fa fa-scribd fa-fw" value="" parentId="vn_" fx="LPN-QR-CODE,TR" layer="179" preValue="sup_code" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="" timeFormat="" />
+  <parameter id="TR" text="TR" icon="fa fa-scribd fa-fw" value="$P{mtrl_code}&amp;$P{dc}&amp;extend1&amp;$P{lpn_qty}&amp;$P{mf_date}&amp;$P{sup_code}&amp;$P{mf_code}&amp;$P{lpn}" parentId="fx_" fx="" layer="" preValue="mtrl_code&amp;dc&amp;extend1&amp;lpn_qty&amp;mf_date&amp;sup_code&amp;mf_code&amp;lpn" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="tb_" text="Table变量" icon="fa fa-home fa-fw" />
+  <parameter id="sys_" text="模板变量" icon="fa fa-home fa-fw" />
+  <parameter id="currentPage" text="currentPage" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="totalPage" text="totalPage" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Page X of Y" text="Page X of Y" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="Page 1 of 1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Date" text="Date" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="2018-01-01" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Time" text="Time" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="12:00:00" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="Datetime" text="Datetime" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="2018-01-01 12:00:00" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <parameter id="tableSort" text="tableSort" icon="fa fa-scribd fa-fw" value="" parentId="sys_" fx="" layer="" preValue="1" autoAdd="N" addNumber="0" resetDate="0" resetVaue="0" autoReset="N" timeFormat="" />
+  <panel tableTextFirstShow="0" isFix="0" zindex="101" width="850" height="567" top="0" left="20" background="#FFFFFF">
+    <title>制作面板</title>
+    <border borderWidth="1" borderColor="#1d4444" borderLineSolid="true">true</border>
+  </panel>
+  <text tableTextFirstShow="0" isFix="0" zindex="103" width="200" height="40" top="0" left="316" background="" inTable="false">
+    <title>静态文本_3</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="30.0" letter-spacing="1.0" line-height="40.0" fontAlign="center" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;物料标识卡&lt;/div&gt;</codeText>
+  </text>
+  <box tableTextFirstShow="0" isFix="0" zindex="104" width="848" height="513" top="50" left="0" background="#FFFFFF" inTable="false">
+    <title>矩形_4</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="" />
+  </box>
+  <line tableTextFirstShow="0" isFix="0" zindex="107" width="848" height="10" top="113" left="0" background="" inTable="false">
+    <title>线条_7</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <text tableTextFirstShow="0" isFix="0" zindex="109" width="200" height="40" top="64" left="26" background="" inTable="false">
+    <title>静态文本_9</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="35.0" letter-spacing="1.0" line-height="40.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;LPN&lt;/div&gt;</codeText>
+  </text>
+  <text tableTextFirstShow="0" isFix="0" zindex="121" width="106" height="25" top="136" left="26" background="" inTable="false">
+    <title>静态文本_21</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;物料编码&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="122" width="86" height="444" top="117" left="107" background="" inTable="false">
+    <title>线条_22</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <line tableTextFirstShow="0" isFix="0" zindex="123" width="848" height="15" top="168" left="0" background="" inTable="false">
+    <title>线条_23</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="125" width="236" height="25" top="133" left="163" background="" inTable="false">
+    <title>动态文本_25</title>
+    <border>false</border>
+    <codeText preValue="mtrl_code" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mtrl_code}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="128" width="87" height="25" top="134" left="436" background="" inTable="false">
+    <title>静态文本_28</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;批次号&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="130" width="100" height="117" top="117" left="361" background="" inTable="false">
+    <title>线条_30</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <line tableTextFirstShow="0" isFix="0" zindex="131" width="100" height="115" top="118" left="495" background="" inTable="false">
+    <title>线条_31</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <text tableTextFirstShow="0" isFix="0" zindex="133" width="107" height="50" top="190" left="436" background="" inTable="false">
+    <title>静态文本_33</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;生产日期&lt;/div&gt;&lt;div&gt;&lt;br/&gt;&lt;/div&gt;</codeText>
+  </text>
+  <text tableTextFirstShow="0" isFix="0" zindex="135" width="106" height="25" top="192" left="26" background="" inTable="false">
+    <title>静态文本_35</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;物料名称&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="136" width="848" height="15" top="227" left="0" background="" inTable="false">
+    <title>线条_36</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="138" width="233" height="25" top="188" left="163" background="" inTable="false">
+    <title>动态文本_38</title>
+    <border>false</border>
+    <codeText preValue="mtrl_name" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mtrl_name}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="140" width="115" height="50" top="253" left="26" background="" inTable="false">
+    <title>静态文本_40</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;物料规格&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="141" width="848" height="15" top="292" left="0" background="" inTable="false">
+    <title>线条_41</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="143" width="384" height="25" top="250" left="163" background="" inTable="false">
+    <title>动态文本_43</title>
+    <border>false</border>
+    <codeText preValue="mtrl_desc" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mtrl_desc}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="145" width="130" height="25" top="319" left="15" background="" inTable="false">
+    <title>静态文本_45</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;制造商编码&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="146" width="848" height="15" top="358" left="0" background="" inTable="false">
+    <title>线条_46</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <line tableTextFirstShow="0" isFix="0" zindex="147" width="100" height="262" top="300" left="362" background="" inTable="false">
+    <title>线条_47</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="149" width="233" height="25" top="319" left="163" background="" inTable="false">
+    <title>动态文本_49</title>
+    <border>false</border>
+    <codeText preValue="mf_code" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mf_code}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="151" width="142" height="25" top="321" left="425" background="" inTable="false">
+    <title>静态文本_51</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;供应商简称&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="152" width="100" height="66" top="301" left="525" background="" inTable="false">
+    <title>线条_52</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="p" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="155" width="231" height="25" top="316" left="594" background="" inTable="false">
+    <title>动态文本_55</title>
+    <border>false</border>
+    <codeText preValue="sup_name" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{sup_name}</codeText>
+  </varText>
+  <varText tableTextFirstShow="0" isFix="0" zindex="158" width="269" height="25" top="136" left="565" background="" inTable="false">
+    <title>动态文本_58</title>
+    <border>false</border>
+    <codeText preValue="lotno" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{lotno}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="160" width="80" height="50" top="384" left="36" background="" inTable="false">
+    <title>静态文本_60</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;制造商&lt;/div&gt;&lt;div&gt;&lt;br/&gt;&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="161" width="413" height="15" top="425" left="0" background="" inTable="false">
+    <title>线条_61</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <varText tableTextFirstShow="0" isFix="0" zindex="163" width="260" height="25" top="189" left="565" background="" inTable="false">
+    <title>动态文本_63</title>
+    <border>false</border>
+    <codeText preValue="mf_date" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mf_date}</codeText>
+  </varText>
+  <varText tableTextFirstShow="0" isFix="0" zindex="165" width="234" height="25" top="387" left="163" background="" inTable="false">
+    <title>动态文本_65</title>
+    <border>false</border>
+    <codeText preValue="mf_name" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{mf_name}</codeText>
+  </varText>
+  <text tableTextFirstShow="0" isFix="0" zindex="167" width="59" height="25" top="453" left="44" background="" inTable="false">
+    <title>静态文本_67</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;QTY&lt;/div&gt;</codeText>
+  </text>
+  <line tableTextFirstShow="0" isFix="0" zindex="168" width="412" height="15" top="487" left="0" background="" inTable="false">
+    <title>线条_68</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText codeFormat="l" />
+  </line>
+  <text tableTextFirstShow="0" isFix="0" zindex="171" width="130" height="25" top="514" left="14" background="" inTable="false">
+    <title>静态文本_71</title>
+    <border>false</border>
+    <codeText preValue="" fontFamily="黑体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="true" rotate="0">&lt;div&gt;采购单编码&lt;/div&gt;</codeText>
+  </text>
+  <varText tableTextFirstShow="0" isFix="0" zindex="173" width="230" height="25" top="453" left="163" background="" inTable="false">
+    <title>动态文本_73</title>
+    <border>false</border>
+    <codeText preValue="lpn_qty" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{lpn_qty}</codeText>
+  </varText>
+  <varText tableTextFirstShow="0" isFix="0" zindex="175" width="231" height="25" top="511" left="162" background="" inTable="false">
+    <title>动态文本_75</title>
+    <border>false</border>
+    <codeText preValue="po_code" fontFamily="楷体" fontSize="25.0" letter-spacing="1.0" line-height="25.0" fontAlign="left" fontColor="#000000" fontUnderline="false" fontBold="false" fontItalic="false" fontEdit="false" rotate="0">$P{po_code}</codeText>
+  </varText>
+  <barcode barCodeFontPaddingType="1" tableTextFirstShow="0" isFix="0" zindex="183" width="225" height="46" top="62" left="137" background="" inTable="false">
+    <title>动态条码_51</title>
+    <border>false</border>
+    <codeText codeFormat="CODE_128" preValue="lpn" codeHeight="46" codeWidth="225" rotate="0" codeTextSize="0" qrCodeTextFont="">$P{lpn}</codeText>
+  </barcode>
+  <qrcode tableTextFirstShow="0" isFix="0" zindex="179" width="173" height="173" top="377" left="544" background="" inTable="false">
+    <title>动态二维_79</title>
+    <border>false</border>
+    <codeText codeFormat="QR_CODE" preValue="mtrl_code&amp;dc&amp;extend1&amp;lpn_qty&amp;mf_date&amp;sup_code&amp;mf_code&amp;lpn" codeHeight="173" codeWidth="173" qrErrorLevel="H">$P{mtrl_code}&amp;$P{dc}&amp;extend1&amp;$P{lpn_qty}&amp;$P{mf_date}&amp;$P{sup_code}&amp;$P{mf_code}&amp;$P{lpn}</codeText>
+  </qrcode>
+</model>
+

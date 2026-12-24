@@ -1,0 +1,5 @@
+ESC @
+ESC a 0
+GS ! 0
+hello
+ESC d 1

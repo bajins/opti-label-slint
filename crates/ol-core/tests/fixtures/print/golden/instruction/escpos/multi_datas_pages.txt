@@ -1,0 +1,16 @@
+ESC @
+ESC a 0
+GS ! 0
+第一张|1|2|Page 1 of 2
+ESC a 0
+GS ! 0
+多行
+ESC d 1
+ESC @
+ESC a 0
+GS ! 0
+第二张|2|2|Page 2 of 2
+ESC a 0
+GS ! 0
+多行
+ESC d 1

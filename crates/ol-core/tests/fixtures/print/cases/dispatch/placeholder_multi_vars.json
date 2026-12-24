@@ -1,0 +1,11 @@
+{
+  "toolName": "ZPL",
+  "template": "#name##age#|#special#",
+  "printDatas": [
+    {
+      "name": "Tom",
+      "age": 18,
+      "special": "$100\\d+"
+    }
+  ]
+}

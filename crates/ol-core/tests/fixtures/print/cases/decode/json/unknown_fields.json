@@ -1,0 +1,46 @@
+{
+  "charSet": "UTF-8",
+  "unknownTop": 1,
+  "printAttribute": {
+    "printCopyNum": 2,
+    "unknownAttr": "x"
+  },
+  "modelList": [
+    {
+      "classify": "text",
+      "codeText": "12345x",
+      "unknownModelField": true,
+      "extProps": {
+        "k": "v"
+      }
+    },
+    {
+      "classify": "qrcode",
+      "codeText": "$P{x}",
+      "qrErrorLevel": "H",
+      "unknown": null
+    }
+  ],
+  "modelParameterList": [
+    {
+      "id": "p1",
+      "text": "P",
+      "unknownParam": 3
+    }
+  ],
+  "datasourceList": [
+    {
+      "id": "d1",
+      "name": "D",
+      "type": "DATABASE",
+      "unknownDs": 1,
+      "datasets": [
+        {
+          "id": "s1",
+          "fields": [],
+          "unknownSet": 1
+        }
+      ]
+    }
+  ]
+}

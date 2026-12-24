@@ -1,0 +1,19 @@
+ESC @
+ESC a 1
+GS ! 0
+居中
+ESC a 2
+GS ! 0
+Right
+ESC a 1
+GS ! 0
+第一行
+第二行 A B--
+--X<tag&gt;
+ESC a 0
+GS ! 0
+"引号"\反斜杠
+ESC a 0
+GS ! 0
+1234
+ESC d 1

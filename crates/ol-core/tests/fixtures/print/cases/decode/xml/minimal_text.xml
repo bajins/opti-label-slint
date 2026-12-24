@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model charSet="UTF-8">
+  <pager printCopyNum="1" printPagerWidth="60.0" printPagerHeight="40.0" printLeftMargin="1" printRightMargin="2" printTopMargin="3" printBottomMargin="4" printPagerColNum="1" printPagerRowNum="1" printPagerColMargin="0" printPagerRowMargin="0" printOrientation="landscape" />
+  <text zindex="1" width="283" height="57" top="28" left="57" background="#FFFFFF">
+    <title>静态文本</title>
+    <border borderWidth="1" borderColor="#000000" borderLineSolid="true">true</border>
+    <codeText preValue="t" fontFamily="黑体" fontSize="12.0" fontAlign="center" fontVAlign="center" fontColor="#000000" fontUnderline="false" fontBold="true" fontItalic="false" fontEdit="true" rotate="0">12345你好</codeText>
+  </text>
+</model>
