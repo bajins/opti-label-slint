@@ -288,12 +288,12 @@ pub fn resolve_text(
 ///
 /// 模式仅支持 [`crate::javacompat::datetime`] 覆盖的字母子集；不支持的模式回退为缺省格式
 /// 并告警（Java `DateTimeFormatter` 支持更完整的模式，差异登记 parity）。
-/// 入参时间已是经 `env` 注入的本地墙钟时间，`tz_offset_seconds` 不参与格式化（保留签名以
-/// 明确时区来源，epoch 换算由调用方在构造 `now` 前完成）。
+/// 入参时间已是经 `env` 注入的本地墙钟时间，`tz_offset_seconds` 当前不参与格式化（epoch
+/// 换算由调用方在构造 `now` 前完成）；该参数预留给 P3c 的行级时区（`requestTimeZone`）。
 ///
 /// 形参 `value`：待格式化的本地日期时间；
 /// 形参 `time_format`：Java 风格模式串，`None` 或 Java 空白时使用缺省模式；
-/// 形参 `_tz_offset_seconds`：时区偏移秒数（当前实现不使用）。
+/// 形参 `_tz_offset_seconds`：时区偏移秒数，预留给 P3c 行级时区，当前不使用（入参已是本地墙钟）。
 pub fn format_date_for_param(
     value: NaiveDateTime,
     time_format: Option<&str>,

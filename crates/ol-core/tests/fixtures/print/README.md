@@ -10,7 +10,7 @@
 | --- | --- |
 | `cases/` | 生成器输入用例（JSON/XML/YAML 文本），由人工编写或从源项目派生 |
 | `golden/` | 源实现输出的结果（`*.json` 为紧凑 JSON + 末尾 `\n`；`instruction/**/*.txt` 为 UTF-8 原样字节） |
-| `MANIFEST.sha256` | `golden/` 下每个文件的 SHA256（小写十六进制），行格式 `<sha256>  golden/<相对路径>`，按路径排序、LF 换行 |
+| `MANIFEST.sha256` | `golden/` 下每个文件的 SHA256（小写十六进制），行格式 `<sha256>  golden/<相对路径>`，按路径排序、LF 换行；仅覆盖 `golden/**`，不含 `cases/**` |
 
 仓库根 `.gitattributes` 将 `crates/ol-core/tests/fixtures/print/**` 标记为 `-text`，
 防止 Git 换行转换破坏字节 Golden。
@@ -53,10 +53,10 @@
 
 ```powershell
 # 生成（覆盖仓库 golden/ 与 MANIFEST.sha256；临时产物只写 %TEMP%）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1
+powershell -NoProfile -File scripts\gen-p3a-goldens.ps1
 
 # 只校验不改写仓库（在 %TEMP% 复制 cases 后运行，再比对两次输出、派生 cases、golden 与 MANIFEST）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1 -Verify
+powershell -NoProfile -File scripts\gen-p3a-goldens.ps1 -Verify
 
 # 仓库内清单校验（不联网、不调用 Java）
 cargo test -p ol-core --test print_golden_manifest
@@ -97,8 +97,8 @@ cargo test -p ol-core --test print_golden_manifest
 `binding` 组由 P3a 数据绑定实现阶段（Task 5）扩展 Java harness 新增：仅调用源
 `AutoPrintUtil.replaceDatasourceParameterByData`（`$P{}`）与 `replaceTableParameterByData`
 （`$P{}` 后 `$T{}`）两个 public 方法，不属于 Task 1 的初始语料。`dispatch` 的
-`generator_zpl_raw` 对应的显式格式生成路径已由 P3a 四语言生成器完整接入，Task 6 期间的
-生成器占位接缝已移除，不存在未接入语言。
+`generator_zpl_raw` 对应的显式格式生成路径已由 P3a 四语言生成器完整接入：四语言均已接入，
+`generate_by_kind` 的 `None` 分支仅为未来扩展接缝，当前不可达。
 
 ## 派生 JSON/YAML 用例
 
@@ -117,8 +117,9 @@ cargo test -p ol-core --test print_golden_manifest
 源 `AutoPrintUtil.replaceDatasourceParameterByData` 在没有 `sysParams` 覆盖时用墙钟生成
 `Date/Time/Datetime/Year/Month/Day`。生成器对**每一个** `binding`、`instruction`、`dispatch` 用例强制补齐
 这六个键（`Date=2026-01-02`、`Time=03:04:05`、`Datetime=2026-01-02 03:04:05`、`Year=2026`、
-`Month=01`、`Day=02`），用例显式提供的值优先，`binding` 同样经 `PrintModelUtil.pushSysParams`
-在 `finally` 中清除；`dates_and_sysparams` 用例同时固定显式覆盖值（`Date=1999-12-31`）与 `requestTimeZone`
+`Month=01`、`Day=02`），用例显式提供的值优先；三个分组均在生成前经
+`PrintModelUtil.pushSysParams` 落地，并在 `finally` 中 `clearSysParams` 清除；
+`dates_and_sysparams` 用例同时固定显式覆盖值（`Date=1999-12-31`）与 `requestTimeZone`
 （`typedDatas` 中以 `java.util.TimeZone` 对象承载，取 `Asia/Shanghai`）。
 `var_text_bind` 用例的 `Date` 类型数据值由生成器以**系统默认时区**的本地时间构造，
 故要求生成与验收处于同一时区；跨时区重生成需要连同该用例一并复核。

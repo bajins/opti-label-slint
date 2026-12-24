@@ -7,11 +7,20 @@
 //! 设计意图：源实现为 SnakeYAML 2.7（YAML 1.1）＋Jackson `convertValue`，`serde_yaml`
 //! 采用 YAML 1.2 核心模式，重复键、1.1 布尔、时间戳、合并键与非有限数等边缘语义存在
 //! 差异；这些差异登记于 `docs/parity/README.md`（P-59），Golden 只覆盖两者一致的形态。
+//! 资源约束：`serde_yaml` 在反序列化时展开别名且不限制别名数量，解析前先按 SnakeYAML
+//! 默认值预检码点上限与别名记号预算（近似扫描，差异登记于 P-80），防止小型别名炸弹
+//! 放大内存。
 
 use serde_yaml::Value as YamlValue;
 use tracing::warn;
 
 use crate::print::model::PrintPanel;
+
+/// SnakeYAML `LoaderOptions.codePointLimit` 的默认码点上限。
+const MAX_CODE_POINTS: usize = 3_145_728;
+
+/// SnakeYAML `LoaderOptions.maxAliasesForCollections` 的默认别名上限。
+const MAX_ALIASES: usize = 50;
 
 /// 解码 YAML 模板文本。
 ///
@@ -22,6 +31,16 @@ use crate::print::model::PrintPanel;
 /// 形参 `text`：UTF-8 YAML 模板文本。
 pub fn decode_yaml(text: &str) -> Option<PrintPanel> {
     if text.is_empty() {
+        return None;
+    }
+    // 资源预检：先判字节长度（UTF-8 字节数不小于码点数）避免大输入的双重全量扫描，
+    // 再按码点数与别名预算拒绝，均在 `serde_yaml` 解析（会展开别名）之前完成。
+    if text.len() > MAX_CODE_POINTS && text.chars().count() > MAX_CODE_POINTS {
+        warn!("YAML模板超过码点上限{MAX_CODE_POINTS}, 拒绝解析");
+        return None;
+    }
+    if count_alias_tokens(text, MAX_ALIASES) > MAX_ALIASES {
+        warn!("YAML模板别名数超过上限{MAX_ALIASES}, 拒绝解析");
         return None;
     }
     let value: YamlValue = match serde_yaml::from_str(text) {
@@ -53,9 +72,97 @@ pub fn decode_yaml(text: &str) -> Option<PrintPanel> {
     }
 }
 
+/// 别名扫描状态：普通文本、单/双引号标量内部与行注释内部。
+#[derive(Clone, Copy)]
+enum AliasScanState {
+    /// 普通文本；仅此状态下的 `*name` 计为别名记号。
+    Plain,
+    /// 单引号标量内部，`''` 为转义的单引号。
+    SingleQuoted,
+    /// 双引号标量内部，反斜杠转义下一字符。
+    DoubleQuoted,
+    /// 行注释内部，直到换行。
+    Comment,
+}
+
+/// 估算别名记号（`*name`）数量；超过 `limit` 时提前返回。
+///
+/// SnakeYAML 在解析阶段按别名事件计数并拒绝超限文档，而 `serde_yaml` 在反序列化时展开
+/// 别名、无数量限制，小型别名炸弹即可放大内存。扫描器只排除单/双引号标量与行注释中的
+/// `*`；块标量内容与紧凑流式映射写法按普通文本处理，可能把文本中的 `*` 多计为别名——
+/// 多计只会更早拒绝、不会放过攻击输入（近似性登记于 parity）。
+///
+/// 形参 `text`：UTF-8 YAML 文本；
+/// 形参 `limit`：别名预算，计数超过该值即提前返回。
+fn count_alias_tokens(text: &str, limit: usize) -> usize {
+    let mut state = AliasScanState::Plain;
+    let mut escaped = false;
+    let mut previous: Option<char> = None;
+    let mut count = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match state {
+            AliasScanState::Plain => match ch {
+                '\'' => state = AliasScanState::SingleQuoted,
+                '"' => state = AliasScanState::DoubleQuoted,
+                // `#` 仅在行首或空白之后才开始注释（`a#b` 中的 `#` 属于普通标量）。
+                '#' if previous.is_none_or(char::is_whitespace) => {
+                    state = AliasScanState::Comment;
+                }
+                '*' if at_node_start(previous) => {
+                    count += 1;
+                    if count > limit {
+                        return count;
+                    }
+                }
+                _ => {}
+            },
+            AliasScanState::SingleQuoted => {
+                if ch == '\'' {
+                    // `''` 是标量内的转义单引号，仍处于单引号状态。
+                    if chars.peek() == Some(&'\'') {
+                        let _ = chars.next();
+                    } else {
+                        state = AliasScanState::Plain;
+                    }
+                }
+            }
+            AliasScanState::DoubleQuoted => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    state = AliasScanState::Plain;
+                }
+            }
+            AliasScanState::Comment => {
+                if ch == '\n' {
+                    state = AliasScanState::Plain;
+                }
+            }
+        }
+        previous = Some(ch);
+    }
+    count
+}
+
+/// 判断 `*` 是否处于节点起始位置：文本开头、空白之后或流式集合起始符之后。
+///
+/// 普通标量内部的 `*`（如 `a*b`、URL 路径）不计入别名；`:` 之后计入以覆盖紧凑流式
+/// 映射写法，可能对 `b:*c` 之类的普通标量多计（保守方向，偏安全）。
+///
+/// 形参 `previous`：当前字符之前的字符，文本开头为 `None`。
+fn at_node_start(previous: Option<char>) -> bool {
+    match previous {
+        None => true,
+        Some(prev) => prev.is_whitespace() || matches!(prev, '[' | '{' | ',' | ':'),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::decode_yaml;
+    use super::{MAX_ALIASES, MAX_CODE_POINTS, count_alias_tokens, decode_yaml};
 
     #[test]
     fn should_require_mapping_root_and_reject_empty_or_broken_documents() {
@@ -107,6 +214,56 @@ mod tests {
         assert_eq!(models[0].classify.as_deref(), Some("text"));
         assert_eq!(models[0].code_text.as_deref(), Some("$P{x}"));
         assert!(models[0].border);
+    }
+
+    #[test]
+    fn should_count_alias_tokens_outside_quotes_and_comments() {
+        assert_eq!(count_alias_tokens("a*b", MAX_ALIASES), 0);
+        assert_eq!(count_alias_tokens("\"*a\"", MAX_ALIASES), 0);
+        assert_eq!(count_alias_tokens("'*a''*b'", MAX_ALIASES), 0);
+        assert_eq!(count_alias_tokens("# *a\nk: v\n", MAX_ALIASES), 0);
+        assert_eq!(count_alias_tokens("k: *a\n", MAX_ALIASES), 1);
+        assert_eq!(count_alias_tokens("[*a, *b]", MAX_ALIASES), 2);
+        assert_eq!(count_alias_tokens("- *a\n- \"x\"\n- *b\n", MAX_ALIASES), 2);
+    }
+
+    #[test]
+    fn should_reject_alias_bombs_and_oversized_text_before_parsing() {
+        // 嵌套锚点 + 51 个别名：超过 SnakeYAML 默认 maxAliasesForCollections=50，
+        // 必须在 serde_yaml 展开别名之前快速拒绝。
+        let bomb = format!(
+            "base: &a0 [x, x]\nlevel1: &a1 [{}]\n",
+            "*a0, ".repeat(MAX_ALIASES) + "*a0"
+        );
+        assert!(decode_yaml(&bomb).is_none());
+
+        // 恰在预算内（50 个别名）仍可解析：未知字段被忽略，别名正常展开。
+        let allowed = format!(
+            "base: &a0 item\naliasList: [{}]\n",
+            "*a0, ".repeat(MAX_ALIASES - 1) + "*a0"
+        );
+        assert!(decode_yaml(&allowed).is_some());
+
+        // 超过码点上限的文本在解析前被拒绝（无需构造合法 YAML）。
+        let oversized = format!("charSet: {}", "a".repeat(MAX_CODE_POINTS));
+        assert!(decode_yaml(&oversized).is_none());
+    }
+
+    #[test]
+    fn should_allow_star_characters_inside_quoted_and_plain_scalars() {
+        let panel = decode_yaml(
+            "charSet: \"GB*18030\"\n\
+             bgColor: 'x * y'\n\
+             modelList:\n\
+             - {classify: text, codeText: a*b, title: '*not-an-alias'}\n\
+             # *comment-token 不是别名\n",
+        )
+        .expect("引号与普通标量中的 * 不应被当作别名");
+        assert_eq!(panel.char_set.as_deref(), Some("GB*18030"));
+        assert_eq!(panel.bg_color.as_deref(), Some("x * y"));
+        let models = panel.model_list.as_ref().expect("应含 modelList");
+        assert_eq!(models[0].code_text.as_deref(), Some("a*b"));
+        assert_eq!(models[0].title.as_deref(), Some("*not-an-alias"));
     }
 
     #[test]

@@ -255,23 +255,21 @@ fn case_context(case: &Value) -> PdfPrintContext {
     .unwrap_or_else(|error| panic!("ctx 构造失败: {error}"))
 }
 
-/// 解码 Golden 中的分发帧列表（Base64 字符串数组）。
+/// 解码 Golden 中的分发帧列表（Base64 字符串数组）；缺少 `frames` 键视为夹具损坏。
 ///
 /// 形参 `golden`：Golden 根节点。
 fn golden_frames(golden: &Value) -> Vec<Vec<u8>> {
-    golden
+    let frames = golden
         .get("frames")
         .and_then(Value::as_array)
-        .map(|frames| {
-            frames
-                .iter()
-                .map(|frame| {
-                    let text = frame.as_str().expect("Golden 帧应为 Base64 字符串");
-                    b64_decode_java(text).expect("Golden 帧应为合法 Base64")
-                })
-                .collect()
+        .expect("Golden 缺少 frames 数组");
+    frames
+        .iter()
+        .map(|frame| {
+            let text = frame.as_str().expect("Golden 帧应为 Base64 字符串");
+            b64_decode_java(text).expect("Golden 帧应为合法 Base64")
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// 读取用例整数字段，缺省或非整数时返回默认值。

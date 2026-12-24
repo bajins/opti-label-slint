@@ -16,11 +16,11 @@
 
 - 只写入 `E:\projects\opti-label-slint` 与 `%TEMP%`（`C:\Users\bajins\AppData\Local\Temp`）；源项目 `E:\projects\opti-label` 只读，禁止编译（`mvn`/`javac` 输出到源目录）。
 - 提交规范：Conventional Commits（`<type>(<scope>): <subject>`）；**禁止 `Co-Authored-By` 行**。
-- 库代码禁止 `unwrap()/expect()/panic!`（测试除外）；错误统一 `ol_core::error::AppError`；解码器对齐源语义返回 `Option<PrintPanel>`（失败 `warn!`），分派/发送边界转 `AppError`（`模板解析失败`、`不支持的模板格式: {format}`；发送异常包装用源文案 `打印服务异常:`——源 `ZplPrintProviderImpl.java:80`，TSPL/EPL/ESC-POS/OPTI_LABEL 同，内层 `InstructionPrintUtil` 为 `Print fail: {getErrMsgByException}`；P3a 固化这两层文案，P3c 的 Provider 只做外层包装、不重复加文案）。
+- 库代码禁止 `unwrap()/expect()/panic!`（测试除外）；错误统一 `ol_core::error::AppError`；解码器对齐源语义返回 `Option<PrintPanel>`（失败 `warn!`），分派/发送边界转 `AppError`（`模板解析失败`、`不支持的模板格式: {format}`；发送异常包装用源文案 `打印服务异常:`——源 `ZplPrintProviderImpl.java:80`，TSPL/EPL/ESC-POS/OPTI_LABEL 同，内层 `InstructionPrintUtil` 为 `Print fail: {getErrMsgByException}`；P3a 由 `send_instruction_frames` 固化唯一一层 `打印服务异常:` 前缀，P3c 的 Provider 原样透传（`模板解析失败` 同样透传），不得重复包装）。
 - 所有字符串空白/裁剪判定复用 `ol_core::javacompat::str::{java_trim, java_is_blank, java_is_whitespace}`；不得用 Rust `trim()`/`is_blank()` 替代；Java `Float.toString`/`BigDecimalUtil` 语义只经 `javacompat::floatdec`，不得在生成器中用裸 `f32` 四则运算替代。
 - 指令输出为 UTF-8 字节；**逐字节**与 Java Golden 一致（换行统一 `\n`；生成器不得追加或省略末尾换行）。ESC/POS 是“可读标记文本”（`ESC @`、`GS k ...` 字符串），不是原始控制字节（评审 m1）。
 - 每个任务结束必须：`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 通过，再提交。
-- 构建命令前设置环境（Windows PowerShell 5.1 与 PowerShell 7 通用；本机只有 5.1，脚本与命令一律 5.1 兼容写法，脚本用 `powershell -NoProfile -ExecutionPolicy Bypass -File` 调用，**不用 `pwsh`**）：
+- 构建命令前设置环境（Windows PowerShell 5.1 与 PowerShell 7 通用；本机只有 5.1，脚本与命令一律 5.1 兼容写法，脚本用 `powershell -NoProfile -File` 按默认执行策略调用，**不用 `pwsh`**）：
   ```powershell
   $env:PATH = "$env:TEMP\optilabel-tools\cmake\bin;$env:TEMP\optilabel-tools\nasm;$env:PATH"
   $env:PERL = "$env:TEMP\optilabel-tools\strawberry\perl\bin\perl.exe"
@@ -87,14 +87,14 @@
 
 **Interfaces:**
 - `PrintGoldenGen`：`public static void main(String[] args)`（参数：`<sourceRoot> <casesDir> <outDir>`）；内部 `runGroup(name, handler)`；文件读写显式 UTF-8 / 原始字节；输出目录覆盖前清空（仅 `%TEMP%` 或显式 fixtures 目标）；不直接读取系统时间（日期变量经 `pushSysParams` 固定）。
-- 脚本：`scripts/gen-p3a-goldens.ps1 -SourceRoot E:\projects\opti-label -CasesDir <repo>\crates\ol-core\tests\fixtures\print\cases -OutDir <repo>\crates\ol-core\tests\fixtures\print\golden [-Verify]`，调用：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1 -Verify`。
+- 脚本：`scripts/gen-p3a-goldens.ps1 -SourceRoot E:\projects\opti-label -CasesDir <repo>\crates\ol-core\tests\fixtures\print\cases -OutDir <repo>\crates\ol-core\tests\fixtures\print\golden [-Verify]`，调用：`powershell -NoProfile -File scripts\gen-p3a-goldens.ps1 -Verify`。
 
 **Tests:**
 - `print_golden_manifest.rs`：逐条校验 `MANIFEST.sha256` 与文件一致；统计各组用例数并断言最低覆盖（math≥30、model≥4、decode/xml≥6、decode/json≥6、decode/yaml≥4、instruction 每语言≥13、dispatch≥4、validate≥6）；断言各 cases 均有对应 golden；不联网、不调用 Java。
 - 脚本运行两次输出树 SHA256 相同；`-Verify` 不改写 fixtures；源项目 `git status --porcelain` 前后一致。
 - 测试命令（构建环境见 Global Constraints）：
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1 -Verify
+  powershell -NoProfile -File scripts\gen-p3a-goldens.ps1 -Verify
   cargo test -p ol-core --test print_golden_manifest
   ```
 - [ ] Step 1: 最小冒烟——写 `PrintGoldenGen` 的 `math` 组与脚本的“解压依赖/编译/运行/比对”骨架，跑通并核对 `BigDecimalUtil` 结果；README 记录 `target\classes` 与 fat jar 的 SHA256。
@@ -551,8 +551,8 @@
 - 源项目只读复核：`git -C E:\projects\opti-label status --porcelain` 在全部任务前后一致；`%TEMP%` 临时目录清理。
 - 真实/门控项：`OL_TEST_PRINTER` 的 winspool 发送、`OL_WINSPOOL_EXPECT_PRINTER` 的枚举命中；无实体打印机时记录跳过原因与替代证据。
 - 行为边界：指令生成不依赖列/行布局；TSPL `PRINT` 取 `resolveCopies`（≤0→1）、EPL 恒 1；ESC/POS 文本化；`templateFormat` 显式注册才走生成；空模板与空数据都不发送。
-- parity 登记（从 P-54 之后续写，状态 `待 P6 签收`）：XML 仅 UTF-8/解析器差异（P-57）、YAML 引擎差异（P-59）、Jackson 类型宽容差异（P-58，JSON/YAML 共用转换路径）、交叉占位符依赖 JVM HashMap 顺序（P-61）、JPEG/透明图像解码像素差异（P-73）、Win32 枚举列表/顺序/去重差异（P-77）、Winspool RAW 错误文案/作业名/数据类型差异（P-78）、空数据空作业行为（P-79）、格式注册表仅内置三格式（P-60）、`PrintData` 中 Date/BigDecimal 承载策略（P-62）、`text` 前缀代理对截断（P-63）、日期模式子集回退（P-64）、非表格与表格动态组件 `codeText=null` 容错（P-65）、`printAttribute=None` 边距容错（P-66）、指令分派文件回退不在 P3a（P-67）、`parse_float_safely` 表头高度解析差异（P-68）、表格行非对象元素容错（P-69）、指令坐标原生 float/floatdec 1 ulp 差异（P-70）、lossy UTF-8 替换粒度差异（P-71）、ZPL 边框/线条颜色解析容错（P-72）、TSPL 图像解码像素差异（P-74，同 P-73 口径）、EPL 图像解码像素差异（P-75，同 P-73 口径）、ESC/POS 图像解码像素差异（P-76，同 P-73 口径）、`floatdec` 非有限输入 IEEE 回退与 JSON 显式 null 列表归一（P-55/P-56 已登记）。P-15 更新为已接入真实 Winspool 枚举（枚举差异见 P-77）；P-37 仍由 P3c 关闭（P3a 已交付枚举与指令/RAW 域，识别中心打印链仍走占位端口）。
-- 文档：`docs/build-notes.md` 追加 P3a Golden 生成方法/环境（JDK 25、`target\classes` 与 fat jar SHA256、PowerShell 5.1 脚本）、覆盖与验收结果；`docs/specs/03-print-domain.md` 记录错误文案 `打印服务异常:` 与差异引用；`CLAUDE.md` FFI 白名单（若批准）。
+- parity 登记（从 P-54 之后续写，状态 `待 P6 签收`）：XML 仅 UTF-8/解析器差异（P-57）、YAML 引擎差异（P-59）、Jackson 类型宽容差异（P-58，JSON/YAML 共用转换路径）、交叉占位符依赖 JVM HashMap 顺序（P-61）、JPEG/透明图像解码像素差异（P-73）、Win32 枚举列表/顺序/去重差异（P-77）、Winspool RAW 错误文案/作业名/数据类型差异（P-78）、空数据空作业行为（P-79）、格式注册表仅内置三格式（P-60）、`PrintData` 中 Date/BigDecimal 承载策略（P-62）、`text` 前缀代理对截断（P-63）、日期模式子集回退（P-64）、非表格与表格动态组件 `codeText=null` 容错（P-65）、`printAttribute=None` 边距容错（P-66）、指令分派文件回退不在 P3a（P-67）、`parse_float_safely` 表头高度解析差异（P-68）、表格行非对象元素容错（P-69）、指令坐标原生 float/floatdec 1 ulp 差异（P-70）、lossy UTF-8 替换粒度差异（P-71）、ZPL 边框/线条颜色解析容错（P-72）、TSPL 图像解码像素差异（P-74，同 P-73 口径）、EPL 图像解码像素差异（P-75，同 P-73 口径）、ESC/POS 图像解码像素差异（P-76，同 P-73 口径）、YAML/JSON 解码资源上限与解析深度差异（P-80）、图片格式覆盖差异（P-81）、极端坐标加法饱和与 Java int 回绕差异（P-82）、`floatdec` 非有限输入 IEEE 回退与 JSON 显式 null 列表归一（P-55/P-56 已登记）。P-15 更新为已接入真实 Winspool 枚举（枚举差异见 P-77）；P-37 仍由 P3c 关闭（P3a 已交付枚举与指令/RAW 域，识别中心打印链仍走占位端口）。
+- 文档：`docs/build-notes.md` 追加 P3a Golden 生成方法/环境（JDK 25、`target\classes` 与 fat jar SHA256、PowerShell 5.1 脚本）、覆盖与验收结果；`docs/specs/03-print-domain.md` 记录错误文案 `打印服务异常:`（`send_instruction_frames` 持有唯一外层前缀，P3c 原样透传 `打印服务异常:`/`模板解析失败`、不再包装）与差异引用；`CLAUDE.md` FFI 白名单（若批准）。
 
 **验收命令：**
 ```powershell
@@ -560,7 +560,7 @@ $env:PATH = "$env:TEMP\optilabel-tools\cmake\bin;$env:TEMP\optilabel-tools\nasm;
 $env:PERL = "$env:TEMP\optilabel-tools\strawberry\perl\bin\perl.exe"
 $env:LIBCLANG_PATH = "$env:TEMP\optilabel-tools\libclang\clang\native"
 
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gen-p3a-goldens.ps1 -Verify
+powershell -NoProfile -File scripts\gen-p3a-goldens.ps1 -Verify
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p ol-core print

@@ -356,7 +356,7 @@ pub struct PanelQueryParam {
 /// 判断组件是否应在输出阶段跳过。
 ///
 /// 语义与源实现一致：`need_print` 为 null 或 Java 空白（含空串、全角空格）时不跳过；
-/// 去除首尾空白后仍不等于 `"Y"` 的任意其他值（含小写 `"y"`）跳过。
+/// 非空白且不恰为 `"Y"` 的任意其他值（`" Y "`、`"y"`、`"N"` 等）跳过，不做裁剪。
 ///
 /// 形参 `model`：待判定的打印组件。
 pub fn should_skip_print(model: &PrintModel) -> bool {
