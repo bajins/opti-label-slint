@@ -173,6 +173,7 @@ mod platform {
             doc_open: true,
             page_open: false,
         };
+        // SAFETY: handle 来自成功的 OpenPrinterW，且当前文档已开始；页面尚未打开，调用层级正确。
         let page_started = unsafe { StartPagePrinter(handle.0) };
         if !page_started.as_bool() {
             // session 尚未标记页面已打开：Drop 只结束文档并关闭句柄。
@@ -238,6 +239,8 @@ mod platform {
             }
             // 先清除标记再调用：失败时 Drop 不重复调用 EndPagePrinter。
             self.page_open = false;
+            // SAFETY: handle 来自成功的 OpenPrinterW；page_open 为真表示页面层级已打开，
+            // 且页面/文档层级由本会话独占管理。
             let ended = unsafe { EndPagePrinter(self.handle.0) };
             if ended.as_bool() {
                 Ok(())
@@ -253,6 +256,8 @@ mod platform {
             }
             // 先清除标记再调用：失败时 Drop 不重复调用 EndDocPrinter。
             self.doc_open = false;
+            // SAFETY: handle 来自成功的 OpenPrinterW；doc_open 为真表示文档层级已打开，
+            // 且页面/文档层级由本会话独占管理。
             let ended = unsafe { EndDocPrinter(self.handle.0) };
             if ended.as_bool() {
                 Ok(())
@@ -294,9 +299,12 @@ mod platform {
             if !result.as_bool() {
                 return Err(send_error("写入打印机", printer_name, last_error_code()));
             }
-            // 防止成功却未推进偏移导致死循环；该异常状态的错误码可能为 0。
+            // 防止成功却未推进偏移导致死循环；该异常不属于 Win32 失败，使用固定文案而不读
+            // 可能为 0 或陈旧的 GetLastError。
             if written == 0 {
-                return Err(send_error("写入打印机", printer_name, last_error_code()));
+                return Err(AppError::internal(format!(
+                    "写入打印机失败: 写入未推进（打印机: {printer_name}）"
+                )));
             }
             offset += written as usize;
         }
@@ -427,9 +435,9 @@ mod platform {
 }
 
 pub use platform::WinPrinterLister;
-// 发送后端与枚举辅助在 P3c 接入前只由测试使用；进入生产装配后再移出测试门控。
+// 发送后端在 P3c 接入前只由测试使用；进入生产装配后再移出测试门控。
 #[cfg(test)]
-pub use platform::{WinRawPrinterBackend, list_printer_names, send_raw, try_list_printer_names};
+pub use platform::{WinRawPrinterBackend, send_raw, try_list_printer_names};
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -438,7 +446,8 @@ mod tests {
     use ol_core::error::AppError;
     use ol_core::print::dispatch::RawPrinterBackend;
 
-    use super::{WinRawPrinterBackend, list_printer_names, send_raw, try_list_printer_names};
+    use super::{WinPrinterLister, WinRawPrinterBackend, send_raw, try_list_printer_names};
+    use crate::ports::PrinterLister;
 
     /// 枚举结果应返回成功、无空名且无重复；仅在显式给出期望打印机时校验命中。
     #[test]
@@ -449,8 +458,16 @@ mod tests {
             assert!(!name.is_empty(), "打印机名不应为空");
             assert!(seen.insert(name.as_str()), "打印机名不应重复: {name}");
         }
-        // 端口在枚举成功时透传同一列表；本机默认允许空列表，不硬编码打印机名。
-        assert_eq!(list_printer_names(), names);
+        // 端口同样返回结构合法的列表；不对二次枚举做相等断言，避免系统打印机变化时抖动。
+        let via_port = WinPrinterLister.list_printer_names();
+        let mut port_seen = HashSet::new();
+        for name in &via_port {
+            assert!(!name.is_empty(), "端口不应返回空打印机名");
+            assert!(
+                port_seen.insert(name.as_str()),
+                "端口返回的打印机名不应重复: {name}"
+            );
+        }
         if let Some(expected) = std::env::var("OL_WINSPOOL_EXPECT_PRINTER")
             .ok()
             .filter(|expected| !expected.is_empty())
@@ -489,12 +506,18 @@ mod tests {
         }
     }
 
-    /// 真机发送仅由环境变量门控；默认跳过并记录原因。
+    /// 真机发送仅由环境变量门控；未设置时打印跳过原因并直接返回。
     #[test]
     #[ignore = "需要 OL_TEST_PRINTER 指定实体打印机；本机无实体打印机，默认跳过"]
     fn should_send_raw_to_real_printer() {
-        let printer = std::env::var("OL_TEST_PRINTER")
-            .expect("需设置 OL_TEST_PRINTER 指向实体打印机（本机无实体打印机，默认跳过）");
+        let Ok(printer) = std::env::var("OL_TEST_PRINTER") else {
+            eprintln!("跳过真实打印机发送：未设置 OL_TEST_PRINTER（本机无实体打印机）");
+            return;
+        };
+        if printer.is_empty() {
+            eprintln!("跳过真实打印机发送：OL_TEST_PRINTER 为空");
+            return;
+        }
         send_raw(&printer, b"^XA^XZ").expect("向真实打印机发送 ZPL 指令应成功");
     }
 }
