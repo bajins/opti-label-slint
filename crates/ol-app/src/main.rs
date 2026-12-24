@@ -25,6 +25,7 @@ mod tasks;
 mod theme;
 mod toast;
 mod tray;
+mod winspool;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

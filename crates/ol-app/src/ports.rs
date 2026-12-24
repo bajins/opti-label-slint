@@ -1,9 +1,9 @@
 //! 外部能力端口：文件夹监控与打印机枚举的显式抽象。
 //!
-//! P1 仅交付配置域，真实的目录监控（P2）与打印机枚举（P3a）尚未接入；通过端口
-//! 让系统配置页面向稳定接口编程，占位实现明确暴露未接入状态而不伪装已完成能力。
-//! P2 起 [`SwappableFolderWatch`] 在服务装配完成后绑定真实监控服务，未就绪期间保持
-//! 与 P1 相同的未接入错误，避免启动早期误报可监控。
+//! 通过端口让系统配置页面向稳定接口编程：文件夹监控由 [`SwappableFolderWatch`] 在服务
+//! 装配完成后绑定真实监控服务，未就绪期间明确返回未接入错误；打印机枚举在 P3a 起由
+//! `crate::winspool::WinPrinterLister` 提供真实 Winspool 实现，[`EmptyPrinterLister`]
+//! 仅保留给测试注入与未装配场景，避免启动早期误报能力已完成。
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -125,11 +125,15 @@ pub trait PrinterLister: Send + Sync {
     fn list_printer_names(&self) -> Vec<String>;
 }
 
-/// 尚未接入打印机枚举时的占位端口：始终返回空列表。
+/// 不返回任何打印机的空端口：供测试注入与未装配场景使用。
+///
+/// 生产装配使用 `crate::winspool::WinPrinterLister`；保留本类型便于测试断言空列表
+/// 与构造不依赖系统打印机状态的上下文。
+#[cfg_attr(not(test), expect(dead_code, reason = "测试注入保留的空打印机端口"))]
 pub struct EmptyPrinterLister;
 
 impl PrinterLister for EmptyPrinterLister {
-    /// 占位端口不返回任何打印机。
+    /// 空端口不返回任何打印机。
     fn list_printer_names(&self) -> Vec<String> {
         Vec::new()
     }

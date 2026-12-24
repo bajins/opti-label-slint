@@ -24,9 +24,10 @@ use ol_ocr::engine::{OneOcrPool, PaddlePool};
 use tracing::warn;
 
 use crate::ocr_services::{OcrServices, build_ocr_services};
-use crate::ports::{EmptyPrinterLister, FolderWatchPort, PrinterLister, SwappableFolderWatch};
+use crate::ports::{FolderWatchPort, PrinterLister, SwappableFolderWatch};
 use crate::session::Session;
 use crate::tasks::{SessionEpoch, TaskRunner};
+use crate::winspool::WinPrinterLister;
 
 /// 授权校验器共享的系统配置服务单元格；服务就绪前为空。
 pub type SystemConfigCell = Arc<OnceLock<Arc<SystemConfigService>>>;
@@ -71,7 +72,7 @@ pub struct AppContext {
     pub watch_port: Arc<dyn FolderWatchPort>,
     /// 文件夹监控端口的具体可替换句柄；服务装配完成后绑定真实监控服务。
     pub watch: Arc<SwappableFolderWatch>,
-    /// 打印机枚举端口；P1 使用空占位实现。
+    /// 打印机枚举端口；生产使用 Winspool 真实枚举，测试可注入空实现。
     pub printer_lister: Arc<dyn PrinterLister>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
@@ -122,14 +123,15 @@ pub fn build_context(
     data_dir: PathBuf,
     fingerprint: String,
 ) -> Result<Arc<AppContext>, AppError> {
-    // 生产路径下 `watch_port` 与 `watch` 指向同一实例，服务就绪后即可切换到真实监控。
+    // 生产路径下 `watch_port` 与 `watch` 指向同一实例，服务就绪后即可切换到真实监控；
+    // 打印机枚举使用 Winspool，枚举失败由端口内部告警并退化为空列表。
     let watch = Arc::new(SwappableFolderWatch::new());
     build_context_inner(
         config,
         data_dir,
         fingerprint,
         watch.clone(),
-        Arc::new(EmptyPrinterLister),
+        Arc::new(WinPrinterLister),
         watch,
     )
 }

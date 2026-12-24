@@ -37,7 +37,7 @@
 - 所有可交互控件提供键盘焦点、可见焦点环、`accessible-role`/`accessible-label`，自定义可点击 Rectangle 加 `accessible-action-default`；对话框焦点陷阱、Esc/Enter 语义与默认焦点按 06 规格。
 - Shell 负责窗口按钮、倒计时、会话域与全局快捷键；弹窗打开时快捷键让位，`F11`/`Esc` 走原生 `Window::set_fullscreen`。
 - 窗口关闭三态：未配置→询问并持久化 `window.close.action`；HIDE_TO_TRAY 仅在托盘可用时隐藏，否则回退退出确认；启动页关闭直接退出。
-- FFI 只允许 `native_window.rs` 模块级 `#[allow(unsafe_code)]`，其余代码保持 `unsafe_code = "deny"`；`std::fs::rename` 等 Win32 语义改动需在注释写明依据。
+- FFI 只允许 `native_window.rs` 与 `winspool.rs`（Winspool 枚举/RAW 打印）模块级 `#[allow(unsafe_code)]`，其余代码保持 `unsafe_code = "deny"`；`std::fs::rename` 等 Win32 语义改动需在注释写明依据。
 
 ## 6. 工作范围
 
