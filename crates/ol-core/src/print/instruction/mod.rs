@@ -13,6 +13,8 @@
 //! 设计意图：公共编排只做组件遍历、数据绑定、坐标换算与分派，不输出任何语言指令；
 //! 四种语言生成器只需实现 [`InstructionEmitter`]，从而与源模板方法模式保持一致。
 
+pub mod zpl;
+
 use image::DynamicImage;
 
 use crate::crypto::b64_decode_java;
@@ -311,8 +313,8 @@ pub enum InstructionKind {
 
 /// 按指令语言分派具体生成器。
 ///
-/// 显式接缝：Task 7–10 在此接入 ZPL/TSPL/EPL/ESC-POS 生成器；尚未接入的语言返回 `None`，
-/// 由分派层转为内部错误，不使用 `panic!`/`unimplemented!`。Task 13 终验所有语言接入。
+/// 显式接缝：已接入 ZPL 生成器；TSPL/EPL/ESC-POS 在 Task 8–10 接入，尚未接入的语言返回
+/// `None`，由分派层转为内部错误，不使用 `panic!`/`unimplemented!`。Task 13 终验所有语言接入。
 ///
 /// 形参 `kind`：指令语言；
 /// 形参 `panel`：已解码的模板面板；
@@ -320,13 +322,16 @@ pub enum InstructionKind {
 /// 形参 `ctx`：打印上下文；
 /// 形参 `env`：指令生成环境。
 pub fn generate_by_kind(
-    _kind: InstructionKind,
-    _panel: &PrintPanel,
-    _datas: &[PrintData],
-    _ctx: &PdfPrintContext,
-    _env: &InstructionEnv,
+    kind: InstructionKind,
+    panel: &PrintPanel,
+    datas: &[PrintData],
+    ctx: &PdfPrintContext,
+    env: &InstructionEnv,
 ) -> Option<String> {
-    None
+    match kind {
+        InstructionKind::Zpl => Some(zpl::generate_zpl(panel, datas, ctx, env)),
+        InstructionKind::Tspl | InstructionKind::Epl | InstructionKind::EscPos => None,
+    }
 }
 
 /// 使用给定发射器生成完整指令文本，逐行移植源 `AbstractInstructionGenerator.generate`。
