@@ -74,7 +74,21 @@
 - `normalize`：有 HOUR_OF_DAY → LocalDateTime；有 DAY_OF_MONTH → LocalDate.atStartOfDay；有 YEAR+MONTH → 当月 1 日；WEEK_BASED_YEAR+week → ISO 周周一（`LocalDate::of(weekYear,1,4).with(ISO dayOfWeek,1).plusWeeks(week-1)` 且回验 weekYear 一致）；否则 LocalDate.atStartOfDay。
 - 测试固定时区（如 `Asia/Shanghai`，进程级设置）；24 格式 + 周 + epoch + 时间后缀的 Golden 由 Java 生成并提交为 fixtures。
 
-## 4. 测试与验收
+## 4. 浮点数值（`floatdec`）
+
+实现位置：`ol-core::javacompat::floatdec`。打印指令中的坐标、缩放与数值文本必须与源 Java 逐字一致，禁止旁路裸 `f32` 四则或 Rust `round()`。
+
+- `java_float_to_string(f32)` / `java_double_to_string(f64)`：对齐 JDK `Float.toString` / `Double.toString`。
+  - 特殊值：`NaN`、`Infinity`、`-Infinity`、`-0.0`；整数值补 `.0`（如 `1.0`、`1000000.0`）。
+  - 十进制选取：最短有效数字；当最短长度为 1 时按 Java 规范把候选扩大到「长度 1–2 且可往返」的最接近十进制（如 f32 最小次正规数 `1.4E-45`、f64 最小次正规数 `4.9E-324`），等距时取有效数字为偶数者。
+  - 排版：科学指数 `e ∈ [-3, 7)` 用普通小数（`0.001`、`9999999.0`），否则 `d.dddE±n`（小数部分至少一位，如 `1.0E7`、`1.0E-4`、`3.4028235E38`）。
+- `add/sub/mul`：两侧先 `Float.toString` → `BigDecimal` 精确十进制运算 → 按 `BigDecimal.floatValue()` 的正确舍入回 `f32`（禁止裸 f32 运算）。非有限值没有十进制表示（源抛 `NumberFormatException`），回退为 IEEE 运算结果，不 panic。
+- `div(dividend, divisor, scale)`：除数 `0`（含 `-0.0`）返回 `FloatDecError::DivideByZero`（Display 为 `除数不能为0`，对应源 `IllegalArgumentException`）；`BigDecimal` 商按 HALF_UP 保留 `scale` 位小数，默认 `DEFAULT_DIV_SCALE = 10`。调用方分母恒为 `effective_scale() >= 1`，出现该错误视为内部缺陷并转 `AppError::internal`。
+- `round_half_up(v, scale)`：等价 `new BigDecimal(Float.toString(v)).setScale(scale, HALF_UP).floatValue()`；负数按远离零进位（`-1.25` 保留一位为 `-1.3`）。
+- `java_round(v)`：`Math.round(float)`——取最接近的 `int`，`.5` 向正无穷进位；`NaN → 0`；`+∞` 或超出 `i32::MAX → i32::MAX`；`-∞` 或低于 `i32::MIN → i32::MIN`。实现按 JDK 位运算路径（`ulp < 1` 时整数移位，其余按 `(int)` 截断/饱和），而非朴素 `floor(v + 0.5f)`：`|v| ≥ 2^23` 时 f32 已是整数，朴素写法会因就近取偶把奇整数抬高（如 `16777215.0` 得 16777216，Java 返回 16777215）。因此 `-0.5 → 0`、`-2.5 → -2`。
+- Golden：`crates/ol-core/tests/fixtures/print/{cases,golden}/math`（54 例，由源 Java 生成），由 `crates/ol-core/tests/print_model_golden.rs` 逐条校验。
+
+## 5. 测试与验收
 
 - `javacompat` 模块 100% 单测覆盖上述对照表；Java Golden 语料放在 `crates/ol-core/tests/fixtures/javacompat/`。
 - 任何不支持的 Java 模式/正则：保存校验报错；运行时按源码语义「落空/未命中」，不 panic。

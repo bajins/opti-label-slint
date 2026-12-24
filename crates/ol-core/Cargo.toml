@@ -8,6 +8,7 @@ aes = { workspace = true }
 aes-gcm = { workspace = true }
 base64 = { workspace = true }
 bcrypt = { workspace = true }
+bigdecimal = { workspace = true }
 calamine = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
