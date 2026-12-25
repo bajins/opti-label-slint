@@ -19,6 +19,7 @@ mod pages;
 mod ports;
 mod session;
 mod shell;
+mod shutdown;
 mod slint_ids;
 mod startup;
 mod table;
@@ -107,6 +108,8 @@ fn run() -> Result<(), String> {
     let fingerprint = collect_hardware_fingerprint();
     let context =
         build_context(config, data_dir, fingerprint).map_err(|error| error.to_string())?;
+    // 停机上下文随装配成功一次性安装：此后所有退出路径统一停止监控与 HTTP 服务并合并 WAL。
+    shutdown::install(Arc::clone(&context));
     // 系统配置服务稍后才就绪，这里先挂接单元格，服务就绪时由控制器刷新关闭行为。
     ui.attach_system_config(Arc::clone(&context.system_config));
     let controller = StartupController::new(&ui, context, preferences);

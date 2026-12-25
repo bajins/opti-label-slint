@@ -328,6 +328,23 @@ impl OcrServices {
             .unwrap_or(false)
     }
 
+    /// 停止 OCR HTTP 服务并等待其优雅关闭；未启动时为空操作。
+    ///
+    /// 只能在界面线程等非 tokio 运行时线程调用：内部通过运行时句柄阻塞等待服务任务
+    /// 结束（最多 5 秒），从 tokio 工作线程调用会触发嵌套运行时 panic。
+    pub fn shutdown_server(&self) {
+        let handle = self
+            .server
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let Some(handle) = handle else {
+            return;
+        };
+        self.tasks.runtime_handle().block_on(handle.shutdown());
+        info!("OCR HTTP 服务已停止");
+    }
+
     /// 同步执行一次识别：在新标准线程上等待异步管线，保留识别并发信号量。
     ///
     /// 形参 `image_path`：待识别图片路径。

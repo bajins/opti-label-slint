@@ -4,7 +4,6 @@
 //! 用户在关闭行为弹窗中的选择会写回系统配置，服务不可用时仅保留在内存中。
 
 use std::cell::{Cell, RefCell};
-use std::process;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -323,12 +322,9 @@ pub fn show_main_window(window: &AppWindow) {
     }
 }
 
-/// 统一的进程退出入口：执行清理后结束进程。
-///
-/// 当前阶段没有需要停止的后台任务；接入文件夹监控、任务队列与后台服务后，
-/// 在结束进程前补充对应的停机与资源释放逻辑。
+/// 统一的进程退出入口：执行统一停机（停止目录监控与 OCR HTTP、合并 WAL）后结束进程。
 pub fn exit_now() -> ! {
-    process::exit(0);
+    crate::shutdown::exit_process()
 }
 
 /// 切换窗口置顶状态，并同步界面与原生窗口。
