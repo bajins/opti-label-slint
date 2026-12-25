@@ -1,0 +1,185 @@
+{
+  "environment": {
+    "printpdf": "0.13.4",
+    "lopdf": "0.47.0"
+  },
+  "fonts": {
+    "arial.ttf": "edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404"
+  },
+  "cases": {
+    "empty_page": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        0
+      ],
+      "images": 0,
+      "fonts": [],
+      "textRuns": 0
+    },
+    "shapes": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        63
+      ],
+      "images": 0,
+      "fonts": [],
+      "textRuns": 0
+    },
+    "image": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        4
+      ],
+      "images": 1,
+      "fonts": [],
+      "textRuns": 0
+    },
+    "rotation": {
+      "pages": 5,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ],
+        [
+          200.0,
+          200.0
+        ],
+        [
+          200.0,
+          200.0
+        ],
+        [
+          200.0,
+          200.0
+        ],
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0,
+        90,
+        180,
+        270,
+        45
+      ],
+      "ops": [
+        4,
+        4,
+        4,
+        4,
+        4
+      ],
+      "images": 0,
+      "fonts": [],
+      "textRuns": 0
+    },
+    "components_shapes": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          595.2757,
+          841.8898
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        44
+      ],
+      "images": 0,
+      "fonts": [],
+      "textRuns": 0
+    },
+    "courier_fallback": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        8
+      ],
+      "images": 0,
+      "fonts": [
+        "Courier"
+      ],
+      "textRuns": 1
+    },
+    "text_embedded": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        22
+      ],
+      "images": 0,
+      "fonts": [
+        "Arial-0"
+      ],
+      "textRuns": 3
+    },
+    "barcode_text": {
+      "pages": 1,
+      "pageSizes": [
+        [
+          200.0,
+          200.0
+        ]
+      ],
+      "rotation": [
+        0
+      ],
+      "ops": [
+        12
+      ],
+      "images": 1,
+      "fonts": [
+        "Arial-0"
+      ],
+      "textRuns": 1
+    }
+  }
+}

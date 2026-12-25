@@ -12,6 +12,7 @@
 //! - UTF-16 断行切在代理对中间时按 U+FFFD 替换孤立代理；
 //! - 源在没有任何字体支持某字符时抛异常中止渲染，本实现使用主字体 glyph 0 并告警一次。
 
+pub(crate) mod geometry;
 mod runs;
 mod wrap;
 
@@ -151,6 +152,9 @@ pub struct TextRunStyle {
     pub box_w: f32,
     /// 组件盒高（pt，未旋转）。
     pub box_h: f32,
+    /// 生效字间距（pt）：源 `setCharacterSpacing` 的数值，`letter_spacing <= 0` 时为 `None`。
+    /// PDF 后端据此设置 `Tc`，光栅后端已把间距写入 glyph 坐标、不使用本字段。
+    pub char_space: Option<f32>,
 }
 
 /// 一个文本组件的排版结果。
@@ -362,6 +366,7 @@ pub fn layout_text(
             origin_y: 0.0,
             box_w: style.box_w,
             box_h: style.box_h,
+            char_space: spaces.char_space,
         },
     }
 }

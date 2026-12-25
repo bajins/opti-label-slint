@@ -53,6 +53,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # P3b 渲染/PDF 依赖表：由 ol-print 后续任务逐步引用。
 # printpdf 关闭默认 html 特性（默认会引入 azul 大依赖树），图片特性按 PDF 后端任务补充。
 printpdf = { version = "=0.13.4", default-features = false }
+# PDF 后端写页面 /Rotate 需要直接操作 printpdf 产出的 lopdf 文档；版本必须与 printpdf
+# 内部依赖（^0.47.0）一致，否则 Document 类型不可互通。
+lopdf = { version = "=0.47.0", default-features = false }
 tiny-skia = "0.12"
 cosmic-text = "0.19"
 # 与 cosmic-text 0.19 内部依赖对齐：SwashCache 的 CacheKey 使用 fontdb::ID，
