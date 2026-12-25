@@ -318,8 +318,8 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
   （60×40mm@96dpi：源 226×151，Rust 227×151），差异登记 P-121/P-122。
 - `crates/ol-print/tests/render_acceptance.rs`（5 项）：Legacy 页面取打印属性尺寸、
   Graphics A4、首页选择与 plan 首页逐像素一致、确定性、`dpi<=0` 兜底、空数据占位、
-  文本用例（缺 Arial 时打印 `SKIP` 跳过）；`preview.rs` 单测 2 项覆盖空计划白页与
-  NaN DPI 回退。
+  文本用例（缺 Arial 时打印 `SKIP` 跳过）；`preview.rs` 单测 3 项覆盖空计划白页、
+  首屏截断（第二页大图不参与光栅化）与 NaN DPI 回退。
 
 **Java Golden（137 个，源项目只读）**
 
@@ -386,15 +386,15 @@ tiny-skia 0.12.0；条码 rxing 0.9.4 / barcoders 2.0.0 / image 0.25.10。依赖
 | `powershell -NoProfile -File scripts\gen-p3b-goldens.ps1 -Verify` | PASS（137 Golden） | 3.7s |
 | `cargo fmt --all -- --check` | 通过 | 0.8s |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0.6s（增量） |
-| `cargo test -p ol-print` | **282 passed / 0 failed / 0 ignored** | 2.1s |
-| `cargo test --workspace` | **1066 passed / 0 failed / 9 ignored** | 38.6s |
+| `cargo test -p ol-print` | **283 passed / 0 failed / 0 ignored** | 2.1s |
+| `cargo test --workspace` | **1067 passed / 0 failed / 9 ignored** | 38.6s |
 | `cargo build --workspace` | 通过 | 首次 53.3s；热缓存 2.7s |
 | `git status --porcelain`（源项目，前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
 
 诊断日志保留在 `%TEMP%\ol-p3b-task13-*.log`（不进入仓库或发布包）；goldens 脚本与
 测试临时目录在退出时自动清理。
 
-`ol-print` 分组：库单测 196；barcode PNG 10；`barcode_text` 1（35 用例）；`font` 1（32）；
+`ol-print` 分组：库单测 197；barcode PNG 10；`barcode_text` 1（35 用例）；`font` 1（32）；
 `js_expr` 1（49）；PDF 11；光栅 13；`render_acceptance` 5；manifest 3；ops 23；
 graphics plan 1（9）；legacy plan 7；source 8；pdfium 绑定失败 1；text layout 1。
 工作区 9 ignored 为此前既有的真实 OCR/引擎/打印机/文档用例，与 P3b 无关。
