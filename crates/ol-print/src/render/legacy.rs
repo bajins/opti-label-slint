@@ -358,9 +358,9 @@ impl LegacyPlanner<'_> {
             self.data_index = label_index;
             self.total_page = total_page;
             self.current_page = 1;
-            self.allocate_slot();
-            // 标签起点的 sys 绘制使用上一个标签遗留的 tableSort，这里才重置表格状态。
+            // 源在标签起点以字面量 1 绘制 sys 组件（不读取上一标签遗留的 tableSort）。
             self.table_sort = 1;
+            self.allocate_slot();
             self.table_index = 0;
             self.init_table_y = 0.0;
             self.table_header_h = 0.0;
@@ -1105,7 +1105,8 @@ fn calculate_total_page(
                 + spread * (config.paper_height + config.col_margin as f32))
                 * POINTS_PER_MM
                 + config.panel_height;
-            if sub(y1, table_detail_h) < sub(config.page_height, panel_min_y) {
+            // 源左侧为裸 float 减法（与主分页一致），右侧 getLineY 走 BigDecimal 减法。
+            if y1 - table_detail_h < sub(config.page_height, panel_min_y) {
                 table_index = 0;
                 last_table_page = last_table_page.wrapping_add(1);
                 current_page = current_page.wrapping_add(1);
@@ -1270,6 +1271,7 @@ mod tests {
     use ol_core::print::context::PdfPrintContext;
     use ol_core::print::data::PrintData;
     use ol_core::print::model::{ModelParameter, PrintAttribute, PrintModel, PrintPanel};
+    use ol_core::print::plan::BorderType;
     use serde_json::{Value, json};
 
     /// 四舍五入到 4 位小数（测试比较口径）。
@@ -1471,12 +1473,7 @@ mod tests {
     /// 形参 `row_index`：期望行索引；
     /// 形参 `border_type`：期望边框策略；
     /// 形参 `y`：期望上边界（pt）。
-    fn assert_row(
-        rect: &LegacyTableRectLayout,
-        row_index: usize,
-        border_type: ol_core::print::plan::BorderType,
-        y: f32,
-    ) {
+    fn assert_row(rect: &LegacyTableRectLayout, row_index: usize, border_type: BorderType, y: f32) {
         assert_eq!(
             rect.kind,
             LegacyTableRectKind::Row {
@@ -1671,46 +1668,26 @@ mod tests {
         assert4(headers[0].h, 30.0);
         let rows = row_rects(page1);
         assert_eq!(rows.len(), 2);
-        assert_row(
-            rows[0],
-            0,
-            ol_core::print::plan::BorderType::FourLine,
-            top + 30.0,
-        );
-        assert_row(
-            rows[1],
-            1,
-            ol_core::print::plan::BorderType::ThreeLine,
-            top + 30.0 + 170.0,
-        );
+        assert_row(rows[0], 0, BorderType::FourLine, top + 30.0);
+        assert_row(rows[1], 1, BorderType::ThreeLine, top + 30.0 + 170.0);
         assert4(rows[0].h, 170.0);
         let page2 = &layout.pages[1].slots[0];
         assert_eq!(page2.current_page, 2);
         assert!(header_rects(page2).is_empty(), "默认不重复绘制表头");
         let rows = row_rects(page2);
         assert_eq!(rows.len(), 2);
-        assert_row(
-            rows[0],
-            2,
-            ol_core::print::plan::BorderType::FourLine,
-            10.0 * POINTS_PER_MM,
-        );
+        assert_row(rows[0], 2, BorderType::FourLine, 10.0 * POINTS_PER_MM);
         assert_row(
             rows[1],
             3,
-            ol_core::print::plan::BorderType::ThreeLine,
+            BorderType::ThreeLine,
             10.0 * POINTS_PER_MM + 170.0,
         );
         let page3 = &layout.pages[2].slots[0];
         assert_eq!(page3.current_page, 3);
         let rows = row_rects(page3);
         assert_eq!(rows.len(), 1);
-        assert_row(
-            rows[0],
-            4,
-            ol_core::print::plan::BorderType::FourLine,
-            10.0 * POINTS_PER_MM,
-        );
+        assert_row(rows[0], 4, BorderType::FourLine, 10.0 * POINTS_PER_MM);
     }
 
     #[test]
@@ -1760,13 +1737,13 @@ mod tests {
         assert_row(
             rows[0],
             0,
-            ol_core::print::plan::BorderType::NoBottom,
+            BorderType::NoBottom,
             10.0 + 10.0 * POINTS_PER_MM,
         );
         assert_row(
             rows[1],
             1,
-            ol_core::print::plan::BorderType::ThreeLine,
+            BorderType::ThreeLine,
             10.0 + 10.0 * POINTS_PER_MM + 170.0,
         );
 
@@ -1788,7 +1765,7 @@ mod tests {
         assert_row(
             rows[0],
             2,
-            ol_core::print::plan::BorderType::NoBottom,
+            BorderType::NoBottom,
             10.0 * POINTS_PER_MM + 30.0,
         );
         let page3 = &layout.pages[2].slots[0];
@@ -1862,24 +1839,14 @@ mod tests {
         assert!(matches!(rects[0].kind, LegacyTableRectKind::Header));
         assert4(rects[0].x, 5.0);
         assert4(rects[0].y, 10.0);
-        assert_row(
-            rects[1],
-            0,
-            ol_core::print::plan::BorderType::FourLine,
-            15.0,
-        );
-        assert_row(
-            rects[2],
-            1,
-            ol_core::print::plan::BorderType::ThreeLine,
-            40.0,
-        );
+        assert_row(rects[1], 0, BorderType::FourLine, 15.0);
+        assert_row(rects[2], 1, BorderType::ThreeLine, 40.0);
         assert_eq!(slots[1].current_page, 2);
         assert4(slots[1].print_left_pt, 50.0 * POINTS_PER_MM);
         assert4(slots[1].print_top_pt, 0.0);
         let rects = table_rects(&slots[1]);
         assert_eq!(rects.len(), 1);
-        assert_row(rects[0], 2, ol_core::print::plan::BorderType::FourLine, 0.0);
+        assert_row(rects[0], 2, BorderType::FourLine, 0.0);
         assert4(rects[0].x, 5.0 + 50.0 * POINTS_PER_MM);
 
         // 单行单列时溢出另起物理页。
@@ -1893,7 +1860,51 @@ mod tests {
         assert4(slot.print_left_pt, 0.0);
         assert4(slot.print_top_pt, 0.0);
         let rects = table_rects(slot);
-        assert_row(rects[0], 2, ol_core::print::plan::BorderType::FourLine, 0.0);
+        assert_row(rects[0], 2, BorderType::FourLine, 0.0);
+        assert4(rects[0].x, 5.0);
+    }
+
+    #[test]
+    fn should_reuse_next_row_slot_when_table_overflows_vertically() {
+        let mut panel = minimal_panel();
+        panel.paper_width = 50.0;
+        panel.paper_height = 30.0;
+        panel.print_attribute = Some(PrintAttribute {
+            print_paper_width: Some(50.0),
+            print_paper_height: Some(65.0),
+            print_left_margin: Some(0),
+            print_top_margin: Some(0),
+            print_paper_col_num: Some(2),
+            print_paper_row_num: Some(1),
+            print_paper_col_margin: Some(5),
+            print_paper_row_margin: Some(0),
+            print_orientation: Some("0".to_owned()),
+            ..PrintAttribute::default()
+        });
+        panel.model_list = Some(vec![PrintModel {
+            classify: Some("table".to_owned()),
+            left: 5,
+            top: 10,
+            width: 40,
+            height: 30,
+            pre_value: Some("5".to_owned()),
+            ..PrintModel::default()
+        }]);
+        let layout = layout_for(&panel, &[table_data(3)]);
+        assert_eq!(layout.pages.len(), 1, "纵向槽位复用不新建物理页");
+        let slots = &layout.pages[0].slots;
+        assert_eq!(slots.len(), 2);
+        assert4(slots[0].print_top_pt, 0.0);
+        let rects = table_rects(&slots[0]);
+        assert_eq!(rects.len(), 3);
+        assert_row(rects[1], 0, BorderType::FourLine, 15.0);
+        assert_row(rects[2], 1, BorderType::ThreeLine, 40.0);
+        assert_eq!(slots[1].current_page, 2);
+        assert4(slots[1].print_left_pt, 0.0);
+        assert4(slots[1].print_top_pt, 35.0 * POINTS_PER_MM);
+        let rects = table_rects(&slots[1]);
+        assert_eq!(rects.len(), 1);
+        assert_row(rects[0], 2, BorderType::FourLine, 35.0 * POINTS_PER_MM);
         assert4(rects[0].x, 5.0);
     }
 
@@ -1987,12 +1998,7 @@ mod tests {
         assert_eq!(row_rects(&layout.pages[0].slots[0]).len(), 9);
         assert_eq!(row_rects(&layout.pages[1].slots[0]).len(), 1);
         let rows = row_rects(&layout.pages[1].slots[0]);
-        assert_row(
-            rows[0],
-            9,
-            ol_core::print::plan::BorderType::FourLine,
-            10.0 * POINTS_PER_MM,
-        );
+        assert_row(rows[0], 9, BorderType::FourLine, 10.0 * POINTS_PER_MM);
     }
 
     #[test]
@@ -2119,8 +2125,8 @@ mod tests {
     }
 
     #[test]
-    fn should_track_stale_table_sort_for_label_start_sys_components() {
-        // 源在标签起点先用上一个标签遗留的 tableSort 绘制 sys 组件，随后才重置为 1。
+    fn should_use_literal_one_table_sort_for_label_start_sys_components() {
+        // 源在标签起点以字面量 1 绘制 sys 组件（随后表格状态也重置为 1）。
         let fixed = PrintModel {
             classify: Some("box".to_owned()),
             left: 0,
@@ -2140,15 +2146,18 @@ mod tests {
             .find(|event| event.role == LegacyComponentRole::Sys)
             .cloned()
             .expect("首页应有 sys 组件");
-        assert_eq!(first_sys.table_sort, 0, "首个标签起点的 tableSort 初值为 0");
+        assert_eq!(
+            first_sys.table_sort, 1,
+            "标签起点的 sys 组件固定使用 tableSort=1"
+        );
         let second_sys = components(&layout.pages[1].slots[0])
             .into_iter()
             .find(|event| event.role == LegacyComponentRole::Sys)
             .cloned()
             .expect("第二页应有 sys 组件");
         assert_eq!(
-            second_sys.table_sort, 3,
-            "第二个标签起点沿用上一标签的 tableSort=3"
+            second_sys.table_sort, 1,
+            "第二个标签起点的 sys 组件同样固定使用 tableSort=1"
         );
         // 两个标签的固定 footer 都追加到第 1 页：首个沿用表格 2 行后的 tableSort=3，
         // 第二个在空表格标签绘制时为 1。
@@ -2322,19 +2331,9 @@ mod tests {
         assert4(rects[0].y, x);
         assert4(rects[0].w, 40.0);
         assert4(rects[0].h, 5.0);
-        assert_row(
-            rects[1],
-            0,
-            ol_core::print::plan::BorderType::FourLine,
-            x + 5.0,
-        );
+        assert_row(rects[1], 0, BorderType::FourLine, x + 5.0);
         assert4(rects[1].h, 20.0);
-        assert_row(
-            rects[2],
-            1,
-            ol_core::print::plan::BorderType::ThreeLine,
-            x + 25.0,
-        );
+        assert_row(rects[2], 1, BorderType::ThreeLine, x + 25.0);
     }
 
     #[test]

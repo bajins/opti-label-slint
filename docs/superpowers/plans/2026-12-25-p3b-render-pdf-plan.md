@@ -274,6 +274,7 @@
 - Test: 文件内单测；`crates/ol-print/tests/render_plan_legacy_golden.rs`
 
 **Interfaces:**
+- `pub fn build_legacy_layout(input: &RenderInput) -> LegacyLayout`：Task 9 的唯一 LegacyPdf 布局输入。逐物理页记录 `slots`（`data_index/current_page/total_page/print_left_pt/print_top_pt` + 有序 `LegacyEvent`）与 `fixed_overlays`；组件事件带 `model_index/x/y/w/h/role/table_row/data_index/total_page/current_page/table_sort`，表格矩形带 `table_model_index/几何/Header|Row{row_index,border_type}`。`build_plan_legacy` 的 `PagePlan.items` 在 Task 9 前为空。
 - `pub fn build_plan_legacy(input: &RenderInput, fonts: &FontRegistry) -> Result<RenderPlan, AppError>`：移植 `CreatePdfUtil` 的布局/分页（不绘制）：
   - 页面尺寸：构造 `RenderInput` 前先调用 `ol_core::print::defaults::normalize(panel.print_attribute.clone(), Some(panel), None, None)`，用返回值取 `print_paper_width/print_paper_height` 计算 `page_w = attr.print_paper_width.unwrap_or(DEFAULT_PAPER_WIDTH) * K` 与 `page_h = attr.print_paper_height.unwrap_or(DEFAULT_PAPER_HEIGHT) * K`（`None` 字段已由 normalize 按「画布 → 面板 → 60×50」补全，**不得直接对 `Option` 做乘法**）；`K = 2.8346457`；`panel_height = panel.paper_height * K`；`s = effective_scale()`；`table_not_print_height / s`。
   - 每条数据：`col = i / row_num`；`i==0 || col==col_num` 新建页（`col=0,i=0`）；`row = i % row_num`；`print_left = (left_margin + row*(paper_w+row_margin))*K`；`print_top = (top_margin + col*(paper_h+col_margin))*K`（**row 控 X 用 RowMargin、col 控 Y 用 ColMargin**）；`i++`。
@@ -283,13 +284,13 @@
   - 表格分页：`init_table_y=top/s`、`header_h=pre_value/s`、`detail_h=model_h-header_h`、`y1=page_h-(top/s+print_top)`、`first_page_hidden==1` 首页 `y1+=header_h`；行溢出判定、`tableIndex`、`lastTablePage`、`currentPage++`、必要时 `new_page`、`calculatePagination`、`i++`、重画 sys 组件；行边框策略 FOUR/THREE/NO_BOTTOM/ONLY_LEFT_RIGHT；表头绘制/隐藏。
   - footer 分页：currentPage==1、lastTablePage、其他页的 `modelY` 调整与分页条件（按源 `drawFooter`）。
   - `Page X of Y`/`totalPage` 预计算（`isNeedTotalPageByMpu` 遍历 modelParameterList，null 守卫按源；Rust 用 Option 安全遍历）。
-  - `applyPageRotation`：`Integer.parseInt(print_orientation)` 成功→0/90/180/270，失败→0。
-- 测试：移植 `CreatePdfUtilTest` 14 个用例（空模板、缺 printAttribute、单 box、多数据分页、table、Golden Master 快照、旋转、表头固定/隐藏、totalPage、确定性）的布局断言（页面数/页面尺寸/坐标）；`render_plan_legacy_golden.rs` 对多联（row=2,col=2,margin 非0）、表格溢出复用槽位、footer 分页、首页隐藏、旋转输出 plan JSON。
+  - `applyPageRotation`：`Integer.parseInt(print_orientation)` 成功即原样透传（不限 0/90/180/270，如 `360`），失败→0；全部页面同一角度。
+- 测试：移植 `CreatePdfUtilTest` 14 个用例（空模板、缺 printAttribute、单 box、多数据分页、table、Golden Master 快照、旋转、表头固定/隐藏、totalPage、确定性）的布局断言（页面数/页面尺寸/坐标）；覆盖横向（row=2,col=1）与纵向（row=1,col=2）表格溢出复用槽位；`render_plan_legacy_golden.rs` 对多联（row=2,col=2,margin 非0）、表格溢出复用槽位、footer 分页、首页隐藏、旋转输出 4 位小数 plan JSON。
 - [ ] Step 1: 写失败测试（plan JSON + 源断言）。
 - [ ] Step 2: 实现 LegacyPdf 分页。
 - [ ] Step 3: 提交 `feat(print): add legacy pdf pagination plan`。
 
-**审查门：** 多联公式（row/col 与边距配对）；组件坐标不乘 K；表格溢出复用页槽；footer/总页数；orientation parseInt；与源逐行差异说明；plan 确定性。
+**审查门：** 多联公式（row/col 与边距配对）；组件坐标不乘 K；表格溢出复用页槽（横向与纵向）；footer/总页数；orientation parseInt 透传；与源逐行差异说明；plan 确定性。
 
 **风险：** `CreatePdfUtil` 的 `ctx.i`/页槽在表格溢出时重置；`panelMinY` 与 `availableBottom` 比较边界；footer 三页态逻辑复杂（以源测试与 plan Golden 固化）。
 
@@ -309,13 +310,15 @@
   - `pub struct StrokeStyle { pub width: f32, pub color: Rgba, pub dash: Option<Vec<f32>> }`；`pub type Rgba = [u8; 4]`。
   - `pub enum DrawItem { Rect { rect: RectPt, fill: Option<Rgba>, stroke: Option<StrokeStyle>, radius: f32 }, Line { from: (f32,f32), to: (f32,f32), stroke: StrokeStyle }, Path { commands: Vec<PathCommand>, fill: Option<Rgba>, stroke: Option<StrokeStyle> }, Text { layout: TextLayout, color: Rgba }, Image { rect: RectPt, image: image::RgbaImage }, Barcode { rect: RectPt, image: image::RgbaImage, text: Vec<TextLayout> }, TableBorder { rect: RectPt, border_type: BorderType, stroke: StrokeStyle } }`；`PathCommand::{MoveTo(f32,f32), LineTo(f32,f32), CubicTo(f32,f32,f32,f32,f32,f32)}`。
   - `pub fn color_from_str(value: &str) -> Option<Rgba>`（`#RGB`/`#RRGGBB`/`#AARRGGBB`?/颜色名/空→黑；对齐 `AutoPrintUtil.getPlainColor`；解析失败→黑 + `warn!` 一次）。
-  - `pub fn emit_label(input, label: &LabelPlan, mode, fonts) -> Result<Vec<DrawItem>, AppError>`：按源 `drawHeader`/`drawTableHeaderComponents`/`drawTableInnerComponents`/`drawFooter` 的组件顺序与坐标生成绘制项；`needPrint` 空白=打印、仅 `"Y"` 打印（复用 `ol_core::print::model::should_skip_print`）。
+  - `pub fn emit_label(input, label: &LabelPlan, mode, fonts) -> Result<Vec<DrawItem>, AppError>`：Graphics 分页段 → 绘制项，按源 Graphics 渲染器的组件顺序与坐标生成；`needPrint` 空白=打印、仅 `"Y"` 打印（复用 `ol_core::print::model::should_skip_print`）。
+  - `pub fn emit_legacy_page(input, page: &LegacyPageLayout, fonts) -> Result<Vec<DrawItem>, AppError>`：LegacyPdf 物理页 → 绘制项。按 `slots` 顺序遍历 `LegacyEvent`：`Component` 按 `role`（sys/normal/tableHeader/tableCell）与 `data_index/total_page/current_page/table_sort/table_row` 做 `$P/$T` 与 LegacyPdf JS 绑定；`TableRect`（Header/Row+border_type）映射 `DrawItem::TableBorder`（表头矩形用 `Rect`+描边）；页末按出现顺序追加 `fixed_overlays`（源第 1 页 APPEND 语义）。
+  - **绘制项装配（强制）**：Task 9 完成时 `build_plan_graphics` 必须用 `paginate_graphics` + `emit_label` 填充每页 `PagePlan.items`，`build_plan_legacy` 必须用 `build_legacy_layout` + `emit_legacy_page` 填充每页 `items`（含 `fixed_overlays`）；仅无组件模板允许空 items。空 items 不得留到 Task 10/11。
   - 文本：`resolve_text` 复用 `ol_core::print::data`（`$P/$T` 替换、`text` 前缀截断、实体清理）；动态类型（`barcode/qrcode/varText/dynImage`）在 LegacyPdf 追加 `JsExpressionEvaluator.transform_str`；Graphics 不调用 JS（按规格）。
   - 图片：`image` 用 `preValue` 文件名（按 `fonts` 无关的图片目录）或 base64；`dynImage` 用解析后的 `codeText` base64；解码失败静默跳过 + `warn!`；`needPrint` 空白→Y。
   - 条码/二维码：`codeFormat` 映射 BarcodeFormat（默认 CODE_128）；QR ECC `qrErrorLevel`（H/L/M/默认 Q）；`codeWidth/codeHeight/s` 为目标尺寸；`barCodeFontPaddingType`；`textSize=codeTextSize/s`；`staticBarcode/staticQrcode` 不做 `$P/$T`；`render_barcode` 产物转 `DrawItem::Barcode`。
   - 背景/边框：背景非空且≠`#FFFFFF` 时对 arrow/breakeLine/circle/circleRectangle/ellipse 只设填充色，其余填充矩形；边框 `border==true` 时 `border=max(borderWidth/s,0.2)`，仅 line/arrow/breakeLine/circle/circleRectangle/ellipse/table/box 设线宽；非实线→虚线 `[border*2]`、phase 2（plan 中 `dash=Some([border*2, border*2])`，后端实现 phase）。
   - 线/框/圆角/圆/椭圆/波浪线/箭头按源 `drawModelToPdf` 的几何（规格 §5 组件绘制）。
-- 测试：`render_ops_golden.rs` 覆盖每种组件 + 两种坐标模式的 `DrawItem` JSON（坐标/颜色/线宽/虚线/条码文字段）；移植 `PrintPanelGraphicsRendererTest` 的 needPrint=N 整组跳过、varText 替换、fontVAlign、表格边框断言；`should_parse_colors_like_source`；`should_skip_bad_images_and_barcodes`。
+- 测试：`render_ops_golden.rs` 覆盖每种组件 + 两种坐标模式的 `DrawItem` JSON（坐标/颜色/线宽/虚线/条码文字段）；移植 `PrintPanelGraphicsRendererTest` 的 needPrint=N 整组跳过、varText 替换、fontVAlign、表格边框断言；`should_parse_colors_like_source`；`should_skip_bad_images_and_barcodes`；断言含组件模板下两种模式 `PagePlan.items` 非空、多页时逐页归属正确、`fixed_overlays` 落在第 1 页。
 - [ ] Step 1: 写失败测试（ops JSON + 源断言）。
 - [ ] Step 2: 实现 ops/颜色/图片/条码转换。
 - [ ] Step 3: 提交 `feat(print): emit component draw ops with data binding`。

@@ -165,7 +165,8 @@ pub enum DrawItem {
 pub struct PagePlan {
     /// 该页全部绘制项（左上原点，pt 单位）。
     pub items: Vec<DrawItem>,
-    /// 页面旋转角度（度，0/90/180/270）。
+    /// 页面旋转角度（度）：源 `Integer.parseInt(printOrientation)` 原样透传（不限 0/90/180/270），
+    /// 解析失败为 0。
     pub rotation: i32,
 }
 

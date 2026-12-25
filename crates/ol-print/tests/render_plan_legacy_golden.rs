@@ -3,16 +3,22 @@
 //! 以源 `CreatePdfUtil` 的分页公式为准（多联 row/col 与行/列间距配对、组件坐标只 `/s`
 //! 不乘毫米系数、表格溢出复用下一槽位、footer 分页、首页表头隐藏、旋转、空模板），
 //! 将 [`LegacyLayout`] 序列化为与坐标 4 位小数的 JSON 快照逐值比较；同时断言同一输入
-//! 两次布局完全一致。快照为 Rust 自建基线（非 Java Golden），页数/页尺寸/旋转与源
-//! `CreatePdfUtilTest` 的 PDF 结构快照口径一致。
+//! 两次布局完全一致。快照为 Rust 自建回归基线（非 Java Golden 组）：页数/页尺寸/旋转
+//! 与源 `CreatePdfUtilTest` 的 PDF 结构快照（A4 595.28×841.89、5 行表格 3 页、
+//! 旋转 90/180/270）口径一致，坐标由源 `CreatePdfUtil` 公式逐项推导并与
+//! `render::legacy` 单测交叉校验；不写入 `fixtures/render` 与 `MANIFEST.sha256`
+//! （既有 137 个 Java Golden 不变）。源 `CreatePdfUtil` 无反射可读的分页计划，
+//! 若需 Java 逐坐标对拍须改造生成器（见任务报告）。
 
 use ol_core::print::context::PdfPrintContext;
 use ol_core::print::data::PrintData;
 use ol_core::print::model::{PrintAttribute, PrintModel, PrintPanel};
+use ol_core::print::plan::BorderType;
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::render::{
-    LegacyComponentLayout, LegacyEvent, LegacyLayout, LegacyTableRectKind, LegacyTableRectLayout,
-    RenderInput, build_legacy_layout,
+    CoordinateMode, LegacyComponentLayout, LegacyComponentRole, LegacyEvent, LegacyLayout,
+    LegacyTableRectKind, LegacyTableRectLayout, RenderInput, build_legacy_layout,
+    build_plan_legacy,
 };
 use serde_json::{Value, json};
 
@@ -28,10 +34,10 @@ fn round4(value: f32) -> f64 {
 /// 形参 `component`：组件布局事件。
 fn component_json(component: &LegacyComponentLayout) -> Value {
     let role = match component.role {
-        ol_print::render::LegacyComponentRole::Sys => "sys",
-        ol_print::render::LegacyComponentRole::Normal => "normal",
-        ol_print::render::LegacyComponentRole::TableHeader => "tableHeader",
-        ol_print::render::LegacyComponentRole::TableCell => "tableCell",
+        LegacyComponentRole::Sys => "sys",
+        LegacyComponentRole::Normal => "normal",
+        LegacyComponentRole::TableHeader => "tableHeader",
+        LegacyComponentRole::TableCell => "tableCell",
     };
     json!({
         "kind": "component",
@@ -68,10 +74,10 @@ fn table_rect_json(rect: &LegacyTableRectLayout) -> Value {
             border_type,
         } => {
             let border = match border_type {
-                ol_core::print::plan::BorderType::FourLine => "fourLine",
-                ol_core::print::plan::BorderType::ThreeLine => "threeLine",
-                ol_core::print::plan::BorderType::NoBottom => "noBottom",
-                ol_core::print::plan::BorderType::OnlyLeftRight => "onlyLeftRight",
+                BorderType::FourLine => "fourLine",
+                BorderType::ThreeLine => "threeLine",
+                BorderType::NoBottom => "noBottom",
+                BorderType::OnlyLeftRight => "onlyLeftRight",
             };
             json!({
                 "kind": "tableRect",
@@ -637,9 +643,9 @@ fn should_build_plan_pages_for_layout() {
         use_ttf: true,
         system_font_dirs: Vec::new(),
     });
-    let plan = ol_print::render::build_plan_legacy(&input, &fonts).expect("Legacy plan 应成功");
+    let plan = build_plan_legacy(&input, &fonts).expect("Legacy plan 应成功");
     assert_eq!(plan.pages.len(), 1);
     assert_eq!(plan.pages[0].rotation, 0);
     assert!(plan.pages[0].items.is_empty());
-    assert_eq!(plan.mode, ol_print::render::CoordinateMode::LegacyPdf);
+    assert_eq!(plan.mode, CoordinateMode::LegacyPdf);
 }
