@@ -183,6 +183,11 @@ impl FontFace {
         self.data.as_slice()
     }
 
+    /// 返回与注册表共享的字体字节句柄（供排版结果携带给绘制后端，避免复制字体数据）。
+    pub fn data_arc(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.data)
+    }
+
     /// 返回名称表别名（显示名集合），供系统字体回退注册所有可用名称。
     pub(crate) fn name_aliases(&self) -> &[String] {
         &self.aliases

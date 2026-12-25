@@ -899,6 +899,9 @@ fn text_font_size(model: &PrintModel, context: &ComponentContext<'_>) -> f32 {
 /// 形参 `layout`：排版结果；
 /// 形参 `dx`/`dy`：绝对原点偏移（pt）。
 fn translate_layout(layout: &mut TextLayout, dx: f32, dy: f32) {
+    // 组件盒原点同步平移：绘制后端按源旋转公式从盒原点反推行内偏移。
+    layout.style.origin_x += dx;
+    layout.style.origin_y += dy;
     for line in &mut layout.lines {
         line.x += dx;
         line.y += dy;

@@ -11,6 +11,9 @@ image = { workspace = true }
 rxing = { workspace = true }
 barcoders = { workspace = true }
 chrono = { workspace = true }
+tiny-skia = { workspace = true }
+cosmic-text = { workspace = true }
+fontdb = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

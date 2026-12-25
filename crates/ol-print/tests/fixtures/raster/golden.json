@@ -1,0 +1,27 @@
+{
+  "environment": {
+    "tiny-skia": "0.12.0",
+    "cosmic-text": "0.19.0",
+    "fontdb": "0.23.0",
+    "image": "0.25.10",
+    "swash": "0.2.11"
+  },
+  "fonts": {
+    "arial.ttf": "edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404"
+  },
+  "cases": {
+    "blank_page": "6ac3d5cd636cbd44264b105a81ec3c19d8615a527d6727cc23dd64465a87f92c",
+    "rect_fill_stroke_radius": "11ad2b9b34800a03e60a8bc9b1606087cc677c6a756ddee9f8842aa0d8b6032d",
+    "line_dash": "5f8c9c63ba06020806a27d72ae4fdf62a5d2fc02b34df4b6da9fa479ee414096",
+    "path_cubic": "9ad6791b48928381322427a71db315d49d1933b3f3b505784f01134c8b63d892",
+    "ellipse_wave_arrow": "98b92c69580354e65bdeb06daac5c5fcfcb8c8cf78d41126c1d6b14983630af9",
+    "table_borders": "cbab008b7ec76582dbb5421f1f261855af6f6ed498946f239e0698f93d6b7ec2",
+    "image_alpha": "1299d2cda57923965aeecdcff76e502585a5349e3de1db60b0d32fe5762fb3fc",
+    "page_rotation_90": "1ee39ed512214afc763f96968758fd43563928c97e9f489b800fcdbbbff8bafe",
+    "text_plain": "e0dada36db047ce5576e77c8c8ead73e85ba152c73c5cccce2c369a4f5809bd6",
+    "text_bold_italic_underline": "2c2b14b48ccb5f25d6a5009c46c01ff8fd646b2bb1b8698136aa43f1c7ee38da",
+    "text_rotate_90": "4deeaab8cc9ea2497396fffbcffeca81a91b4dd8d25c3beaba3abe7c61869037",
+    "text_rotate_270": "756fa466c9f9b6c584814cc1e589abfce70f2e340994f2a27d528a8de2a03b50",
+    "barcode_image_text": "6668643985ffa7cfaf0e7825ae50dd3ba5b7cbbd5b9c25a1ff0b597449bab9d5"
+  }
+}

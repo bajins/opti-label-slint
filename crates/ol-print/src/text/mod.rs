@@ -15,6 +15,9 @@
 mod runs;
 mod wrap;
 
+use std::fmt;
+use std::sync::Arc;
+
 use ol_core::javacompat::floatdec;
 use tracing::warn;
 
@@ -101,6 +104,55 @@ pub struct TextLine {
     pub glyphs: Vec<GlyphRun>,
 }
 
+/// 绘制后端需要的字体资产：注册表已缓存的字体字节与 TTC 面索引。
+///
+/// 渲染 plan 不携带字体注册表，光栅/PDF 后端只能凭 `FontId` 栅格化 glyph；
+/// 排版时把用到的字体面字节随布局结果携带，避免后端依赖全局状态或重复读盘。
+#[derive(Clone)]
+pub struct TextFont {
+    /// 注册表字体标识，对应 [`GlyphRun::face`]。
+    pub id: FontId,
+    /// TTC 字体面索引（普通 TTF 为 0）。
+    pub face_index: u32,
+    /// 字体文件原始字节（与注册表共享同一 `Arc`）。
+    pub data: Arc<Vec<u8>>,
+}
+
+impl fmt::Debug for TextFont {
+    /// 只输出标识与字节长度，避免调试输出打印整份字体字节。
+    ///
+    /// 形参 `formatter`：目标格式化器。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TextFont")
+            .field("id", &self.id)
+            .field("face_index", &self.face_index)
+            .field("bytes", &self.data.len())
+            .finish()
+    }
+}
+
+/// 组件级绘制样式与旋转几何：源 PDF 文本矩阵所需的旋转角、粗斜体/下划线开关与组件盒。
+#[derive(Debug, Clone, Copy)]
+pub struct TextRunStyle {
+    /// 是否粗体（源 PDF `FILL_STROKE` 模拟）。
+    pub bold: bool,
+    /// 是否斜体（源 PDF shear 0.25 模拟）。
+    pub italic: bool,
+    /// 是否绘制下划线。
+    pub underline: bool,
+    /// 组件旋转角：绘制后端按源的 0/90/180/270 分支持处理，其余值按 0 处理。
+    pub rotate: i32,
+    /// 组件盒左上角绝对 X（pt）；绘制项平移到页面坐标时同步累加。
+    pub origin_x: f32,
+    /// 组件盒左上角绝对 Y（pt）；绘制项平移到页面坐标时同步累加。
+    pub origin_y: f32,
+    /// 组件盒宽（pt，未旋转）。
+    pub box_w: f32,
+    /// 组件盒高（pt，未旋转）。
+    pub box_h: f32,
+}
+
 /// 一个文本组件的排版结果。
 #[derive(Debug, Clone)]
 pub struct TextLayout {
@@ -110,6 +162,10 @@ pub struct TextLayout {
     pub total_height: f32,
     /// 字号（pt），供绘制后端复用。
     pub font_size: f32,
+    /// 布局实际使用的字体面（按 glyph 出现顺序去重；后端用于建立 fontdb 映射）。
+    pub fonts: Vec<TextFont>,
+    /// 组件绘制样式与旋转几何（后端施加粗斜体/下划线/旋转）。
+    pub style: TextRunStyle,
 }
 
 /// 内部排版空间：旋转互换后的组件盒、行距与字间距。
@@ -273,10 +329,40 @@ pub fn layout_text(
         // 源在无可用字体时抛出异常中止整份渲染；这里降级为 glyph 0（.notdef）并只告警一次。
         warn!("文本排版缺少可用字形，使用主字体 glyph 0 或缺省跳过；字符可能显示为空白");
     }
+    let mut used_fonts: Vec<TextFont> = Vec::new();
+    for line in &lines {
+        for glyph in &line.glyphs {
+            if used_fonts.iter().any(|font| font.id == glyph.face) {
+                continue;
+            }
+            let face = fonts.face(glyph.face);
+            // 无效标识返回空字体：没有字节可交给后端，由后端按缺字降级处理。
+            if face.data().is_empty() {
+                continue;
+            }
+            used_fonts.push(TextFont {
+                id: glyph.face,
+                face_index: face.face_index,
+                data: face.data_arc(),
+            });
+        }
+    }
     TextLayout {
         lines,
         total_height,
         font_size: style.font_size,
+        fonts: used_fonts,
+        style: TextRunStyle {
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            rotate: style.rotate,
+            // 起点由绘制项装配平移到页面绝对坐标时填写。
+            origin_x: 0.0,
+            origin_y: 0.0,
+            box_w: style.box_w,
+            box_h: style.box_h,
+        },
     }
 }
 

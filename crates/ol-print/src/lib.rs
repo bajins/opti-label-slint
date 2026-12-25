@@ -11,9 +11,9 @@
 //! 字体/图片/PDF 解析失败以 `Result`/`Option` 返回并记录警告，不得中断整份模板渲染。
 //!
 //! 当前 P3b 进行中：`fonts`、`text`、`expression`、`barcode`（格式/校验位/文字分段/
-//! 一维与矩阵编码/位图渲染）与 `render`（plan 数据模型/Graphics 分页/组件分组/LegacyPdf
-//! 分页布局/组件绘制项与数据绑定）已实现，
-//! 其余子模块由后续任务逐步落地。
+//! 一维与矩阵编码/位图渲染）、`render`（plan 数据模型/Graphics 分页/组件分组/LegacyPdf
+//! 分页布局/组件绘制项与数据绑定）与 `raster`（tiny-skia 图元/位图/文本旋转与粗斜体）
+//! 已实现，其余子模块由后续任务逐步落地。
 
 pub mod barcode;
 pub mod expression;

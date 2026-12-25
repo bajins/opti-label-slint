@@ -6,7 +6,7 @@
 
 **Architecture:** 新建 `ol-print` crate（依赖 `ol-core`，不依赖 Slint/Windows UI）。布局 plan 统一为「左上原点、pt 单位、`Vec<PagePlan>`」，由 `CoordinateMode` 决定分页/坐标公式；文本排版与条码在 plan 阶段算好 glyph 位置 run 与位图，光栅与 PDF 后端只做绘制。LegacyPdf 复刻 `CreatePdfUtil`（组件坐标 `/s` 后直接与已乘 `K` 的纸偏移相加、表格溢出复用下一页槽位、多联 row 控 X/col 控 Y），Graphics 复刻 `PrintPanelGraphicsRenderer`（全量 mm×K×dpiScale、表格溢出独占新页）。字体度量统一 hmtx 线性宽度（无 kerning），cosmic-text/swash 仅做字形栅格化；PDF 用 printpdf 0.13.4 嵌入字体、矢量形状与条码位图。
 
-**Tech Stack:** Rust 1.100（MSVC，edition 2024）、`printpdf = 0.13.4`（`default-features = false`，图片特性按需）、`tiny-skia = 0.12`、`cosmic-text = 0.19`、`fontdb = 0.24`、`ttf-parser = 0.25`、`barcoders = 2.0`、`pdfium-render = 0.9.8`、`resvg = 0.51`、`rxing = 0.9.4`（encoders）、`image = 0.25`、`serde`/`serde_json`（`preserve_order` 已启用）；JDK 25 + 源项目 `target\classes` 与 fat jar 内 `BOOT-INF/lib` 仅用于生成 Java 逻辑 Golden。
+**Tech Stack:** Rust 1.100（MSVC，edition 2024）、`printpdf = 0.13.4`（`default-features = false`，图片特性按需）、`tiny-skia = 0.12`、`cosmic-text = 0.19`、`fontdb = 0.23`（与 cosmic-text 0.19 内部依赖共用同一类型）、`ttf-parser = 0.25`、`barcoders = 2.0`、`pdfium-render = 0.9.8`、`resvg = 0.51`、`rxing = 0.9.4`（encoders）、`image = 0.25`、`serde`/`serde_json`（`preserve_order` 已启用）；JDK 25 + 源项目 `target\classes` 与 fat jar 内 `BOOT-INF/lib` 仅用于生成 Java 逻辑 Golden。
 
 **Spec:** `docs/specs/03-print-domain.md`（顶部「审核修订」优先，重点 §5、§6、§7）、`docs/specs/05-javacompat.md`、`docs/superpowers/specs/2026-12-19-opti-label-rust-slint-design.md`、`docs/superpowers/plans/2026-12-21-opti-label-master-roadmap.md`、`docs/reviews/2026-12-21-design-review-print.md`（B1/B2/M7/M9 已并入规格与本计划）。源 Java 项目 `E:\projects\opti-label` 只读，是语义唯一事实来源；规格与 Java 冲突时按 Java 实测并同步修订规格。
 
@@ -49,7 +49,7 @@
 
 **Files:**
 - Create: `crates/ol-print/Cargo.toml`、`crates/ol-print/src/lib.rs`（模块声明与 `#![doc]` 文件头）
-- Modify: `Cargo.toml`（workspace members 增加 `crates/ol-print`；workspace 依赖增加 `printpdf = "=0.13.4"`、`tiny-skia = "0.12"`、`cosmic-text = "0.19"`、`fontdb = "0.24"`、`ttf-parser = "0.25"`、`barcoders = { version = "2.0", default-features = false, features = ["std"] }`、`pdfium-render = "0.9.8"`、`resvg = "0.51"`，`printpdf` 特性按任务 11 需要补）
+- Modify: `Cargo.toml`（workspace members 增加 `crates/ol-print`；workspace 依赖增加 `printpdf = "=0.13.4"`、`tiny-skia = "0.12"`、`cosmic-text = "0.19"`、`fontdb = "0.23"`（cosmic-text 0.19 内部即 0.23，`CacheKey` 的 `fontdb::ID` 不可跨版本）、`ttf-parser = "0.25"`、`barcoders = { version = "2.0", default-features = false, features = ["std"] }`、`pdfium-render = "0.9.8"`、`resvg = "0.51"`，`printpdf` 特性按任务 11 需要补）
 - Create: `tools/java-golden/RenderGoldenGen.java`（默认包，UTF-8 无 BOM；复用 PrintGoldenGen 的 classpath/依赖约定）
 - Create: `scripts/gen-p3b-goldens.ps1`（PowerShell 5.1 兼容；`-Verify` 只校验不覆盖）
 - Create: `crates/ol-print/tests/fixtures/render/README.md`、`cases/**`、`golden/**`、`MANIFEST.sha256`
@@ -338,11 +338,11 @@
 - Test: 文件内单测；`crates/ol-print/tests/raster_golden.rs`
 
 **Interfaces:**
-- Consumes: `RenderPlan`/`DrawItem`、`FontRegistry`、`tiny-skia`、`cosmic-text`（`SwashCache`、`fontdb`）、`image`。
+- Consumes: `RenderPlan`/`DrawItem`（`TextLayout` 携带字体字节、TTC 面索引与粗斜体/下划线/旋转/组件盒元数据）、`tiny-skia`、`cosmic-text`（`SwashCache`、`fontdb`）、`image`。
 - Produces:
   - `pub fn render_plan(plan: &RenderPlan, dpi: f32) -> Result<Vec<image::RgbaImage>, AppError>`：`scale = dpi/72`（`dpi<=0→96`）；页面像素 `round(pt*scale)`；每页独立 `Pixmap`（白底）；按 `DrawItem` 绘制；返回 RGBA 页列表。
   - `canvas`：矩形填充/描边、圆角（半径 clamp 到 min(w,h)/2）、椭圆、线（含 dash phase）、路径（move/line/cubic）、箭头三角、波浪线（Bezier）、表格边框（FOUR/THREE/NO_BOTTOM/ONLY_LEFT_RIGHT）、图片绘制（缩放/拉伸、alpha 混合）、条码位图绘制。
-  - `text`：用 `FontSystem::db_mut().load_font_data(bytes)` 加载字体（按 `FontId` 缓存 fontdb ID），`SwashCache::get_image` 按 `CacheKey { font_id, glyph_id, font_size_bits, x_bin, y_bin, font_weight, flags }` 栅格化；按 `GlyphRun` 的 x/y 合成 alpha；粗体=描边+填充（先填充 mask，再按 `font_size/20` 描边轮廓，宽度与 PDF `FILL_STROKE` 一致）；斜体=shear 0.25 变换；下划线=线；旋转=围绕基线/盒子变换（rot 0/90/180/270）。
+  - `text`：字体资产随 `TextLayout.fonts` 提供（Task 3 扩展，`render_plan` 不接收注册表）；用 `FontSystem::db_mut().load_font_source(Source::Binary(bytes))` 加载并按 `face_index` 取 `fontdb::ID`（按 `FontId` 缓存），`SwashCache::get_image` 按 `CacheKey { font_id, glyph_id, font_size_bits, x_bin, y_bin, font_weight, flags }` 栅格化；按 `GlyphRun` 的 x/y 合成 alpha；粗体=描边+填充（先填充 mask，再按 `font_size/20` 描边轮廓，宽度与 PDF `FILL_STROKE` 一致）；斜体=shear 0.25 变换；下划线=线；旋转=围绕基线/盒子变换（rot 0/90/180/270，按 `TextLayout.style` 的组件盒原点反推）。
   - 字体缺失时使用系统 `arial.ttf`（ASCII）；仍缺则跳过文本并 `warn!` 一次；不 panic。
 - 测试：`raster_golden.rs` 对固定小画布（如 200×100）的每种图元/文本/条码输出 PNG 像素哈希（逐像素 0 容差）；移植 `PrintPipelineGoldenImageTest` 的语义断言（needPrint=N 与移除组件一致、`preValue=null` 不抛异常且两次一致、确定性）；`should_render_blank_page`；`should_scale_with_dpi`（96/203 页面像素尺寸）。
 - [ ] Step 1: 写失败测试（PNG Golden + 语义断言）。
@@ -351,7 +351,7 @@
 
 **审查门：** 像素确定性；坐标/缩放；dash/虚线；alpha；文本基线/旋转；粗斜体模拟与 plan 一致；缺失字体降级；无 panic；内存（大 DPI 页缓冲）。
 
-**风险：** swash 的 `CacheKey` 构造与 `font_weight`（用 `fontdb::Weight::NORMAL`）；字形 hinting 默认导致跨版本差异（Golden 绑定版本）；cosmic-text 与 fontdb 字体 ID 缓存；tiny-skia 抗锯齿（设计说关闭抗锯齿？规格 §7 确定性提示关闭抗锯齿/文本抗锯齿；P3b 可固定 AA 设置并 Golden 固化）。
+**风险：** swash 的 `CacheKey` 构造与 `font_weight`（用 `fontdb::Weight::NORMAL`）；字形 hinting 默认导致跨版本差异（Golden 绑定版本）；cosmic-text 与 fontdb 字体 ID 缓存（已按编译版本核对：cosmic-text 0.19 使用 fontdb 0.23，workspace 同步钉 0.23）；tiny-skia 抗锯齿固定开启并由像素 Golden 固化（设计原文「关闭抗锯齿」不采用，避免矢量图形锯齿；差异见 P-118）。
 
 ---
 
@@ -476,7 +476,7 @@ Task 1 (ol-print 骨架 + Java Golden harness)
 ## 待确认问题（需 Chief/用户决定）
 
 1. **新 crate `ol-print`**：P3b 新建（依赖 `ol-core`），P3a 的 `ol-core::print` 指令域保持不动；是否同意？
-2. **新依赖**：`printpdf 0.13.4`（`default-features=false`）、`tiny-skia 0.12`、`cosmic-text 0.19`、`fontdb 0.24`、`ttf-parser 0.25`、`barcoders 2.0`、`pdfium-render 0.9.8`、`resvg 0.51` 是否批准？
+2. **新依赖**：`printpdf 0.13.4`（`default-features=false`）、`tiny-skia 0.12`、`cosmic-text 0.19`、`fontdb 0.23`、`ttf-parser 0.25`、`barcoders 2.0`、`pdfium-render 0.9.8`、`resvg 0.51` 是否批准？
 3. **测试字体**：使用本机 `C:\Windows\Fonts\arial.ttf` 与 `simsun.ttc`，Golden 记录 SHA256；字体缺失时像素 Golden 跳过并记录，不打包字体。是否接受？
 4. **pdfium DLL**：从 `bblanchon/pdfium-binaries` 下载 8179 版本到 `data/pdfium/`（gitignore），测试缺库时跳过 PDF 光栅用例并记录。是否批准下载/分发方式？
 5. **像素 Golden 容差**：同机同版本 0 容差；跨机器/字体版本变化视为环境不匹配并跳过（记录）。是否接受？

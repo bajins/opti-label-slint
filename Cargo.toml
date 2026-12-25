@@ -55,7 +55,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 printpdf = { version = "=0.13.4", default-features = false }
 tiny-skia = "0.12"
 cosmic-text = "0.19"
-fontdb = "0.24"
+# 与 cosmic-text 0.19 内部依赖对齐：SwashCache 的 CacheKey 使用 fontdb::ID，
+# 两个 0.x 小版本类型不互通，必须共用同一份 fontdb。
+fontdb = "0.23"
 ttf-parser = "0.25"
 barcoders = { version = "2.0", default-features = false, features = ["std"] }
 pdfium-render = "0.9.8"
