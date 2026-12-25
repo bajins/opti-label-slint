@@ -129,7 +129,8 @@
   - `pub struct TextStyle { pub font_size: f32, pub box_w: f32, pub box_h: f32, pub page_w: f32, pub page_h: f32, pub align: TextAlign, pub valign: TextVAlign, pub rotate: i32, pub letter_spacing: f32, pub underline: bool, pub bold: bool, pub italic: bool }`。
   - `pub struct GlyphRun { pub face: FontId, pub glyph_id: u16, pub x: f32, pub y: f32, pub font_size: f32 }`（`x/y` 为基线起点，左上原点）。
   - `pub struct TextLine { pub text: String, pub x: f32, pub y: f32, pub width: f32, pub glyphs: Vec<GlyphRun> }`。
-  - `pub struct TextLayout { pub lines: Vec<TextLine>, pub total_height: f32, pub font_size: f32 }`。
+  - `pub struct TextFont { pub id: FontId, pub face_index: u32, pub data: Arc<Vec<u8>> }`（绘制后端字体资产，与注册表共享字节）；`pub struct TextRunStyle { pub bold: bool, pub italic: bool, pub underline: bool, pub rotate: i32, pub origin_x: f32, pub origin_y: f32, pub box_w: f32, pub box_h: f32 }`（组件盒原点由绘制项装配平移时更新）。
+  - `pub struct TextLayout { pub lines: Vec<TextLine>, pub total_height: f32, pub font_size: f32, pub fonts: Vec<TextFont>, pub style: TextRunStyle }`（`layout_text` 按 glyph 出现顺序去重填充 `fonts`，`style` 记录粗斜体/下划线/旋转与组件盒几何）。
   - `pub fn prepare_text(raw: &str) -> Vec<String>`：复刻 `PdfTextRenderer.writeTextToPdf` 的字面替换（`"\\u00A0"`→空格、`"--\n--"`→`\n`、`"\\u000D"`→空、`"\u{000A}"`→`"--\n--"`）后按 `--\n--` `split`（Java `String.split` 丢弃尾部空串，逐字复刻）。
   - `pub fn layout_text(text: &str, style: &TextStyle, fonts: &FontRegistry, primary: Option<FontId>) -> TextLayout`：
     - 旋转 90/270 时交换 `box_w/box_h`；`textSpace = font_size/2`；每行 `y = i*(font_size+textSpace)+v_offset`；`v_offset` 按 `calculateYOffsetByVAlign`（free≤0→0）；行 `y >= box_h` 截断；空段占行不绘制。
@@ -325,7 +326,7 @@
 
 **审查门：** 组件顺序；needPrint 跳过位置（背景/边框也跳过）；`$P/$T` 复用 P3a 语义；JS 仅 LegacyPdf 且系统变量组件不求值；LegacyPdf 表格内 `text` 前缀截断/实体清理（Graphics 保持原样）；static 组件不绑定；图片/条码失败不中断；颜色解析；无 panic。
 
-**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）；`DrawItem::Text` 无旋转/样式字段，90/270 的 `calculateRotatedCoords` 与分组游标由 Task 10/11 承接（parity P-115）。
+**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）；`DrawItem::Text` 本身无旋转/样式字段，Task 10 已通过 `TextLayout.fonts/style` 扩展承接旋转与样式（P-115/P-118），Task 11 PDF 后端需消费同一元数据。
 
 ---
 

@@ -22,7 +22,7 @@ use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
 use tracing::warn;
 
 use crate::fonts::FontId;
-use crate::render::{RenderPlan, Rgba, StrokeStyle};
+use crate::render::{DrawItem, RenderPlan, Rgba, StrokeStyle};
 use crate::text::{GlyphRun, TextFont, TextLayout, TextLine, TextRunStyle};
 
 use super::canvas;
@@ -39,6 +39,9 @@ const BOLD_STROKE: f32 = 1.0 / 20.0;
 const MAX_BOLD_GROW: i32 = 16;
 /// 单个字形像素字号上限：超出视为异常模板，跳过绘制避免超大分配。
 const MAX_GLYPH_PX: f32 = 4096.0;
+/// 字形基线像素坐标的绝对值上限（2^30）：防止 cosmic-text 亚像素分箱的 `as i32` 饱和后
+/// `trunc + 1` 溢出（debug panic / release 回绕）以及掩膜坐标加法溢出。
+const MAX_GLYPH_COORD_PX: f32 = 1_073_741_824.0;
 
 /// 字体标识到 fontdb 字体面的映射。
 struct FaceEntry {
@@ -46,6 +49,16 @@ struct FaceEntry {
     font_id: FontId,
     /// fontdb 分配的字体面 ID（与 `CacheKey` 同一类型）。
     db_id: ID,
+}
+
+/// 单个 glyph 的栅格化结果：有像素、成功但无像素（如 0×0 字形）、或字体面缺少该字形。
+enum Rasterized {
+    /// 成功栅格化出的 alpha 掩膜。
+    Pixels(MaskImage),
+    /// 字形有效但没有任何像素（0×0 位图），视为成功且不触发字体回退。
+    Empty,
+    /// fontdb 中没有该字形（`get_image` 返回 `None`），需要按字符回退。
+    Missing,
 }
 
 /// 一张已栅格化的 glyph alpha 掩膜，附带位图左上角的页面像素坐标。
@@ -89,8 +102,8 @@ impl TextRasterizer {
         for page in &plan.pages {
             for item in &page.items {
                 let layouts: Vec<&TextLayout> = match item {
-                    crate::render::DrawItem::Text { layout, .. } => vec![layout],
-                    crate::render::DrawItem::Barcode { text, .. } => text.iter().collect(),
+                    DrawItem::Text { layout, .. } => vec![layout],
+                    DrawItem::Barcode { text, .. } => text.iter().collect(),
                     _ => Vec::new(),
                 };
                 for layout in layouts {
@@ -177,22 +190,30 @@ impl TextRasterizer {
         if !baseline_px.0.is_finite() || !baseline_px.1.is_finite() {
             return;
         }
+        // 极端坐标在 cosmic-text 亚像素分箱/掩膜坐标加法中会溢出，提前安全跳过。
+        if baseline_px.0.abs() > MAX_GLYPH_COORD_PX || baseline_px.1.abs() > MAX_GLYPH_COORD_PX {
+            return;
+        }
         let Some((db_id, glyph_id)) = self.resolve_glyph(glyph, ch) else {
             return;
         };
         let mask = match self.rasterize(db_id, glyph_id, font_size_px, baseline_px) {
-            Some(mask) => mask,
-            None => {
+            Rasterized::Pixels(mask) => mask,
+            // 0×0 字形是成功结果，不做系统字体回退也不告警。
+            Rasterized::Empty => return,
+            Rasterized::Missing => {
                 // 面上无该 glyph：尝试系统 Arial 回退（按字符重新映射）。
                 let Some((arial_id, arial_glyph)) = self.arial_glyph(ch) else {
                     return;
                 };
-                let Some(mask) = self.rasterize(arial_id, arial_glyph, font_size_px, baseline_px)
-                else {
-                    self.warn_missing();
-                    return;
-                };
-                mask
+                match self.rasterize(arial_id, arial_glyph, font_size_px, baseline_px) {
+                    Rasterized::Pixels(mask) => mask,
+                    Rasterized::Empty => return,
+                    Rasterized::Missing => {
+                        self.warn_missing();
+                        return;
+                    }
+                }
             }
         };
         // 粗体掩膜膨胀：源 FILL_STROKE 以 `字号/10` 线宽描边，视觉等价半径 `字号/20`。
@@ -224,14 +245,14 @@ impl TextRasterizer {
     /// 按 `CacheKey` 栅格化 glyph 为 alpha 掩膜。
     ///
     /// 形参 `db_id`：fontdb 面 ID；`glyph_id`：字形 ID；`font_size_px`：像素字号；
-    /// `baseline_px`：基线像素坐标（供亚像素分箱）。
+    /// `baseline_px`：基线像素坐标（供亚像素分箱，调用方保证在安全范围内）。
     fn rasterize(
         &mut self,
         db_id: ID,
         glyph_id: u16,
         font_size_px: f32,
         baseline_px: (f32, f32),
-    ) -> Option<MaskImage> {
+    ) -> Rasterized {
         let (key, x_int, y_int) = CacheKey::new(
             db_id,
             glyph_id,
@@ -241,9 +262,11 @@ impl TextRasterizer {
             CacheKeyFlags::empty(),
         );
         let image = self.cache.get_image(&mut self.font_system, key);
-        let image: &SwashImage = image.as_ref()?;
+        let Some(image): Option<&SwashImage> = image.as_ref() else {
+            return Rasterized::Missing;
+        };
         if image.placement.width == 0 || image.placement.height == 0 {
-            return None;
+            return Rasterized::Empty;
         }
         if !matches!(image.content, SwashContent::Mask) {
             // 彩色/子像素字形（emoji 等）不在标签字体范围；每次渲染最多告警一次。
@@ -251,13 +274,19 @@ impl TextRasterizer {
                 self.warned_color_glyph = true;
                 warn!("跳过非灰度字形（彩色位图字体），glyph={glyph_id}");
             }
-            return None;
+            return Rasterized::Empty;
         }
         // 位图左上角 = 分箱后的基线整数坐标 + swash 放置偏移；绘制时减去基线得到局部偏移。
-        Some(MaskImage {
+        // 用 i64 计算并检查回 i32，即使上游坐标守卫失效也不会在加法处 panic。
+        let x = i64::from(x_int) + i64::from(image.placement.left);
+        let y = i64::from(y_int) - i64::from(image.placement.top);
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return Rasterized::Empty;
+        };
+        Rasterized::Pixels(MaskImage {
             data: image.data.clone(),
-            x: x_int + image.placement.left,
-            y: y_int - image.placement.top,
+            x,
+            y,
             width: image.placement.width,
             height: image.placement.height,
         })
@@ -380,11 +409,14 @@ fn collect_fonts<'a>(layout: &'a TextLayout, assets: &mut Vec<&'a TextFont>) {
     }
 }
 
-/// 归一旋转角：仅 90/180/270 参与旋转，其余（含 360/45/负数）按 0 处理。
+/// 归一旋转角：仅精确的 90/180/270 参与旋转，其余（含 360/450/负数）按 0 处理。
+///
+/// 与排版阶段（`rotate == 90 || rotate == 270`）及源 `calculateRotatedCoords` 的
+/// 精确分支保持一致；不把 -90/450 折算为 270/90。
 ///
 /// 形参 `rotate`：组件旋转角（度）。
 pub(crate) fn normalize_rotation(rotate: i32) -> i32 {
-    match rotate.rem_euclid(360) {
+    match rotate {
         90 => 90,
         180 => 180,
         270 => 270,
@@ -629,7 +661,8 @@ mod tests {
         assert_eq!(normalize_rotation(180), 180);
         assert_eq!(normalize_rotation(270), 270);
         assert_eq!(normalize_rotation(360), 0);
-        assert_eq!(normalize_rotation(-90), 270);
+        assert_eq!(normalize_rotation(-90), 0);
+        assert_eq!(normalize_rotation(450), 0);
         assert_eq!(normalize_rotation(45), 0);
     }
 

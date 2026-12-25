@@ -6,6 +6,7 @@
 //! 语义断言覆盖空页、DPI 缩放、尺寸溢出、确定性、needPrint 跳过与移除组件等价、
 //! `preValue=null` 不抛异常、文本旋转朝向与缺字体回退。
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -49,8 +50,7 @@ impl TempFonts {
     /// 形参 `label`：目录名后缀。
     fn new(label: &str) -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("ol-print-raster-{}-{seq}-{label}", process::id()));
+        let path = env::temp_dir().join(format!("ol-print-raster-{}-{seq}-{label}", process::id()));
         fs::create_dir_all(&path).expect("创建临时字体目录");
         Self { path }
     }
@@ -93,11 +93,16 @@ fn arial_path() -> PathBuf {
 
 /// 构造只含 Arial 的临时字体注册表；字体缺失或与 Golden 记录的 SHA 不符时返回 `None`。
 ///
-/// 形参 `fixture`：Golden 基线（提供字体 SHA 闸门）。
-fn arial_registry(fixture: &Value) -> Option<(TempFonts, FontRegistry, FontId)> {
+/// 形参 `fixture`：Golden 基线（提供字体 SHA 闸门）；
+/// 形参 `allow_font_mismatch`：更新基线时忽略 SHA 闸门（否则无法换字体重建文本基线）。
+fn arial_registry(
+    fixture: &Value,
+    allow_font_mismatch: bool,
+) -> Option<(TempFonts, FontRegistry, FontId)> {
     let source = arial_path();
     let sha = file_sha256(&source)?;
-    if let Some(expected) = fixture["fonts"]["arial.ttf"].as_str()
+    if !allow_font_mismatch
+        && let Some(expected) = fixture["fonts"]["arial.ttf"].as_str()
         && !expected.is_empty()
         && expected != sha
     {
@@ -117,46 +122,38 @@ fn arial_registry(fixture: &Value) -> Option<(TempFonts, FontRegistry, FontId)> 
     Some((dir, registry, primary))
 }
 
-/// 解析 Cargo.lock 中 ol-print 的直接依赖版本（同名多版本时 Cargo 会带 `名称 版本` 后缀）。
+/// 读取 Cargo.lock 中指定包块的 `dependencies` 条目（`名称` 或 `名称 版本`）。
 ///
-/// 形参 `lock`：Cargo.lock 文本；`dependency`：依赖包名。
-fn dependency_version(lock: &str, dependency: &str) -> Option<String> {
-    let mut in_crate = false;
+/// 形参 `lock`：Cargo.lock 文本；`package`：包名。
+fn package_dependencies(lock: &str, package: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut in_package = false;
     let mut in_dependencies = false;
     for line in lock.lines() {
         let trimmed = line.trim();
         if trimmed == "[[package]]" {
-            in_crate = false;
+            in_package = false;
             in_dependencies = false;
             continue;
         }
-        if trimmed == "name = \"ol-print\"" {
-            in_crate = true;
+        if !in_package {
+            if trimmed == format!("name = \"{package}\"") {
+                in_package = true;
+            }
             continue;
         }
-        if !in_crate {
+        if !in_dependencies {
+            if trimmed == "dependencies = [" {
+                in_dependencies = true;
+            }
             continue;
         }
-        if trimmed == "dependencies = [" {
-            in_dependencies = true;
-            continue;
+        if trimmed == "]" {
+            break;
         }
-        if in_dependencies {
-            if trimmed == "]" {
-                in_dependencies = false;
-                continue;
-            }
-            let entry = trimmed.trim_matches(|ch| ch == '"' || ch == ',');
-            if entry == dependency {
-                // 无版本后缀：全文件唯一版本。
-                return unique_version(lock, dependency);
-            }
-            if let Some(version) = entry.strip_prefix(&format!("{dependency} ")) {
-                return Some(version.to_owned());
-            }
-        }
+        entries.push(trimmed.trim_matches(|ch| ch == '"' || ch == ',').to_owned());
     }
-    None
+    entries
 }
 
 /// 取 Cargo.lock 中某包的唯一版本；多版本时返回第一个。
@@ -181,6 +178,33 @@ fn unique_version(lock: &str, name: &str) -> Option<String> {
     None
 }
 
+/// 从依赖条目解析版本：`名称 版本` 直接取值，否则回退该包在 lock 中的唯一版本。
+///
+/// 形参 `lock`：Cargo.lock 文本；`entry`：依赖条目；`dependency`：包名。
+fn entry_version(lock: &str, entry: &str, dependency: &str) -> Option<String> {
+    if let Some(version) = entry.strip_prefix(&format!("{dependency} ")) {
+        return Some(version.to_owned());
+    }
+    unique_version(lock, dependency)
+}
+
+/// 解析 Cargo.lock 中某包的依赖版本。
+///
+/// 形参 `lock`：Cargo.lock 文本；`package`：宿主包名；`dependency`：依赖包名。
+fn dependency_of(lock: &str, package: &str, dependency: &str) -> Option<String> {
+    package_dependencies(lock, package)
+        .iter()
+        .find(|entry| entry.as_str() == dependency || entry.starts_with(&format!("{dependency} ")))
+        .and_then(|entry| entry_version(lock, entry, dependency))
+}
+
+/// 解析 Cargo.lock 中 ol-print 的直接依赖版本。
+///
+/// 形参 `lock`：Cargo.lock 文本；`dependency`：依赖包名。
+fn dependency_version(lock: &str, dependency: &str) -> Option<String> {
+    dependency_of(lock, "ol-print", dependency)
+}
+
 /// 记录并校验栅格依赖版本（Golden 与版本绑定；升级依赖必须重生成基线）。
 fn environment() -> Value {
     let lock = include_str!("../../../Cargo.lock");
@@ -189,7 +213,8 @@ fn environment() -> Value {
         "cosmic-text": dependency_version(lock, "cosmic-text"),
         "fontdb": dependency_version(lock, "fontdb"),
         "image": dependency_version(lock, "image"),
-        "swash": unique_version(lock, "swash"),
+        // swash 为 cosmic-text 的传递依赖，取其实际解析版本。
+        "swash": dependency_of(lock, "cosmic-text", "swash"),
     })
 }
 
@@ -545,7 +570,8 @@ fn render_hash(plan: &RenderPlan, dpi: f32) -> String {
 #[test]
 fn should_match_raster_pixel_goldens() {
     let mut fixture = read_fixture();
-    let fonts = arial_registry(&fixture);
+    let update = env::var("UPDATE_RASTER_GOLDEN").as_deref() == Ok("1");
+    let fonts = arial_registry(&fixture, update);
     let mut cases: Vec<(&str, RenderPlan)> = vec![
         ("blank_page", blank_plan()),
         ("rect_fill_stroke_radius", rect_case()),
@@ -572,7 +598,6 @@ fn should_match_raster_pixel_goldens() {
         eprintln!("SKIP 文本/条码像素用例：缺少 Arial 或字体 SHA 与 Golden 不符");
     }
 
-    let update = std::env::var("UPDATE_RASTER_GOLDEN").as_deref() == Ok("1");
     if update {
         let mut hashes = serde_json::Map::new();
         for (name, plan) in &cases {
@@ -717,7 +742,7 @@ fn model(classify: &str, left: i32, top: i32, width: i32, height: i32) -> PrintM
 /// 空字体注册表（目录不存在，仅测试图形组件）。
 fn empty_fonts() -> FontRegistry {
     FontRegistry::discover(&FontConfig {
-        fonts_dir: std::env::temp_dir().join("ol-print-raster-no-fonts"),
+        fonts_dir: env::temp_dir().join("ol-print-raster-no-fonts"),
         fonts_default: String::new(),
         fonts_optional: String::new(),
         use_ttf: true,
@@ -810,7 +835,7 @@ fn ink_extent(image: &RgbaImage) -> (u32, u32) {
 #[test]
 fn should_orient_rotated_text_along_component_box() {
     let fixture = read_fixture();
-    let Some((_dir, registry, primary)) = arial_registry(&fixture) else {
+    let Some((_dir, registry, primary)) = arial_registry(&fixture, false) else {
         eprintln!("SKIP should_orient_rotated_text_along_component_box: 缺少 Arial");
         return;
     };
@@ -832,7 +857,7 @@ fn should_orient_rotated_text_along_component_box() {
 #[test]
 fn should_fallback_to_system_arial_for_unknown_face() {
     let fixture = read_fixture();
-    let Some((_dir, registry, primary)) = arial_registry(&fixture) else {
+    let Some((_dir, registry, primary)) = arial_registry(&fixture, false) else {
         eprintln!("SKIP should_fallback_to_system_arial_for_unknown_face: 缺少 Arial");
         return;
     };
@@ -891,7 +916,7 @@ fn should_stroke_table_border_types() {
 #[test]
 fn should_render_ops_text_with_embedded_fonts() {
     let fixture = read_fixture();
-    let Some((_dir, registry, _primary)) = arial_registry(&fixture) else {
+    let Some((_dir, registry, _primary)) = arial_registry(&fixture, false) else {
         eprintln!("SKIP should_render_ops_text_with_embedded_fonts: 缺少 Arial");
         return;
     };
@@ -922,4 +947,29 @@ fn should_render_ops_text_with_embedded_fonts() {
         let (w, h) = ink_extent(&pages[0]);
         assert!(w > 0 && h > 0, "文本应产生可见像素");
     }
+}
+
+/// 极端 glyph 坐标：超出安全范围时确定性跳过，不触发坐标溢出 panic。
+#[test]
+fn should_skip_extreme_glyph_coordinates_without_panicking() {
+    let fixture = read_fixture();
+    let Some((_dir, registry, primary)) = arial_registry(&fixture, false) else {
+        eprintln!("SKIP should_skip_extreme_glyph_coordinates_without_panicking: 缺少 Arial");
+        return;
+    };
+    let mut layout = layout_text("A", &text_style(0), &registry, Some(primary));
+    for line in &mut layout.lines {
+        for glyph in &mut line.glyphs {
+            glyph.x = 1.0e20;
+            glyph.y = 1.0e20;
+        }
+    }
+    let plan = make_plan(vec![text_item(layout)], 0);
+    let first = render_plan(&plan, 72.0).expect("极端坐标不得报错");
+    let second = render_plan(&plan, 72.0).expect("第二次渲染");
+    assert_eq!(first, second);
+    assert!(
+        first[0].pixels().all(|pixel| pixel.0 == WHITE),
+        "超出安全范围的字形应被跳过"
+    );
 }
