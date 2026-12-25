@@ -10,7 +10,7 @@
 //! 第三方库，不依赖 Slint 与 Windows UI；依赖按模块落地进度逐步引入。
 //! 字体/图片/PDF 解析失败以 `Result`/`Option` 返回并记录警告，不得中断整份模板渲染。
 //!
-//! 当前 P3b 进行中：`fonts` 已实现，其余子模块由后续任务逐步落地。
+//! 当前 P3b 进行中：`fonts` 与 `text` 已实现，其余子模块由后续任务逐步落地。
 
 pub mod barcode;
 pub mod expression;

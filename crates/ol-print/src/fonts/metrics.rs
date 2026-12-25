@@ -304,6 +304,10 @@ fn collect_glyphs(face: &Face<'_>) -> HashMap<char, u16> {
     let mut glyphs = HashMap::with_capacity(codepoints.len());
     for c in codepoints {
         if let Some(glyph) = face.glyph_index(c) {
+            // glyph 0 表示缺字；与 PDFBox 缺字抛异常的口径对齐，排版层据此做字体回退。
+            if glyph.0 == 0 {
+                continue;
+            }
             glyphs.insert(c, glyph.0);
         }
     }

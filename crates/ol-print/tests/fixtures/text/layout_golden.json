@@ -1,0 +1,219 @@
+{
+  "fonts": [
+    {
+      "name": "arial.ttf",
+      "source": "C:\\Windows\\Fonts\\arial.ttf",
+      "sha256": "edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404"
+    },
+    {
+      "name": "simsun.ttf",
+      "source": "C:\\Windows\\Fonts\\simsun.ttc",
+      "sha256": "1526ac24375f51f6eb73bc2d3f8072dbe4a80a3a65217677c9d9a84f67dab2ab"
+    }
+  ],
+  "cases": [
+    {
+      "name": "wrap_left_top",
+      "text": "aaaaa",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 20.0,
+        "boxH": 200.0,
+        "pageW": 20.0,
+        "pageH": 200.0,
+        "align": "left",
+        "valign": "top",
+        "rotate": 0,
+        "letterSpacing": 0.0
+      },
+      "layout": {
+        "totalHeight": 25.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "aaa",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 16.68,
+            "glyphCount": 3
+          },
+          {
+            "text": "aa",
+            "x": 0.0,
+            "y": 15.0,
+            "width": 11.12,
+            "glyphCount": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "align_center_bottom",
+      "text": "a\\u000Ab",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 200.0,
+        "boxH": 100.0,
+        "pageW": 200.0,
+        "pageH": 100.0,
+        "align": "center",
+        "valign": "bottom",
+        "rotate": 0,
+        "letterSpacing": 0.0
+      },
+      "layout": {
+        "totalHeight": 25.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "a",
+            "x": 97.22,
+            "y": 75.0,
+            "width": 5.56,
+            "glyphCount": 1
+          },
+          {
+            "text": "b",
+            "x": 97.22,
+            "y": 90.0,
+            "width": 5.56,
+            "glyphCount": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "rotate_90_wrap",
+      "text": "abcdefghij",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 200.0,
+        "boxH": 30.0,
+        "pageW": 200.0,
+        "pageH": 30.0,
+        "align": "left",
+        "valign": "top",
+        "rotate": 90,
+        "letterSpacing": 0.0
+      },
+      "layout": {
+        "totalHeight": 25.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "abcde",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 27.24,
+            "glyphCount": 5
+          },
+          {
+            "text": "fghij",
+            "x": 0.0,
+            "y": 15.0,
+            "width": 18.34,
+            "glyphCount": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty_segment_center",
+      "text": "\\u000Aab",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 200.0,
+        "boxH": 100.0,
+        "pageW": 200.0,
+        "pageH": 100.0,
+        "align": "center",
+        "valign": "center",
+        "rotate": 0,
+        "letterSpacing": 0.0
+      },
+      "layout": {
+        "totalHeight": 25.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "ab",
+            "x": 94.44,
+            "y": 52.5,
+            "width": 11.12,
+            "glyphCount": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "letter_spacing_primary",
+      "text": "aaaaa",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 14.0,
+        "boxH": 200.0,
+        "pageW": 14.0,
+        "pageH": 200.0,
+        "align": "left",
+        "valign": "top",
+        "rotate": 0,
+        "letterSpacing": 3.0
+      },
+      "layout": {
+        "totalHeight": 40.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "aa",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 11.12,
+            "glyphCount": 2
+          },
+          {
+            "text": "aa",
+            "x": 0.0,
+            "y": 15.0,
+            "width": 11.12,
+            "glyphCount": 2
+          },
+          {
+            "text": "a",
+            "x": 0.0,
+            "y": 30.0,
+            "width": 5.56,
+            "glyphCount": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "fallback_optional_simsun",
+      "text": "A中B中中C",
+      "style": {
+        "fontSize": 10.0,
+        "boxW": 200.0,
+        "boxH": 30.0,
+        "pageW": 200.0,
+        "pageH": 30.0,
+        "align": "left",
+        "valign": "top",
+        "rotate": 0,
+        "letterSpacing": 0.0
+      },
+      "layout": {
+        "totalHeight": 10.0,
+        "fontSize": 10.0,
+        "lines": [
+          {
+            "text": "A中B中中C",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 50.56,
+            "glyphCount": 6
+          }
+        ]
+      }
+    }
+  ]
+}

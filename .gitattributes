@@ -2,3 +2,4 @@
 crates/ol-core/tests/fixtures/print/** -text
 # P3b 渲染 Golden 同为逐字节基线（cases 与 golden 均按 LF 生成），禁止换行转换。
 crates/ol-print/tests/fixtures/render/** -text
+crates/ol-print/tests/fixtures/text/** -text
