@@ -16,6 +16,8 @@ cosmic-text = { workspace = true }
 fontdb = { workspace = true }
 printpdf = { workspace = true }
 lopdf = { workspace = true }
+pdfium-render = { workspace = true }
+resvg = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

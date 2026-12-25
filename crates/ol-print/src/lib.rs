@@ -12,9 +12,10 @@
 //!
 //! 当前 P3b 进行中：`fonts`、`text`、`expression`、`barcode`（格式/校验位/文字分段/
 //! 一维与矩阵编码/位图渲染）、`render`（plan 数据模型/Graphics 分页/组件分组/LegacyPdf
-//! 分页布局/组件绘制项与数据绑定）、`raster`（tiny-skia 图元/位图/文本旋转与粗斜体）与
-//! `pdf`（printpdf 页面/旋转/字体嵌入/形状/图片 XObject/结构摘要）已实现，其余子模块由
-//! 后续任务逐步落地。
+//! 分页布局/组件绘制项与数据绑定）、`raster`（tiny-skia 图元/位图/文本旋转与粗斜体）、
+//! `pdf`（printpdf 页面/旋转/字体嵌入/形状/图片 XObject/结构摘要）与 `source`
+//! （usvg/resvg SVG 光源、pdfium 动态绑定 PDF 逐页光栅化）已实现，其余子模块由后续
+//! 任务逐步落地。
 
 pub mod barcode;
 pub mod expression;

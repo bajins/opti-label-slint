@@ -64,7 +64,14 @@ cosmic-text = "0.19"
 fontdb = "0.23"
 ttf-parser = "0.25"
 barcoders = { version = "2.0", default-features = false, features = ["std"] }
-pdfium-render = "0.9.8"
+# pdfium 动态绑定（非 static）；thread_safe 串行化全局库调用。关闭默认的 image 集成
+# （只用 as_rgba_bytes，不需要 image 解码）。API 级别钉 7881：pdfium-render 0.9.8 在
+# 8125/8179 级别会额外绑定 FPDF_StructElement_GetRawType 等新符号，导致旧版 pdfium.dll
+# 直接绑定失败；逐页渲染所需 API 在 7881 已具备，计划分发的 8179 动态库向下兼容。
+pdfium-render = { version = "0.9.8", default-features = false, features = [
+    "pdfium_7881",
+    "thread_safe",
+] }
 resvg = "0.51"
 open = "5"
 ocr-rs = "=2.4.1"

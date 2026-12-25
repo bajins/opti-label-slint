@@ -1,0 +1,18 @@
+{
+  "environment": {
+    "resvg": "0.51.0",
+    "usvg": "0.51.0",
+    "skrifa": "0.50.0",
+    "harfrust": "0.16.2",
+    "fontdb": "0.24.0",
+    "tiny-skia": "0.12.0",
+    "image": "0.25.10"
+  },
+  "fonts": {
+    "arial.ttf": "edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404"
+  },
+  "cases": {
+    "svg_rect": "742492eb51e14b7d3cd831ecfdf524456fab11077bebead2050d2e3c52d2d3f7",
+    "svg_rect_text": "069c4202a85c9abdf3b685ccfafd7ca7311ed4f898d084fe96c18bf6b90e2d7e"
+  }
+}
