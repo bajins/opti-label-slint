@@ -258,7 +258,7 @@ git commit -m "fix(print): cover table head flags in java goldens"
 
 **Interfaces:**
 - Consumes: `JavaRegex::compile`、`is_match`、`java_replace_all`。
-- Produces: 编译前统一加 `(*ANY)` 起始项；Java 的 CR/CRLF/NEL/U+2028/U+2029 对 `.` 和 `$` 的行为与 PCRE2 ANY 对齐；VT/FF 残差登记为 P-83（Task 14）。
+- Produces: 编译前统一加 `(*ANY)` 起始项；Java 的 CR/CRLF/NEL/U+2028/U+2029 对 `.` 和 `$` 的行为与 PCRE2 ANY 对齐；VT/FF 残差登记为 P-83（Task 16）。
 
 - [ ] **Step 1: 写失败测试**
 

@@ -268,7 +268,7 @@ OL_OCR_TEST_IMAGE="E:/projects/opti-label/src/test/resources/images/1.jpg" \
 cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 ```
 
-源项目资源仅只读（模型/图片/OneOCR 三件套）；真实打印机无硬件，仍按 §3.7 门控跳过。OCR 尚无独立 Java 差分夹具（P-90），真实引擎测试只断言非空行/落库，不能据此宣称逐字段对齐。
+源项目资源仅只读（模型/图片/OneOCR 三件套）；真实打印机无硬件，仍按 §3.7 门控跳过。OCR 尚无独立 Java 差分夹具（P-90）；真实引擎测试覆盖命中模板、非空 OCR 文本、选定供应商、落库/事件/图片回读，但没有 Java 逐字段差分，不能据此宣称逐字段对齐。
 
 **GUI 冒烟（本轮各任务实测，截图在 `%TEMP%`）**
 
@@ -282,7 +282,7 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 
 - 直接依赖删除 `muda`、`fs2`、`hex`、`uuid`；`fs2` 由标准库 `File::try_lock` 替代，`uuid`/`hex` 由本地小工具替代；`arboard` 关闭 `image-data`，`windows` 裁剪未使用特性。
 - 传递依赖残留：`muda` 仍经 slint/tray-icon 引入；`uuid` 仍经 accesskit/r2d2_sqlite（Windows）引入；`hex` 仍存在于非 Windows 的 zbus 路径。规格 06 的托盘表述已同步为「tray-icon + menu（`muda` 传递依赖）」。
-- parity 台账新增 P-83～P-91，修订 P-04/P-08/P-09/P-10/P-11/P-24/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
+- parity 台账新增 P-83～P-98，修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
 
 ## 4. 环境变量与 PATH 汇总
 

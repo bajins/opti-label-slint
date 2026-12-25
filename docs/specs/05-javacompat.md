@@ -6,11 +6,11 @@
 
 - 选用 `pcre2` crate（8-bit，UTF 模式），**不启用 UCP**（保持 `\d \w \s \b` 为 ASCII 语义，与 Java 默认一致）。
 - 支持 Java 语法：lookaround（含命名组前瞻 `(?=(?<name>...))`，规则生成器产物）、命名组 `(?<name>...)`、反向引用 `\1`、原子组、占有量词、`\Q...\E`、内联 flags `(?i)` 等（PCRE2 超集覆盖）。
-- 不支持的语法（PCRE2 也不支持或语义不同）：`\R` 与 Java 一致（newline 语义由下述 `(*ANY)` 固定为 ANY）；任何编译失败视为「未命中」（与 Java `PatternSyntaxException` → miss 一致），**保存时**（RuleExpressionValidator）显式报错不允许静默降级。
-- **行终止符（2026-12-25）**：编译前统一加 `(*ANY)` 起始项，缓存键仍为原始 pattern。PCRE2 `ANY` 把 LF、CR、CRLF、VT（U+000B）、FF（U+000C）、NEL（U+0085）、U+2028、U+2029 视为换行；Java `Pattern` 默认把 `\n`、`\r\n`、`\r`、NEL、U+2028、U+2029 视为行终止符，`.` 不匹配它们，`$` 可在末尾终止符前匹配。CR/CRLF/LF/NEL/U+2028/U+2029 已对齐（JDK 25 用例）；VT/FF 残差登记 P-83（PCRE2 视为终止符而 Java 不视为，仅影响 `.`/`$` 对这两个字符的行为）。
+- 不支持的语法（PCRE2 也不支持或语义不同）：`\R` 与 Java 一致——PCRE2 默认 `BSR_UNICODE` 匹配 CRLF 或 `\n`/`\v`/`\f`/`\r`/NEL/U+2028/U+2029，与 Java `\R` 相同，不依赖 `(*ANY)`（`(*ANY)` 只设置 newline convention，控制 `.` 与 `^`/`$`）；任何编译失败视为「未命中」（与 Java `PatternSyntaxException` → miss 一致），**保存时**（RuleExpressionValidator）显式报错不允许静默降级。
+- **行终止符（2026-12-25）**：编译前统一加 `(*ANY)` 起始项，缓存键仍为原始 pattern。PCRE2 `ANY` 把 LF、CR、CRLF、VT（U+000B）、FF（U+000C）、NEL（U+0085）、U+2028、U+2029 视为换行；Java `Pattern` 默认把 `\n`、`\r\n`、`\r`、NEL、U+2028、U+2029 视为行终止符，`.` 不匹配它们，`$` 可在末尾终止符前匹配，多行模式下 `^` 在终止符之后匹配。CR/CRLF/LF/NEL/U+2028/U+2029 已对齐（按 JDK 25 语义编写的内联用例）；VT/FF 残差登记 P-83（PCRE2 视为终止符而 Java 不视为，仅影响 `.`、`$` 与多行 `^` 对这两个字符的行为）。
 - 编译错误描述中的 `at offset N` 因 6 字节 `(*ANY)` 前缀整体后移 6（PCRE2 按字节计）；仅影响诊断数值，不影响合法/非法判定，不做补偿。
 - `find()` = PCRE2 `pcre2_match` 从 start_offset 搜索（可循环）；`matches()` = 锚定整串（PCRE2_ANCHORED + PCRE2_ENDANCHORED，或 `\A(?:...)\z` 包裹）。
-- `$` 末尾锚点：PCRE2 在 `(*ANY)` 下允许匹配末尾任一终止符前（与 Java 默认一致，不加 `PCRE2_DOLLAR_ENDONLY`）；VT/FF 差异见 P-83。
+- `$`/多行 `^` 锚点：PCRE2 在 `(*ANY)` 下允许 `$` 匹配末尾任一终止符前、多行 `^` 匹配终止符之后（与 Java 默认一致，不加 `PCRE2_DOLLAR_ENDONLY`）；VT/FF 差异见 P-83。
 - 命名组：PCRE2 名称表；`group(name)` 未知名称 → 调用方按 Java 语义处理（`replaceGroupRefs` 中未知名称返回空串，而不是抛错）。
 - 数字组 `group(n)`：越界或未参与 → 空串（`replaceGroupRefs` 语义）或错误（`replaceAll` 语义）按各自函数定义。
 - 缓存：编译结果按 (pattern, flags) 缓存；非法正则不缓存（与源 `PATTERN_CACHE` 一致），上限 16384（LRU 即可）。

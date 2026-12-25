@@ -18,7 +18,7 @@
 
 - `tray-icon 0.28`（独立事件处理器，含 `tray-icon::menu` 右键圆角菜单：显示主界面 / 退出）；workspace 不再直接依赖 `muda`（`muda` 仍作为 slint/tray-icon 的传递依赖保留）。
 - 左键单击：`slint::invoke_from_event_loop` 显示并聚焦主窗口（`set_minimized(false)` + `show()` + `set_focus()`）。
-- 退出：执行统一 shutdown（停监控/队列/服务）后退出。
+- 退出：执行统一 shutdown（停目录监控、OCR HTTP 服务并尝试 WAL checkpoint；打印队列尚未接入）后退出。
 - 不支持托盘时静默跳过。启动即安装；隐藏到托盘 = `hide()`（不退出事件循环）。
 
 ## 3. 自建控件库（`ui/widgets/`）

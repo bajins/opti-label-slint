@@ -1,7 +1,7 @@
 # 差异与已知弱点清单（parity）
 
 > 每项记录：编号、描述、来源、原因、用户签收状态。实现中发现不可消除项追加于此，并在 P6 由用户签收。
-> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-91）；编号只追加，不回改历史编号。P3b 渲染计划文档中预留的 P-83/P-84/P-90 尚未登记，已被本表占用，P3b 开工时须从当前最新编号续写。
+> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-98）；编号只追加，不回改历史编号。P3b 渲染计划文档原预留 P-83～P-96 尚未登记，已被本表 P-83～P-98 占用，P3b 开工时须从 P-99 起续写。
 
 | # | 描述 | 原因/性质 | 状态 |
 |---|---|---|---|
@@ -13,9 +13,9 @@
 | P-06 | 数据库查询页表/列备注为空或来自硬编码注释字典（SQLite 无 REMARKS） | 引擎差异 | 待 P6 签收 |
 | P-07 | JavaFX DevTools 按钮替换为「诊断」信息入口 | 平台差异 | 待 P6 签收 |
 | P-08 | 未引入 ZBar 二维兜底（QR/SQ-Code）；二维兜底改由 rxing 的 QR/DataMatrix 瓦片网格覆盖，不等价于 ZBar 召回（rxing 无 SQ-Code 解码器，密集小码/模糊码召回可能低于源；主扫为 ZXing 策略复刻，见 P-35/P-47） | 原生依赖收敛的既定裁决；召回差异需签收 | 待 P6 签收 |
-| P-09 | Excel 公式单元格：源与 Rust 均不重算公式，读取文件缓存值；源 POI `DataFormatter` 按单元格数字格式显示（缓存 3.5、格式 `0.00` → `3.50`），Rust 输出数值文本（`3.5`，同 P-20）；公式无缓存值时源按数值 0 显示（`0.00`），calamine 返回空串。2026-12-25 以含 `SUM` 公式（缓存 3.5、实际 3）的 XLSX 实测确认 | 表格解析库能力差异；缓存值读取一致，仅显示格式/缺缓存处理不同 | 待 P6 签收 |
+| P-09 | 供应商/物料导入（`OcrLabelSupImporter`/`OcrLabelSupMtrlImporter`）的 Excel 公式单元格：源与 Rust 均不重算公式，读取文件缓存值；源 POI `DataFormatter` 按单元格数字格式显示（缓存 3.5、格式 `0.00` → `3.50`），Rust 输出数值文本（`3.5`，同 P-20）；公式无缓存值时源按数值 0 显示（`0.00`），calamine 返回空串。2026-12-25 以含 `SUM` 公式（缓存 3.5、实际 3）的 XLSX 实测确认。打印数据源 `DatasetFetchService`（含 `FormulaEvaluator`）尚未实现，不在本条范围 | 表格解析库能力差异；缓存值读取一致，仅显示格式/缺缓存处理不同 | 待 P6 签收 |
 | P-10 | 源 `LicenseActivationView` 文案顺序按源保留：状态行（授权/试用到期提示）位于「导入授权文件」「进入试用」按钮之前，错误提示位于按钮之后；关闭行为弹窗使用源三段说明；退出确认危险按钮在左、取消在右、取消为初始焦点且任意焦点下 Enter 恒取消（2026-12-25 对齐） | 对齐原版文案顺序与防误触交互 | 已对齐（源语义） |
-| P-11 | 正则行终止符语义：Java 默认 `.` 不匹配 CR/CRLF/NEL（U+0085）/U+2028/U+2029，`$` 可在末尾终止符前匹配；实现编译前统一加 PCRE2 `(*ANY)`，上述终止符与 LF 已对齐（2026-12-25）；VT/FF 残差见 P-83，缓存键仍为原始 pattern | 正则引擎默认差异，已按 Java Golden 用例核对修复 | 已对齐（VT/FF 见 P-83） |
+| P-11 | 正则行终止符语义：Java 默认 `.` 不匹配 CR/CRLF/NEL（U+0085）/U+2028/U+2029，`$` 可在末尾终止符前匹配；实现编译前统一加 PCRE2 `(*ANY)`，上述终止符与 LF 已对齐（2026-12-25）；VT/FF 残差见 P-83，缓存键仍为原始 pattern | 正则引擎默认差异，以内联 Java 语义用例核对修复（无独立 Java 夹具；OCR 差分夹具缺口见 P-90） | 已对齐（VT/FF 见 P-83） |
 | P-12 | 零宽正则全局替换的推进单位：Java 按 UTF-16 码元推进可拆开代理对；Rust `String` 无法表示孤立代理，按 Unicode 码点推进。UTF-16 截断（`rule::fuzzy::extract_value` 与 `rule::fuzzy::extract_near_anchor`）落在非 BMP 代理对中间时，Java 保留孤立代理（后续编码显示为 `?`），Rust `from_utf16_lossy` 产 U+FFFD；仅显示级差异 | 语言字符串表示差异；仅影响非 BMP 文本上的零宽匹配替换与截断显示 | 待 P6 签收 |
 | P-13 | 分页/模板启用池稳定次序：分页排序同值追加 `id DESC`；`findEnabled` 在 `priority ASC` 后追加 `id ASC`；子表一律 `id ASC`（源同值次序未定义） | 源同值次序未定义，补充确定性排序 | 待 P6 签收 |
 | P-14 | 关键词模糊搜索使用 SQLite `LOWER()`（仅 ASCII 大小写折叠；绑定前 keyword 转小写）；中文无大小写、非 ASCII 拉丁字母与源 `Locale.ROOT` 有差异 | SQLite 内置大小写折叠范围差异 | 待 P6 签收 |
@@ -42,7 +42,7 @@
 | P-35 | 条码扫描仅保留 rxing 主扫，不引入 ZBar/BarLeader 原生依赖；源 ZBar 二维兜底（QR-Code/SQ-Code）改由 rxing 的 QR/DataMatrix 瓦片网格兜底覆盖，不补扫 SQ-Code 专有格式 | 原生依赖收敛；rxing 无 SQ-Code 解码器，网格兜底提升密集小码召回 | 待 P6 签收 |
 | P-36 | 登录后自动隐藏到托盘不使用源 `TrayManager.hideToTray()`，改为 `window.window().hide()`；仅当自动恢复监控无警告（`Clean`/`Started`）且窗口关闭行为为 `HIDE_TO_TRAY`、托盘可用（`tray-available`）时隐藏，任何警告弹窗均保持窗口可见；隐藏后托盘图标/菜单仍由既有托盘实现负责恢复窗口 | 平台差异：Slint 原生窗口隐藏替代 JavaFX 托盘管理器封装 | 待 P6 签收 |
 | P-37 | 识别中心打印在 P2 使用 `UnavailablePrintPort` 占位（提示 `打印模块尚未接入`），仅校验打印机/模板/至少一个非空字段值；模板引擎类型、模板内容与模板文件存在性校验、真实打印 Provider 接入延后 P3c；P3a 已交付打印机枚举（`WinPrinterLister`，枚举差异见 P-77）与指令生成/RAW 发送域，但识别中心打印按钮仍走占位端口 | 阶段边界：真实打印链（Provider/队列）尚未接入，由 P3c 关闭 | 待 P6 签收 |
-| P-38 | 识别中心打印模板下拉仅显示模板名称，缺少源 `名称（ENGINE_TYPE）` 后缀 | `PrinterTplOption` 仅含 id/name，完整 `PrinterTpl` 实体在 P3a 接入 | 待 P6 签收 |
+| P-38 | 识别中心打印模板下拉仅显示模板名称，缺少源 `名称（ENGINE_TYPE）` 后缀 | 当前仅有 `PrinterTplOption { id, name }`（无完整 `PrinterTpl` 实体）；打印模板列表页与 P3c 打印链尚未实现，届时补齐引擎类型后缀 | 待 P6 签收（P3c 补齐） |
 | P-39 | 识别完成事件对识别中心缓存页统一应用（页面不在前台也刷新并提示失败），源页面仅在场景挂载期间订阅事件、重新进入时恢复历史；识别完成事件按识别开始时的会话代际登记，登出后旧会话事件不会进入下一次登录的 UI 队列；WebSocket 广播不受登录态过滤（与源服务端一致） | 单窗口缓存页架构差异；回到页面时展示结果一致 | 待 P6 签收 |
 | P-40 | 识别中心图片预览加载失败提示使用路径文案 `图片预览加载失败: {path}`，源同时可能展示 Java 解码异常消息 | 图片解码栈差异导致异常文本不同 | 待 P6 签收 |
 | P-41 | 打印成功后 `mark_printed` 回写失败仅记录告警并仍提示打印成功，源在回写异常时走打印失败提示 | 打印已成功，日志时间缺失不影响业务追溯主链路（与 `OcrLogService::mark_printed` 设计一致） | 待 P6 签收 |
@@ -87,12 +87,19 @@
 | P-80 | 模板解码资源上限：`decode_yaml` 解析前按 SnakeYAML 2.7 默认值预检码点上限 3 145 728 与别名记号预算 50（引号仅在节点起始位置才进入标量状态，普通标量内的引号按普通字符处理；只统计单/双引号标量、行注释之外的 `*name`，注释终止符含 LF/CR/NEL/U+2028/U+2029；块标量内容、多行普通标量续行、紧凑流式写法与锚点/标签后的引号未精确建模，可能漏计；源 `maxAliasesForCollections` 仅限集合别名，Rust 对识别到的全部别名记号计数、范围更宽；超限返回 `None` 并告警）。该预检只是尽力而为的 DoS 缓解，不是安全保证：合法模板若在普通/块标量等位置含超过 50 个 `*` 记号可能被误拒，P3c 必须在入口（ingress）再限制模板字节大小与别名数量。解析深度差异：`serde_yaml` 递归上限 128 而 SnakeYAML `nestingDepthLimit` 默认 50，嵌套 51–128 层的 YAML 源拒绝、Rust 接受；`serde_json` 嵌套上限 128 而 Jackson `StreamReadConstraints` 默认 1000，嵌套 129–1000 层的 JSON 源接受、Rust 拒绝 | 解析库资源约束差异；别名扫描为近似实现，预检不能替代入口限制 | 待 P6 签收 |
 | P-81 | 图片组件（`image`/`dynImage`）的 `image` crate 在 P-73～P-76 的 JPEG 色度/透明通道差异之外还扩大了可解码格式：当前启用 png/jpeg/bmp/tiff/webp，其中 WebP 无 Java `ImageIO` 内置 reader（源通常解码失败并跳过、Rust 可输出点阵）；TIFF 在 JDK 9+ 有内置 reader，旧运行环境或裁剪 ImageIO 时也可能拒绝；若后续启用更多 feature 还会接受 ICO/HDR/QOI 等格式。P3c 可按需收敛支持的图片格式（如仅 PNG/JPEG/BMP） | 图片解码库格式覆盖差异；Golden 仅覆盖不透明 PNG 全黑图 | 待 P6 签收 |
 | P-82 | 表格边框端点坐标用 `i32::saturating_add`（ZPL/TSPL/EPL 的 `x+w`/`y+h` 与分页计划的 `left+width`）替代 Java `int` 加法：仅当 dot 坐标接近 2^31（约 ±2.1e9，远超纸张尺寸×DPI）时源发生回绕、Rust 饱和到 `i32` 边界；正常模板几何不可达 | 整数溢出语义差异：库层禁止 panic，Rust 饱和更安全 | 待 P6 签收 |
-| P-83 | 正则 VT/FF 残差：编译前统一加 PCRE2 `(*ANY)` 后，`.` 对 VT（U+000B）/FF（U+000C）不匹配、`$` 可在其前匹配；Java `Pattern` 不把 VT/FF 视为行终止符（`.` 可匹配、`$` 不在其前匹配）。仅影响含 VT/FF 的文本，OCR 文本通常不含这两个字符 | PCRE2 ANY 终止符集合比 Java 多 VT/FF，crate 无按字符排除的接口 | 待 P6 签收 |
-| P-84 | SQLite 文本长度约束以迁移 v2 触发器实现（53 个受限文本列 × INSERT/UPDATE 共 106 个触发器），超长写入中止并返回 `TEXT_TOO_LONG:<table>.<column>`；H2 的报错文案不同，但拒绝写入行为一致。长度按 SQLite `length()`（Unicode 码点）计数，Java `String.length()` 按 UTF-16 码元，非 BMP 文本（如 emoji）在 500 字符附近可能 Java 拒绝而 SQLite 接受。`users.password_hash`（255）与 `users.role`（20）未纳入触发器：前者仅由内部 BCrypt 固定 60 字符写入，后者为 `ADMIN`/`OPERATOR` 枚举，无超长输入路径。既有超长历史行不回溯校验，后续 UPDATE 需先修复数据；现有测试验证 INSERT 拒绝与 106 个触发器数量，UPDATE 分支无专项用例（与 INSERT 由同一 DDL 循环生成） | 用 SQLite 触发器近似 H2 `VARCHAR(n)`；计数单位、错误文案、两列排除与 UPDATE 分支测试存在差异 | 待 P6 签收 |
+| P-83 | 正则 VT/FF 残差：编译前统一加 PCRE2 `(*ANY)` 后，`.` 对 VT（U+000B）/FF（U+000C）不匹配、`$` 可在其前匹配、多行模式下 `^` 可在其后匹配；Java `Pattern` 不把 VT/FF 视为行终止符（`.` 可匹配、`$` 不在其前匹配、多行 `^` 不在其后匹配）。仅影响含 VT/FF 文本中的 `.`、`$` 与多行模式 `^` | PCRE2 ANY 终止符集合比 Java 多 VT/FF，crate 无按字符排除的接口 | 待 P6 签收 |
+| P-84 | SQLite 文本长度约束以迁移 v2 触发器实现（53 个受限文本列 × INSERT/UPDATE 共 106 个触发器），超长写入中止并返回 `TEXT_TOO_LONG:<table>.<column>`；H2 的报错文案不同，但拒绝写入行为一致。长度按 SQLite `length()`（Unicode 码点）计数，Java `String.length()` 按 UTF-16 码元：如 500 上限列写入 251 个 emoji，Java 计 502 码元而拒绝，SQLite `length()` 计 251 而接受。`users.password_hash`（255）与 `users.role`（20）未纳入触发器：前者仅由内部 BCrypt 固定 60 字符写入，后者为 `ADMIN`/`OPERATOR` 枚举，无超长输入路径。既有超长历史行不回溯校验，后续 UPDATE 需先修复数据；现有测试验证 INSERT 拒绝与 106 个触发器数量，UPDATE 分支无专项用例（与 INSERT 由同一 DDL 循环生成） | 用 SQLite 触发器近似 H2 `VARCHAR(n)`；计数单位、错误文案、两列排除与 UPDATE 分支测试存在差异 | 待 P6 签收 |
 | P-85 | 无启用管理员时进入数据库修复页（复用数据库配置页并预填 `.dbpass` 目标库），源仍进入登录页 | `CLAUDE.md` 明确的设计新增：避免进入无返回入口的登录页 | 待 P6 签收（设计新增） |
 | P-86 | 主题与可访问性交互差异：主题弹窗需点「应用」才切换（源点击缩略图即切换、Esc 丢弃）、无 750ms 主题淡出、Inter 字体未打包（使用系统字体回退）、无 UI 缩放入口、`Theme` 缺 spacing 令牌且仍有 `#ffffff/#000000` 硬编码；启动页/主界面搜索/主题/诊断弹窗无焦点陷阱（Tab 可逃逸到遮罩后），窗口控制按钮无 `FocusScope`/`accessible-action-default`，不满足 06 规格的焦点陷阱与键盘可达要求 | Slint 自绘 UI 与规格的交互/资源差异；本轮未修，待独立 UI 任务 | 待 P6 签收 |
 | P-87 | OCR `@date` 时区固定为启动时的系统偏移，源 `ZoneId.systemDefault()` 随 DST 变化；跨夏令时切换的长时间运行进程可能差一小时 | 时区解析实现差异；仅跨 DST 的长时间运行场景 | 待 P6 签收 |
 | P-88 | 登出即异步停止目录监控（`stop_async`），源仅在授权到期时停止、登出不停止；登出后自动监控的连续性与源不同 | 单窗口会话清理统一停止监控；连续性差异需签收 | 待 P6 签收 |
 | P-89 | 退出时 `shutdown` 停止目录监控、OCR HTTP（最多 5s）并尽量 `PRAGMA wal_checkpoint(TRUNCATE)`，但不关闭 Tokio Runtime、不等待在途识别/事件任务，这些任务随 `process::exit` 终止；数据库连接池与日志缓冲也未显式关闭/刷新，随进程退出释放 | 进程退出路径差异；P3c 打印队列接入时须补 Runtime 关闭与队列停机 | 待 P6 签收（P3c 补全） |
-| P-90 | OCR 测试证据缺口：OCR 规则/管线尚无独立 Java 差分夹具；真实引擎端到端测试（`#[ignore]` 门控）只断言非空行/落库成功，未逐字段断言识别文本、规则提取、模板选择与消息序列化。完成前不得对外宣称 OCR 逐字段对齐 | 测试证据不足，不在本轮伪造 Golden；须在独立 OCR 测试计划补规则提取、模板选择、消息序列化三类夹具 | 待办（独立 OCR 测试计划） |
+| P-90 | OCR 测试证据缺口：OCR 规则/管线尚无独立 Java 差分夹具；真实引擎端到端测试（`#[ignore]` 门控）已断言命中模板、非空 OCR 文本、选定供应商、落库状态/文本一致、事件与图片回读，但没有与 Java 的逐字段差分（识别文本、规则提取、模板选择、消息序列化）。完成前不得对外宣称 OCR 逐字段对齐 | 测试证据不足，不在本轮伪造 Golden；须在独立 OCR 测试计划补规则提取、模板选择、消息序列化三类夹具 | 待办（独立 OCR 测试计划） |
 | P-91 | 启动页标题栏倒计时仅展示文案：倒计时归零不触发源 `enforceLicenseExpiry`（失效授权缓存、清会话、停监控并回到激活页），许可证页状态文案可能停留到重新进入 | 启动页倒计时只复用文案计算，未接入到期守卫 | 待 P6 签收 |
+| P-92 | 数据库初始化成功反馈：实现为页内文字「数据库初始化成功！」并在 1 秒后进入登录页，源/规格为成功 toast；登录页与数据库配置页校验错误以汇总文本展示，源为字段级提示（表单弹窗见 P-34） | Slint 页面反馈呈现差异；流程与错误文案一致 | 待 P6 签收 |
+| P-93 | 数据库查询页：类型列直接显示 SQLite 声明类型（应用库为 TEXT/INTEGER 等，不拼 VARCHAR 长度；源 JDBC 元数据带长度）；长文本以省略号截断（源折行）；单元格右键会改变选中（P-27 仅表项） | SQLite 元数据与 Slint 表格呈现差异；筛选/分页/排序按 02 规格定义 | 待 P6 签收 |
+| P-94 | 标签模板列表参考图文件不存在时以 Warning 提示（`参考图文件不存在: {path}`），源 `OcrLabelTplListView` 使用 Error 级别 | 通知级别差异，文案与阻止打开预览行为一致 | 待 P6 签收 |
+| P-95 | 供应商/物料 Excel 导入空白判定：单元格先按 `BLANK_CHARS`（空格、Tab、CR、LF、NBSP、U+3000）两端清洗；源随后用 `isEmpty()` 判空，Rust 用 `java_is_blank`（Java `isBlank` 语义，额外视 U+2000–U+2006、U+2008–U+200A、U+2028/U+2029、U+205F、U+1680、VT/FF、U+001C–U+001F 等为空白）。仅由这些额外空白组成的单元格源视为有值、Rust 视为空，影响全空行跳过与编码/名称必填判定 | Java `isEmpty` 与 `isBlank` 口径差异；NBSP/U+3000 两侧均在清洗阶段去除 | 待 P6 签收 |
+| P-96 | 登录页与数据库配置页的用户名/名称判空使用 Rust `trim()`（Unicode 空白，含 NBSP），源 `ValidatorUtils.emptyText` 使用 `String.isBlank()`（NBSP 不算空白）；纯 NBSP 用户名在源进入认证失败（「用户名或密码错误」），Rust 提示「请输入用户名」 | 判空口径差异；普通空白与全角空格两侧一致 | 待 P6 签收 |
+| P-97 | 打印数据 `requestTimeZone` 未消费：`format_date_for_param` 的时区参数预留给 P3c 行级时区，当前使用调用方已换算的本地墙钟；默认时区无差异，非默认时区或 `$P{requestTimeZone}` 会不同 | P3c 打印数据范围；默认时区一致 | 待 P6 签收（P3c 补齐） |
+| P-98 | JSON/YAML 模板的列表字段（如 `modelList`/`modelParameterList`/`datasourceList`）若数组元素为 null，Java/Jackson 保留 null 元素（后续消费可能 NPE），Rust serde 反序列化整篇失败并返回 `None`（解码失败） | 畸形模板容错差异；合法模板不含 null 元素 | 待 P6 签收 |
