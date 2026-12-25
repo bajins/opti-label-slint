@@ -123,6 +123,33 @@ function Get-ManifestMap {
     return $map
 }
 
+function Test-PathWithin {
+    param(
+        [string]$Path,
+        [string]$Root
+    )
+    $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    $pathFull = [System.IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
+    return $pathFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-SourceGitStatus {
+    param(
+        [string]$Root,
+        [string]$Phase
+    )
+    $output = ''
+    try {
+        $output = & git -C $Root status --porcelain 2>$null
+    } catch {
+        throw "读取源项目 git status 失败（$Phase）: $($_.Exception.Message)"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "读取源项目 git status 失败（$Phase，exit $LASTEXITCODE）: $Root"
+    }
+    return (@($output) -join "`n")
+}
+
 if (-not (Test-Path -LiteralPath $sourceClasses -PathType Container)) {
     throw "源项目缺少 target\classes: $sourceClasses"
 }
@@ -148,7 +175,7 @@ if ($Verify) {
 $sourceIsGit = Test-Path -LiteralPath (Join-Path $SourceRoot '.git')
 $gitBefore = ''
 if ($sourceIsGit) {
-    $gitBefore = (@(& git -C $SourceRoot status --porcelain) -join "`n")
+    $gitBefore = Get-SourceGitStatus -Root $SourceRoot -Phase '执行前'
 }
 
 $temp = Join-Path $env:TEMP ("ol-p3b-golden-{0}" -f $PID)
@@ -156,6 +183,18 @@ $tempFull = [System.IO.Path]::GetFullPath($temp)
 $tempBase = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
 if (-not $tempFull.StartsWith($tempBase, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "临时目录不在 %TEMP% 下: $tempFull"
+}
+# 生成模式写盘白名单：OutDir 与其父目录（MANIFEST 所在）只允许位于本仓库渲染 fixtures 或 %TEMP%，
+# 且在运行生成器、清理目录之前校验，避免误清仓库其他目录。
+if (-not $Verify) {
+    $repoFixture = Join-Path $repoRoot 'crates\ol-print\tests\fixtures\render'
+    $outAllowed = (Test-PathWithin -Path $OutDir -Root $repoFixture) -or
+                  (Test-PathWithin -Path $OutDir -Root $env:TEMP)
+    $fixtureAllowed = (Test-PathWithin -Path $fixtureDir -Root $repoFixture) -or
+                      (Test-PathWithin -Path $fixtureDir -Root $env:TEMP)
+    if (-not ($outAllowed -and $fixtureAllowed)) {
+        throw "拒绝写入允许范围之外的 OutDir: $OutDir"
+    }
 }
 if (Test-Path -LiteralPath $temp) {
     Remove-Item -LiteralPath $temp -Recurse -Force
@@ -262,13 +301,7 @@ try {
         Assert-TreeEqual -Label 'MANIFEST 与 golden' -Expected $hash1 -Actual $manifestMap
         Write-Host 'VERIFY PASS: golden、cases、MANIFEST 全部一致（未改写仓库文件）'
     } else {
-        # 5b) 生成模式：仅清理仓库内 fixtures 目标或 %TEMP% 下的显式输出目录
-        $outFull = [System.IO.Path]::GetFullPath($OutDir)
-        $repoBase = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\') + '\'
-        if (-not ($outFull.StartsWith($repoBase, [System.StringComparison]::OrdinalIgnoreCase) -or
-                  $outFull.StartsWith($tempBase, [System.StringComparison]::OrdinalIgnoreCase))) {
-            throw "拒绝清空仓库与 %TEMP% 之外的 OutDir: $outFull"
-        }
+        # 5b) 生成模式：OutDir 与 MANIFEST 目标已在运行前通过写盘白名单校验
         if (-not (Test-Path -LiteralPath $OutDir)) {
             New-Item -ItemType Directory -Path $OutDir | Out-Null
         }
@@ -287,7 +320,7 @@ try {
 
     # 6) 源项目只读断言（前后 git status 完全一致）
     if ($sourceIsGit) {
-        $gitAfter = (@(& git -C $SourceRoot status --porcelain) -join "`n")
+        $gitAfter = Get-SourceGitStatus -Root $SourceRoot -Phase '执行后'
         if ($gitAfter -ne $gitBefore) {
             throw "源项目 git status 在脚本执行前后发生变化（源项目必须只读）"
         }

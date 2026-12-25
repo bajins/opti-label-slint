@@ -125,13 +125,11 @@ fn assert_group(
     stems.len()
 }
 
-/// 断言最低覆盖。
-fn assert_min(label: &str, actual: usize, min: usize) {
-    assert!(
-        actual >= min,
-        "{label} 用例数 {actual} 低于计划最低覆盖 {min}"
-    );
-}
+/// 各组固定用例数：夹具增删必须同步修改本断言，确保覆盖变化经过审查。
+const BARCODE_TEXT_CASES: usize = 35;
+const JS_EXPR_CASES: usize = 49;
+const FONT_METRICS_CASES: usize = 32;
+const BARCODE_MATRIX_CASES: usize = 12;
 
 #[test]
 fn should_match_manifest_and_every_golden_file() {
@@ -175,10 +173,22 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
     let font_metrics = assert_group(&root, "font_metrics", ".json", ".json", &golden_keys);
     let barcode_matrix = assert_group(&root, "barcode_matrix", ".json", ".json", &golden_keys);
 
-    assert_min("barcode_text", barcode_text, 20);
-    assert_min("js_expr", js_expr, 20);
-    assert_min("font_metrics", font_metrics, 30);
-    assert_min("barcode_matrix", barcode_matrix, 10);
+    assert_eq!(
+        barcode_text, BARCODE_TEXT_CASES,
+        "barcode_text 用例数应恰为 {BARCODE_TEXT_CASES}"
+    );
+    assert_eq!(
+        js_expr, JS_EXPR_CASES,
+        "js_expr 用例数应恰为 {JS_EXPR_CASES}"
+    );
+    assert_eq!(
+        font_metrics, FONT_METRICS_CASES,
+        "font_metrics 用例数应恰为 {FONT_METRICS_CASES}"
+    );
+    assert_eq!(
+        barcode_matrix, BARCODE_MATRIX_CASES,
+        "barcode_matrix 用例数应恰为 {BARCODE_MATRIX_CASES}"
+    );
 
     // 反向检查：golden/ 下每个文件都必须能追溯到一个用例，防止遗留孤立 Golden。
     let mut expected_golden = BTreeSet::new();

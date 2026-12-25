@@ -75,9 +75,11 @@ cargo test -p ol-print --test render_golden_manifest
 4. 运行两次：
    `java -Dfile.encoding=UTF-8 -Djava.io.tmpdir=<temp> -Djava.awt.headless=true -cp "<temp>\classes;<source>\target\classes;<temp>\deps\*" RenderGoldenGen <sourceRoot> <casesDir> <out1|out2>`，
    比较两棵输出树 SHA256 完全一致（确定性）。
-5. 非 `-Verify` 时清空仓库 `golden/` 后拷贝 `out1`，重写 `MANIFEST.sha256`；`-Verify` 时改为逐文件比对。
-6. 脚本前后各执行一次 `git -C <source> status --porcelain` 并断言完全一致（源项目只读证据；
-   源项目已有既有改动 `M pom.xml` 与未跟踪 `.agents/`，以「前后一致」为准）。
+5. 非 `-Verify` 时先校验 `OutDir` 与其父目录（MANIFEST 所在）位于本仓库渲染 fixtures 或 `%TEMP%`
+   （校验在运行生成器与清理目录之前），再清空仓库 `golden/` 后拷贝 `out1`、重写 `MANIFEST.sha256`；
+   `-Verify` 时改为逐文件比对。
+6. 脚本前后各执行一次 `git -C <source> status --porcelain`（命令非零退出即失败）并断言输出完全一致
+   （源项目只读证据；源项目已有既有改动 `M pom.xml` 与未跟踪 `.agents/`，以「前后一致」为准）。
 
 生成器运行时会向 stderr 输出带时间戳的告警（PDFBox/exp4j 日志），不属于输出树，
 不参与确定性比较；Golden 只来自写入 `outDir` 的文件。
@@ -85,23 +87,24 @@ cargo test -p ol-print --test render_golden_manifest
 ## 用例组
 
 生成器按组执行，计数以 stdout 摘要
-（`RenderGoldenGen 完成: barcode_text=30 js_expr=49 font_metrics=32 barcode_matrix=12`）为准：
+（`RenderGoldenGen 完成: barcode_text=35 js_expr=49 font_metrics=32 barcode_matrix=12`）为准：
 
 | 组 | 用例数 | 输入 | Golden 字段 | 说明 |
 | --- | --- | --- | --- | --- |
-| `barcode_text` | 30 | `{"format","codeText","paddingType"}` | `format/codeText/paddingType/text/segments[{text,areaStartRatio,areaWidthRatio,align}]` | `BarcodeTextLayout.completeCodeText`（EAN/UPC 校验位补全/重算）+ `layout`（EAN/UPC 模块分段、非 EAN/UPC padding 对齐） |
+| `barcode_text` | 35 | `{"format","codeText","paddingType"}` | `format/codeText/paddingType/text/segments[{text,areaStartRatio,areaWidthRatio,align}]` | `BarcodeTextLayout.completeCodeText`（EAN/UPC 校验位补全/重算）+ `layout`（EAN/UPC 模块分段；长度不足回退整段时按 padding 对齐） |
 | `js_expr` | 49 | `{"input"}` | `input/output` | `JsExpressionEvaluator.transformStr`：`[substr]` 1 基右含/负数/越界/left>right、四则/括号/幂/函数、变量保留、非法保留 |
 | `font_metrics` | 32 | `{"font","text"}` | `fontKey/fontPath/fontSha256/sizeBytes/text/status` + 成功时 `fontName/stringWidth/charWidths[{text,code,width}]` | PDFBox `getStringWidth`（1/1000 em）与逐字符 `getWidth`（先 `encode` 得 2 字节字符码） |
-| `barcode_matrix` | 12 | `{"format","content","ecc","width","height"}` | `format/content/ecc/width/height/bits[行]` | ZXing `MultiFormatWriter.encode`；`bits` 为每行一个 `0/1` 字符串（`1` 为黑），仅作 rxing 编码对照诊断，不一致登记 parity、不阻塞 |
+| `barcode_matrix` | 12 | `{"format","content","ecc","width","height"}` | `format/content/ecc/width/height/hints/bits[行]` | ZXing `MultiFormatWriter.encode`；QR 固定 `charset=UTF-8`、`margin=1`（与 Rust 侧 Task 6 hints 一致）并记录在 `hints`；`bits` 为每行一个 `0/1` 字符串（`1` 为黑），仅作 rxing 编码对照诊断，不一致登记 parity、不阻塞 |
 
-合计 123 个 Golden，`cases/` 与 `golden/` 一一对应（同名 `.json`），逐文件 SHA256 固化于
+合计 128 个 Golden，`cases/` 与 `golden/` 一一对应（同名 `.json`），逐文件 SHA256 固化于
 `MANIFEST.sha256`。矩阵用例边长限制在 1..200 像素，控制 Golden 体积。
 
 ## 源行为备注（由 Golden 固化）
 
 - EAN/UPC 文本长度为 N-1 时追加校验位，为 N 时截取前 N-1 位重算并替换末位，
   其他长度原样返回；长度不足 N 时文字分段回退为整段。
-- 非 EAN/UPC 的 `paddingType`：`2` 左对齐、`3` 右对齐、其余（含 `1`）居中；EAN/UPC 忽略该参数。
+- `paddingType`：`2` 左对齐、`3` 右对齐、其余（含 `1`）居中。EAN/UPC 仅在文本长度达到规范长度
+  （EAN_8=8、EAN_13=13、UPC_A=12、UPC_E=8）时忽略该参数；长度不足时回退整段，仍按 `paddingType` 对齐。
 - `js_expr` 组的若干结果与直觉不同，均为源实现实测：`[1/0]` 因 exp4j 抛除零异常而被保留；
   `max/round/atan2` 不在 exp4j 内置函数表，表达式被保留；`pow` 可求值；
   `[1e400]`/`[2^1024]` 输出 `Infinity`，`[sqrt(-1)]` 输出 `NaN`，`[log(0)]` 输出 `-Infinity`；

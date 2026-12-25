@@ -482,10 +482,20 @@ public final class RenderGoldenGen {
                 throw new IllegalArgumentException("矩阵用例尺寸必须在 1.." + MATRIX_MAX_SIZE + ": " + file);
             }
             Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
-            if (ecc != null && !ecc.isEmpty()) {
+            Map<String, Object> recordedHints = new LinkedHashMap<>();
+            BarcodeFormat barcodeFormat = BarcodeFormat.valueOf(formatName);
+            if (barcodeFormat == BarcodeFormat.QR_CODE) {
+                if (ecc == null || ecc.isEmpty()) {
+                    throw new IllegalArgumentException("QR_CODE 用例必须提供 ecc: " + file);
+                }
                 hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.valueOf(ecc));
+                // 与 Rust 侧 QR 编码 hints 对齐：UTF-8 字符集与 1 模块静区
+                hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
+                hints.put(EncodeHintType.MARGIN, 1);
+                recordedHints.put("charset", "UTF-8");
+                recordedHints.put("margin", 1);
             }
-            BitMatrix matrix = new MultiFormatWriter().encode(content, BarcodeFormat.valueOf(formatName),
+            BitMatrix matrix = new MultiFormatWriter().encode(content, barcodeFormat,
                     width, height, hints);
             Map<String, Object> golden = new LinkedHashMap<>();
             golden.put("format", formatName);
@@ -493,6 +503,7 @@ public final class RenderGoldenGen {
             golden.put("ecc", ecc == null || ecc.isEmpty() ? null : ecc);
             golden.put("width", matrix.getWidth());
             golden.put("height", matrix.getHeight());
+            golden.put("hints", recordedHints);
             List<String> bits = new ArrayList<>(matrix.getHeight());
             for (int y = 0; y < matrix.getHeight(); y++) {
                 StringBuilder row = new StringBuilder(matrix.getWidth());
