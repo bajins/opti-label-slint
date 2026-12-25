@@ -12,7 +12,6 @@ bigdecimal = { workspace = true }
 calamine = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
-fs2 = { workspace = true }
 hex = { workspace = true }
 image = { workspace = true }
 pcre2 = { workspace = true }

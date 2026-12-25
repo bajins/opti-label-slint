@@ -1,35 +1,19 @@
 //! 单实例守卫与服务器端口解析。
 //!
 //! 核心逻辑：应用启动时同时执行文件锁与端口探测，两者任一失败即判定已有实例在运行。
-//! 文件锁通过 `fs2` 对 `./data/optilabel.lock` 加独占锁实现；对「锁被占用」以外的
-//! IO 错误（只读文件系统、权限不足等）按规格降级放行，交由端口探测兜底。端口探测绑定
-//! `0.0.0.0`（与 axum 监听地址一致），绑定成功后立即关闭监听 socket，不长期占用端口。
-//! 端口来源优先级为命令行 > 环境变量 > `data/optilabel.yml` > 内置默认 8080，
-//! 仅采用 `1..=65535` 范围内的值。
+//! 文件锁通过标准库 `File::try_lock` 对 `./data/optilabel.lock` 加独占锁实现；对
+//! 「锁被占用」以外的 IO 错误（只读文件系统、权限不足等）按规格降级放行，交由端口
+//! 探测兜底。端口探测绑定 `0.0.0.0`（与 axum 监听地址一致），绑定成功后立即关闭监听
+//! socket，不长期占用端口。端口来源优先级为命令行 > 环境变量 > `data/optilabel.yml` >
+//! 内置默认 8080，仅采用 `1..=65535` 范围内的值。
 
-use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::net::TcpListener;
 use std::path::Path;
 
-use fs2::FileExt;
 use thiserror::Error;
 
 use crate::javacompat::str::java_trim;
-
-/// Windows 下 `LockFileEx` 的锁冲突错误码（`ERROR_LOCK_VIOLATION`）。
-const ERROR_LOCK_VIOLATION: i32 = 33;
-
-/// 判断文件锁错误是否表示锁被其他实例占用。
-///
-/// 形参 `error`：`try_lock_exclusive` 返回的错误；
-/// 返回值：锁冲突时为 `true`，其余 IO 错误（权限不足、只读文件系统等）为 `false`。
-fn is_lock_conflict(error: &Error) -> bool {
-    // Unix 的 flock 冲突表现为 WouldBlock；Windows 的 LockFileEx 冲突返回
-    // ERROR_LOCK_VIOLATION，标准库将其归入 Uncategorized，需按原始错误码识别。
-    error.kind() == ErrorKind::WouldBlock
-        || (cfg!(windows) && error.raw_os_error() == Some(ERROR_LOCK_VIOLATION))
-}
 
 /// 单实例判定失败的原因。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -83,12 +67,13 @@ pub fn try_acquire(lock_file: &Path, probe_port: u16) -> Result<InstanceGuard, I
         .truncate(false)
         .open(lock_file)
     {
-        Ok(file) => match file.try_lock_exclusive() {
+        Ok(file) => match file.try_lock() {
             Ok(()) => LockOutcome::Held(file),
-            // 锁被占用：另一实例正持有锁文件。
-            Err(error) if is_lock_conflict(&error) => LockOutcome::Busy,
+            // 锁被占用：标准库已把 Unix flock 与 Windows LockFileEx 的锁冲突
+            // 统一归类为 WouldBlock，可直接识别另一实例持锁。
+            Err(TryLockError::WouldBlock) => LockOutcome::Busy,
             // 其余 IO 错误（只读、不可写等）降级放行，交给端口探测兜底。
-            Err(_) => LockOutcome::Degraded,
+            Err(TryLockError::Error(_)) => LockOutcome::Degraded,
         },
         // 锁文件无法打开同样按降级处理。
         Err(_) => LockOutcome::Degraded,
@@ -151,7 +136,6 @@ pub fn resolve_server_port(
 #[cfg(test)]
 mod tests {
     use super::{InstanceError, resolve_server_port, try_acquire};
-    use fs2::FileExt;
     use std::fs::{self, OpenOptions};
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
@@ -209,7 +193,7 @@ mod tests {
             .truncate(false)
             .open(&lock_path)
             .unwrap();
-        manual.try_lock_exclusive().unwrap();
+        manual.try_lock().unwrap();
         assert!(matches!(
             try_acquire(&lock_path, free_port()),
             Err(InstanceError::AlreadyRunning)
