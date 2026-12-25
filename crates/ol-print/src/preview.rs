@@ -1,5 +1,134 @@
 //! 打印预览。
 //!
-//! 按坐标模式构建渲染 plan 并只光栅化首页，供设计器预览；不经过 PDF 生成再回读，
-//! 与源项目 `PdfPreviewRenderer` 的差异登记 parity。
-//! 实现见后续任务。
+//! 核心逻辑：按坐标模式构建渲染 plan 并只光栅化首页，供设计器预览——`content_to_pdf`
+//! 为 true 时走 LegacyPdf 分页（页面取归一化后的打印属性纸尺寸），否则走 Graphics 分页
+//! （页面固定 A4 595×842pt，与源 Graphics 渲染器的 A4 常量一致）。预览不生成 PDF、
+//! 不落盘，也不经过 PDFBox 回读，与源 `PdfPreviewRenderer` 的差异登记 parity。
+//!
+//! DPI：`dpi <= 0` 或非有限值按 96（源预览默认值）；页面像素 = `round(pt × dpi/72)`。
+//! 空计划补一张白底单页，保证预览始终有图像；多页计划只返回首页。
+
+use image::RgbaImage;
+use ol_core::error::AppError;
+use ol_core::print::context::PdfPrintContext;
+use ol_core::print::data::PrintData;
+use ol_core::print::defaults::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, normalize};
+use ol_core::print::model::PrintPanel;
+
+use crate::fonts::FontRegistry;
+use crate::raster::render_plan;
+use crate::render::plan::{POINTS_PER_MM, PagePlan, RenderInput, RenderPlan};
+use crate::render::{build_plan_graphics, build_plan_legacy};
+
+/// 预览默认 DPI（源 `PdfPreviewRenderer.DEFAULT_DPI`）。
+const DEFAULT_PREVIEW_DPI: f32 = 96.0;
+/// Graphics 预览页面宽度（pt，源 `A4_WIDTH_PT` 取整值 595）。
+const A4_WIDTH_PT: f32 = 595.0;
+/// Graphics 预览页面高度（pt，源 `A4_HEIGHT_PT` 取整值 842）。
+const A4_HEIGHT_PT: f32 = 842.0;
+/// Graphics 预览页面宽度（毫米），由 A4 点宽换算，使 plan 页宽对齐 595pt。
+const A4_WIDTH_MM: f32 = A4_WIDTH_PT / POINTS_PER_MM;
+/// Graphics 预览页面高度（毫米），由 A4 点高换算，使 plan 页高对齐 842pt。
+const A4_HEIGHT_MM: f32 = A4_HEIGHT_PT / POINTS_PER_MM;
+
+/// 渲染打印预览首页。
+///
+/// 形参 `panel`：打印模板面板（组件、纸张与打印属性）；
+/// 形参 `datas`：打印数据行（空列表按 1 个占位标签渲染）；
+/// 形参 `ctx`：打印渲染上下文（DPI/方向/份数等，透传给分页与绘制项）；
+/// 形参 `fonts`：字体注册表（文本排版与条码码文字度量）；
+/// 形参 `content_to_pdf`：true 走 LegacyPdf 分页（PDF 预览口径），false 走 Graphics 分页；
+/// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96。
+///
+/// 返回：首页 RGBA 图像（白底）；空计划返回一张白底单页。
+pub fn render_preview(
+    panel: &PrintPanel,
+    datas: &[PrintData],
+    ctx: &PdfPrintContext,
+    fonts: &FontRegistry,
+    content_to_pdf: bool,
+    dpi: f32,
+) -> Result<RgbaImage, AppError> {
+    let (page_width_mm, page_height_mm) = if content_to_pdf {
+        // LegacyPdf 的页面尺寸由打印属性决定；预先归一化只为给 RenderInput 一个与实际
+        // 页面一致的值（分页器内部仍按同一规则计算）。
+        let attribute = normalize(panel.print_attribute.clone(), Some(panel), None, None);
+        (
+            attribute.print_paper_width.unwrap_or(DEFAULT_PAPER_WIDTH),
+            attribute.print_paper_height.unwrap_or(DEFAULT_PAPER_HEIGHT),
+        )
+    } else {
+        (A4_WIDTH_MM, A4_HEIGHT_MM)
+    };
+    let input = RenderInput {
+        panel,
+        datas,
+        ctx,
+        page_width_mm,
+        page_height_mm,
+    };
+    let mut plan = if content_to_pdf {
+        build_plan_legacy(&input, fonts)?
+    } else {
+        build_plan_graphics(&input, fonts)?
+    };
+    first_page_image(&mut plan, dpi)
+}
+
+/// 光栅化 plan 首页；空计划补一张白底单页。
+///
+/// 形参 `plan`：渲染计划（可能没有页面）；
+/// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96。
+fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppError> {
+    if plan.pages.is_empty() {
+        plan.pages.push(PagePlan {
+            items: Vec::new(),
+            rotation: 0,
+        });
+    }
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        DEFAULT_PREVIEW_DPI
+    };
+    render_plan(plan, dpi)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::internal("预览渲染未产出页面".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_PREVIEW_DPI, first_page_image};
+    use crate::render::plan::{CoordinateMode, RenderPlan};
+
+    /// 空计划应补一张白底单页，尺寸按 plan 页尺寸与预览 DPI 换算。
+    #[test]
+    fn should_render_white_page_when_plan_is_empty() {
+        let mut plan = RenderPlan {
+            mode: CoordinateMode::Graphics,
+            page_width_pt: 100.0,
+            page_height_pt: 50.0,
+            pages: Vec::new(),
+        };
+        let image = first_page_image(&mut plan, 72.0).expect("空计划应渲染白底单页");
+        assert_eq!(image.dimensions(), (100, 50));
+        assert!(image.pixels().all(|pixel| pixel.0 == [255, 255, 255, 255]));
+        assert_eq!(plan.pages.len(), 1, "空计划应补一张占位页");
+    }
+
+    /// DPI 非正或非有限时按源预览默认 96 处理。
+    #[test]
+    fn should_use_96_dpi_when_dpi_not_positive() {
+        let mut plan = RenderPlan {
+            mode: CoordinateMode::LegacyPdf,
+            page_width_pt: 72.0,
+            page_height_pt: 72.0,
+            pages: Vec::new(),
+        };
+        let image = first_page_image(&mut plan, f32::NAN).expect("NaN DPI 应按 96 渲染");
+        // 72pt × 96/72 = 96 像素。
+        assert_eq!(image.dimensions(), (96, 96));
+        assert_eq!(DEFAULT_PREVIEW_DPI, 96.0);
+    }
+}
