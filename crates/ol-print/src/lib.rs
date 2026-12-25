@@ -12,7 +12,7 @@
 //!
 //! 当前 P3b 进行中：`fonts`、`text`、`expression`、`barcode`（格式/校验位/文字分段/
 //! 一维与矩阵编码/位图渲染）与 `render`（plan 数据模型/Graphics 分页/组件分组/LegacyPdf
-//! 分页布局）已实现，
+//! 分页布局/组件绘制项与数据绑定）已实现，
 //! 其余子模块由后续任务逐步落地。
 
 pub mod barcode;

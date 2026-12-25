@@ -15,5 +15,6 @@ pub use encode::{
     encode_linear_pattern, encode_matrix,
 };
 pub use format::{BarcodeFormat, normalize_rotation};
+pub(crate) use render::resolve_text_font;
 pub use render::{BarcodeImage, RenderedTextSegment, render_barcode, render_matrix_image};
 pub use text_layout::{SegmentAlign, TextSegment, complete_code_text, layout_text};

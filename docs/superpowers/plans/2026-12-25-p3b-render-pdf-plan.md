@@ -133,7 +133,7 @@
   - `pub fn prepare_text(raw: &str) -> Vec<String>`：复刻 `PdfTextRenderer.writeTextToPdf` 的字面替换（`"\\u00A0"`→空格、`"--\n--"`→`\n`、`"\\u000D"`→空、`"\u{000A}"`→`"--\n--"`）后按 `--\n--` `split`（Java `String.split` 丢弃尾部空串，逐字复刻）。
   - `pub fn layout_text(text: &str, style: &TextStyle, fonts: &FontRegistry, primary: Option<FontId>) -> TextLayout`：
     - 旋转 90/270 时交换 `box_w/box_h`；`textSpace = font_size/2`；每行 `y = i*(font_size+textSpace)+v_offset`；`v_offset` 按 `calculateYOffsetByVAlign`（free≤0→0）；行 `y >= box_h` 截断；空段占行不绘制。
-    - 断行：按 UTF-16 码元游标 `i`，`width(text[start..i+2]) > box_w` 时断在 `i+1`；宽度用主字体（或逐字符回退分组后的度量）；`letter_spacing` 不参与断行宽度，但参与 glyph 间距（与源一致）。
+    - 断行：按 UTF-16 码元游标 `i`，`width(text[start..i+2]) > box_w` 时断在 `i+1`；宽度用主字体（或逐字符回退分组后的度量）；断行宽度：主字体整段模式不含 `letter_spacing`，逐字符回退模式按源 `calTextLengthByChar` 含字间距；两种模式均以字间距推进 glyph。
     - 对齐：`calculateXStartByAlign`（center=(w-lineW)/2、right=w-lineW、left=0）；`lineW = measure*font_size`（hmtx）。
     - 字体回退：主字体缺字时按 `fonts_optional` 逐字符找可用 face，连续同 face 分组成 `GlyphRun`；无可用则用主字体 glyph 0 并 `warn!` 一次。
     - 代理对：按 UTF-16 码元切片，孤立代理替换 U+FFFD（parity P-63）。
@@ -150,7 +150,7 @@
 - Golden：`text_layout_golden.rs` 对固定用例输出行文本/行宽/行 y 的 JSON 快照（人工审查基线）。
 - [ ] Step 4: 提交（与 Step 3 同一提交或拆分）。
 
-**审查门：** 预处理字面量与 Java 源码一致；断行 UTF-16 索引；letterSpacing 不参与断行；vAlign/xAlign 公式；回退分组；无 panic/无死循环。
+**审查门：** 预处理字面量与 Java 源码一致；断行 UTF-16 索引；断行宽度：整段模式不含 letterSpacing、逐字符回退含 letterSpacing；vAlign/xAlign 公式；回退分组；无 panic/无死循环。
 
 **风险：** Java `split` 尾部空串语义；代理对；`--\n--` 与 `\n` 替换顺序；fontsOptional 空位。
 
@@ -310,12 +310,12 @@
   - `pub struct StrokeStyle { pub width: f32, pub color: Rgba, pub dash: Option<Vec<f32>> }`；`pub type Rgba = [u8; 4]`。
   - `pub enum DrawItem { Rect { rect: RectPt, fill: Option<Rgba>, stroke: Option<StrokeStyle>, radius: f32 }, Line { from: (f32,f32), to: (f32,f32), stroke: StrokeStyle }, Path { commands: Vec<PathCommand>, fill: Option<Rgba>, stroke: Option<StrokeStyle> }, Text { layout: TextLayout, color: Rgba }, Image { rect: RectPt, image: image::RgbaImage }, Barcode { rect: RectPt, image: image::RgbaImage, text: Vec<TextLayout> }, TableBorder { rect: RectPt, border_type: BorderType, stroke: StrokeStyle } }`；`PathCommand::{MoveTo(f32,f32), LineTo(f32,f32), CubicTo(f32,f32,f32,f32,f32,f32)}`。
   - `pub fn color_from_str(value: &str) -> Option<Rgba>`（`#RGB`/`#RRGGBB`/`#AARRGGBB`?/颜色名/空→黑；对齐 `AutoPrintUtil.getPlainColor`；解析失败→黑 + `warn!` 一次）。
-  - `pub fn emit_label(input, label: &LabelPlan, mode, fonts) -> Result<Vec<DrawItem>, AppError>`：Graphics 分页段 → 绘制项，按源 Graphics 渲染器的组件顺序与坐标生成；`needPrint` 空白=打印、仅 `"Y"` 打印（复用 `ol_core::print::model::should_skip_print`）。
+  - `pub fn emit_label(input, label: &LabelPlan, mode: LabelEmitMode, fonts) -> Result<Vec<DrawItem>, AppError>`：Graphics 分页段 → 绘制项，按源 Graphics 渲染器的组件顺序与坐标生成；`needPrint` 空白=打印、仅 `"Y"` 打印（复用 `ol_core::print::model::should_skip_print`）。`LabelEmitMode { page_index, total_pages }` 承载物理页上下文：源 `drawPage` 把 `$P{currentPage}` 绑定为物理页序号 + 1、`$P{totalPage}` 绑定为计划总页数（`LabelPlan` 只有标签分段信息，故由 `build_plan_graphics` 一并传入）。
   - `pub fn emit_legacy_page(input, page: &LegacyPageLayout, fonts) -> Result<Vec<DrawItem>, AppError>`：LegacyPdf 物理页 → 绘制项。按 `slots` 顺序遍历 `LegacyEvent`：`Component` 按 `role`（sys/normal/tableHeader/tableCell）与 `data_index/total_page/current_page/table_sort/table_row` 做 `$P/$T` 与 LegacyPdf JS 绑定；`TableRect`（Header/Row+border_type）映射 `DrawItem::TableBorder`（表头矩形用 `Rect`+描边）；页末按出现顺序追加 `fixed_overlays`（源第 1 页 APPEND 语义）。
   - **绘制项装配（强制）**：Task 9 完成时 `build_plan_graphics` 必须用 `paginate_graphics` + `emit_label` 填充每页 `PagePlan.items`，`build_plan_legacy` 必须用 `build_legacy_layout` + `emit_legacy_page` 填充每页 `items`（含 `fixed_overlays`）；仅无组件模板允许空 items。空 items 不得留到 Task 10/11。
   - 文本：`resolve_text` 复用 `ol_core::print::data`（`$P/$T` 替换、`text` 前缀截断、实体清理）；动态类型（`barcode/qrcode/varText/dynImage`）在 LegacyPdf 追加 `JsExpressionEvaluator.transform_str`；Graphics 不调用 JS（按规格）。
-  - 图片：`image` 用 `preValue` 文件名（按 `fonts` 无关的图片目录）或 base64；`dynImage` 用解析后的 `codeText` base64；解码失败静默跳过 + `warn!`；`needPrint` 空白→Y。
-  - 条码/二维码：`codeFormat` 映射 BarcodeFormat（默认 CODE_128）；QR ECC `qrErrorLevel`（H/L/M/默认 Q）；`codeWidth/codeHeight/s` 为目标尺寸；`barCodeFontPaddingType`；`textSize=codeTextSize/s`；`staticBarcode/staticQrcode` 不做 `$P/$T`；`render_barcode` 产物转 `DrawItem::Barcode`。
+  - 图片：`image` 用 `codeText` 文件名（`<工作目录>/pdfimg/<yyyy-MM-dd>/`，与 fonts 无关；LegacyPdf 先查文件后回退 `preValue` Base64，Graphics 仅用 `preValue` Base64）或 base64；`dynImage` 用解析后的 `codeText` base64；解码失败静默跳过 + `warn!`；`needPrint` 空白→Y。
+  - 条码/二维码：`codeFormat` 映射 BarcodeFormat（默认 CODE_128）；QR ECC `qrErrorLevel`（H/L/M/默认 Q）；目标尺寸按模式换算：Graphics `toPoint(codeWidth/s)`、LegacyPdf `codeWidth/s`（非正时回退组件宽高）；`barCodeFontPaddingType`；`textSize=codeTextSize/s`（LegacyPdf 按源整数除法截断）；`staticBarcode/staticQrcode` 不做 `$P/$T`；`render_barcode`/`encode_matrix`+`render_matrix_image` 产物转 `DrawItem::Barcode`。
   - 背景/边框：背景非空且≠`#FFFFFF` 时对 arrow/breakeLine/circle/circleRectangle/ellipse 只设填充色，其余填充矩形；边框 `border==true` 时 `border=max(borderWidth/s,0.2)`，仅 line/arrow/breakeLine/circle/circleRectangle/ellipse/table/box 设线宽；非实线→虚线 `[border*2]`、phase 2（plan 中 `dash=Some([border*2, border*2])`，后端实现 phase）。
   - 线/框/圆角/圆/椭圆/波浪线/箭头按源 `drawModelToPdf` 的几何（规格 §5 组件绘制）。
 - 测试：`render_ops_golden.rs` 覆盖每种组件 + 两种坐标模式的 `DrawItem` JSON（坐标/颜色/线宽/虚线/条码文字段）；移植 `PrintPanelGraphicsRendererTest` 的 needPrint=N 整组跳过、varText 替换、fontVAlign、表格边框断言；`should_parse_colors_like_source`；`should_skip_bad_images_and_barcodes`；断言含组件模板下两种模式 `PagePlan.items` 非空、多页时逐页归属正确、`fixed_overlays` 落在第 1 页。
@@ -325,7 +325,7 @@
 
 **审查门：** 组件顺序；needPrint 跳过位置（背景/边框也跳过）；`$P/$T` 复用 P3a 语义；JS 仅 LegacyPdf；static 组件不绑定；图片/条码失败不中断；颜色解析；无 panic。
 
-**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）。
+**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）；`DrawItem::Text` 无旋转/样式字段，90/270 的 `calculateRotatedCoords` 与分组游标由 Task 10/11 承接（parity P-115）。
 
 ---
 

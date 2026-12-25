@@ -332,7 +332,7 @@ fn measure_text(fonts: &FontRegistry, primary: Option<FontId>, text: &str, font_
 /// 解析码文字体：有效名称经注册表解析（含 default/任意字体回退），否则为空。
 ///
 /// 形参 `fonts`：字体注册表；`text_font`：模板 `qrCodeTextFont` 原值。
-fn resolve_text_font(fonts: &FontRegistry, text_font: Option<&str>) -> Option<FontId> {
+pub(crate) fn resolve_text_font(fonts: &FontRegistry, text_font: Option<&str>) -> Option<FontId> {
     let name = text_font.filter(|name| {
         !name.is_empty()
             && !ol_core::javacompat::str::java_is_blank(name)

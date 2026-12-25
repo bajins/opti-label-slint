@@ -4,6 +4,8 @@
 `E:\projects\opti-label` 编译产物实测生成，不在仓库内手写期望输出。
 像素与 PDF 结构 Golden 属 Rust 自建基线，不在本目录；这里只固化可以与 Java 逐值对齐的
 条码文字分段、JS 表达式、字体 hmtx 度量、ZXing 编码矩阵与 Graphics 分页计划。
+Task 9 的 `DrawItem` JSON 快照同为 Rust 自建基线，内联在 `tests/render_ops_golden.rs`，
+不进入本目录、也不进入 `MANIFEST.sha256`。
 源项目只读：生成脚本不写入源项目任何文件。
 
 ## 目录结构

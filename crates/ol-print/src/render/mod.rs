@@ -5,14 +5,18 @@
 //!
 //! 模块分工：`plan` 定义共享数据模型（坐标模式、输入、页计划、绘制项与毫米转点系数）；
 //! `groups` 提供 Graphics 模式的组件分组；`graphics` 移植 Graphics 渲染器的分页计划；
-//! `legacy` 移植 PDF 生成器的分页布局（页槽、表格/footer 续画与旋转）。
-//! 两种模式的组件绘制项由后续模块填充。
+//! `legacy` 移植 PDF 生成器的分页布局（页槽、表格/footer 续画与旋转）；`color`/`image`
+//! 提供颜色解析与图片解码；`ops` 按两种模式的绘制顺序装配组件绘制项并完成数据绑定。
 
+pub mod color;
 pub mod graphics;
 pub mod groups;
+pub mod image;
 pub mod legacy;
+pub mod ops;
 pub mod plan;
 
+pub use color::color_from_str;
 pub use graphics::{LabelPlan, build_plan_graphics, paginate_graphics};
 pub use groups::{GraphicsGroups, group_graphics};
 pub use legacy::{
@@ -20,6 +24,7 @@ pub use legacy::{
     LegacySlotLayout, LegacyTableRectKind, LegacyTableRectLayout, build_legacy_layout,
     build_plan_legacy,
 };
+pub use ops::{LabelEmitMode, emit_label, emit_legacy_page};
 pub use plan::{
     BorderType, CoordinateMode, DrawItem, POINTS_PER_MM, PagePlan, PathCommand, RectPt,
     RenderInput, RenderPlan, Rgba, StrokeStyle, to_points,

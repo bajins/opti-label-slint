@@ -33,6 +33,7 @@ use ol_core::print::plan::table_rows;
 use tracing::warn;
 
 use crate::fonts::FontRegistry;
+use crate::render::ops::emit_legacy_page;
 use crate::render::plan::BorderType;
 use crate::render::plan::CoordinateMode;
 use crate::render::plan::POINTS_PER_MM;
@@ -1230,33 +1231,33 @@ fn java_int_rem(left: i32, right: i32) -> i32 {
     left.checked_rem(right).unwrap_or(0)
 }
 
-/// 构建 LegacyPdf 坐标模式的渲染计划（页面骨架）。
+/// 构建 LegacyPdf 坐标模式的渲染计划（页面骨架 + 组件绘制项）。
 ///
-/// 分页规则见 [`build_legacy_layout`]；本阶段只确定页数与旋转角，
-/// 绘制项由组件绘制项生成阶段填充。
+/// 分页规则见 [`build_legacy_layout`]；每页按 [`emit_legacy_page`] 装配槽位事件与
+/// footer 固定叠层的绘制项（`fixed_overlays` 落在第 1 页页末）。
 ///
 /// 形参 `input`：渲染输入（模板、数据与上下文）；
-/// 形参 `_fonts`：字体注册表，供后续绘制项生成使用（分页不消费）。
+/// 形参 `fonts`：字体注册表（文本排版与条码码文字度量）。
 ///
 /// 返回：坐标模式为 [`CoordinateMode::LegacyPdf`]、页面尺寸为打印属性纸宽高乘毫米系数的
-/// 渲染计划；页面绘制项暂为空。
+/// 渲染计划。
 pub fn build_plan_legacy(
     input: &RenderInput<'_>,
-    _fonts: &FontRegistry,
+    fonts: &FontRegistry,
 ) -> Result<RenderPlan, AppError> {
     let layout = build_legacy_layout(input);
+    let mut pages = Vec::with_capacity(layout.pages.len());
+    for page in &layout.pages {
+        pages.push(PagePlan {
+            items: emit_legacy_page(input, page, fonts)?,
+            rotation: layout.rotation,
+        });
+    }
     Ok(RenderPlan {
         mode: CoordinateMode::LegacyPdf,
         page_width_pt: layout.page_width_pt,
         page_height_pt: layout.page_height_pt,
-        pages: layout
-            .pages
-            .iter()
-            .map(|_page| PagePlan {
-                items: Vec::new(),
-                rotation: layout.rotation,
-            })
-            .collect(),
+        pages,
     })
 }
 

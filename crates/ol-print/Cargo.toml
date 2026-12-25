@@ -10,6 +10,7 @@ ttf-parser = { workspace = true }
 image = { workspace = true }
 rxing = { workspace = true }
 barcoders = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
