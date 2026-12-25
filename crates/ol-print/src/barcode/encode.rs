@@ -192,11 +192,16 @@ pub fn encode_linear_pattern(format: BarcodeFormat, text: &str) -> Result<Linear
             LinearPattern::Modules(encode_code128_forced("B", "CODE_128B", text)?)
         }
         BarcodeFormat::Code128C => {
-            // 源 Barbecue Code128C 对奇数位数字前补 `0` 组成整对（如 `12345` → `012345`）。
-            let padded = if text.chars().count() % 2 == 1 {
-                format!("0{text}")
+            // 源 Barbecue Code128C 静默丢弃非数字（可能留下空模块），并对奇数位前补 `0`
+            // 组成整对（`12345` → `012345`）。Rust 过滤非数字后按合法 C 模式编码。
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            if digits.is_empty() {
+                return Err(AppError::internal("CODE_128C 需要至少一位 ASCII 数字"));
+            }
+            let padded = if digits.chars().count() % 2 == 1 {
+                format!("0{digits}")
             } else {
-                text.to_owned()
+                digits
             };
             LinearPattern::Modules(encode_code128_forced("C", "CODE_128C", &padded)?)
         }
@@ -400,6 +405,32 @@ mod tests {
             bits_string(&encode_linear(BarcodeFormat::Code128C, "12345").expect("编码")),
             "11010011100110011011001110110111010111011000100101111001100011101011"
         );
+        // 非数字被源静默丢弃（`12AB` 只编码 12；源同时会留下非法空模块，Rust 不复制该缺陷）。
+        let filtered = encode_linear(BarcodeFormat::Code128C, "12AB").expect("过滤非数字");
+        let digits = encode_linear(BarcodeFormat::Code128C, "12").expect("纯数字");
+        assert_eq!(filtered, digits);
+        assert_eq!(
+            bits_string(&digits),
+            "1101001110010110011100100110011101100011101011"
+        );
+        assert!(encode_linear(BarcodeFormat::Code128C, "AB").is_err());
+    }
+
+    #[test]
+    fn should_encode_code128_valid_control_chars() {
+        // Code128A 支持 ASCII 控制字符；源 Barbecue 实测核心位串。
+        assert_eq!(
+            bits_string(&encode_linear(BarcodeFormat::Code128A, "ABC\u{0001}").expect("编码")),
+            "1101000010010100011000100010110001000100011010010110000111010110001100011101011"
+        );
+    }
+
+    #[test]
+    fn should_reject_code128_ab_out_of_set_like_source_invalid_output() {
+        // 源 Barbecue 非优化模式不切换码集：A 模式小写只产出「起止 + 单个非法符号」，
+        // B 模式控制字符被错映射；这些不是可解码的合法条码，Rust 返回错误（P-108）。
+        assert!(encode_linear(BarcodeFormat::Code128A, "abc").is_err());
+        assert!(encode_linear(BarcodeFormat::Code128B, "abc\u{0001}").is_err());
     }
 
     #[test]

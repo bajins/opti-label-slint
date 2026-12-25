@@ -53,11 +53,11 @@ const MSI_CHARS: [&[u8]; 10] = [
     &[1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0],
 ];
 
-/// Standard 2 of 5 起始符。
+/// Standard 2 of 5 起始符窄/宽模式（1=宽、0=窄；源 BarSet 原值）。
 const STF_START: [u8; 6] = [1, 0, 1, 0, 0, 0];
-/// Standard 2 of 5 终止符。
+/// Standard 2 of 5 终止符窄/宽模式（1=宽、0=窄；源 BarSet 原值）。
 const STF_STOP: [u8; 5] = [1, 0, 0, 0, 1];
-/// Standard 2 of 5 数字宽度模式：5 个元素展开为 10 模块（元素 0 起为条）。
+/// Standard 2 of 5 数字窄/宽模式：5 个宽度位按「条(宽 1/2) + 空(1)」展开为 10 模块。
 const STF_WIDTHS: [[u8; 5]; 10] = [
     [0, 0, 1, 1, 0],
     [1, 0, 0, 0, 1],
@@ -343,7 +343,8 @@ const CODE93_EXT: [&str; 128] = [
     "\u{00B2}T",
 ];
 
-/// Code39 字符编码：43 个 9 模块宽模式（JBarcode 等宽渲染，无宽窄展开）。
+/// Code39 字符窄/宽模式：43 个 9 元素（1=宽 2 模块、0=窄 1 模块），
+/// 按元素序号奇偶交替条/空（源 `WideRatioCodedPainter`，wideToNarrow 默认 2）。
 const CODE39_WIDTHS: [&[u8]; 43] = [
     &[0, 0, 0, 1, 1, 0, 1, 0, 0],
     &[1, 0, 0, 1, 0, 0, 0, 0, 1],
@@ -390,7 +391,7 @@ const CODE39_WIDTHS: [&[u8]; 43] = [
     &[0, 0, 0, 1, 0, 1, 0, 1, 0],
 ];
 
-/// Code39 起止符 `*`。
+/// Code39 起止符 `*` 的窄/宽模式。
 const CODE39_GUARD: [u8; 9] = [0, 1, 0, 0, 1, 0, 1, 0, 0];
 /// Code93 字符编码：47 个 9 模块模式（数字、字母、符号与 4 类移位符）。
 const CODE93_WIDTHS: [&[u8]; 47] = [
@@ -467,6 +468,28 @@ const USPS_ASCENDER_RATIO: f32 = 1.0 / 3.0;
 /// 形参 `target`：输出位串；`bits`：待追加的模块序列。
 fn push_bits(target: &mut Vec<bool>, bits: &[u8]) {
     target.extend(bits.iter().map(|bit| *bit == 1));
+}
+
+/// 按源 `WideRatioCodedPainter` 展开窄/宽元素：奇数序号为空白、偶数序号为条，
+/// 宽元素占 2 模块、窄元素占 1 模块。
+///
+/// 形参 `target`：输出模块串；`widths`：窄/宽模式（1=宽、0=窄）。
+fn push_wide_ratio(target: &mut Vec<bool>, widths: &[u8]) {
+    for (index, width) in widths.iter().enumerate() {
+        let modules = if *width == 1 { 2 } else { 1 };
+        target.extend(std::iter::repeat_n(index % 2 == 0, modules));
+    }
+}
+
+/// 展开 Standard 2 of 5 的单个数字：5 个宽度位各生成「条(宽 1/2) + 空(1)」。
+///
+/// 形参 `target`：输出模块串；`widths`：5 位窄/宽模式（1=宽、0=窄）。
+fn push_standard_digit(target: &mut Vec<bool>, widths: &[u8]) {
+    for width in widths {
+        let modules = if *width == 1 { 2 } else { 1 };
+        target.extend(std::iter::repeat_n(true, modules));
+        target.push(false);
+    }
 }
 
 /// 将 ASCII 字符转为 0-9 数字；非数字返回错误。
@@ -630,33 +653,30 @@ pub(crate) fn standard_2of5(text: &str) -> Result<Vec<bool>, AppError> {
     }
     let check = standard_2of5_check_digit(text)?;
     let mut bits = Vec::new();
-    push_bits(&mut bits, &STF_START);
+    push_wide_ratio(&mut bits, &STF_START);
     for c in text
         .chars()
         .chain(std::iter::once(char::from(b'0' + check)))
     {
         let digit = ascii_digit(c, "Standard 2 of 5")? as usize;
-        let mut column = [0u8; 10];
-        for (position, width) in STF_WIDTHS[digit].iter().enumerate() {
-            // 五位宽模式展开为 10 模块：每位的条落在 2*position，空白落在其后。
-            column[position * 2] = *width;
-        }
-        push_bits(&mut bits, &column);
+        push_standard_digit(&mut bits, &STF_WIDTHS[digit]);
     }
-    push_bits(&mut bits, &STF_STOP);
+    push_wide_ratio(&mut bits, &STF_STOP);
     debug!(modules = bits.len(), "Standard 2 of 5 编码完成");
     Ok(bits)
 }
 
-/// 计算 POSTNET 校验位（各位数字和 mod 10 的补数）。
+/// 计算 POSTNET 校验文本（`10 - sum % 10`，源 `String.valueOf` 口径）。
 ///
 /// 形参 `text`：数字文本。
-pub(crate) fn postnet_check_digit(text: &str) -> Result<u8, AppError> {
+///
+/// 各位数字和能被 10 整除时返回 `"10"`（两位数字，源会编码两个校验字符）。
+pub(crate) fn postnet_check_text(text: &str) -> Result<String, AppError> {
     let mut sum = 0u32;
     for c in text.chars() {
         sum += ascii_digit(c, "POSTNET")?;
     }
-    Ok(((10 - sum % 10) % 10) as u8)
+    Ok((10 - sum % 10).to_string())
 }
 
 /// 编码 POSTNET（起止高条 + 每个数字 5 条 + 校验位）。
@@ -666,13 +686,11 @@ pub(crate) fn postnet(text: &str) -> Result<Vec<PostnetBar>, AppError> {
     if text.is_empty() {
         return Err(AppError::internal("POSTNET 内容为空"));
     }
-    let check = postnet_check_digit(text)?;
-    let mut bars = Vec::with_capacity((text.len() + 2) * 5 + 2);
+    let check = postnet_check_text(text)?;
+    let data = format!("{text}{check}");
+    let mut bars = Vec::with_capacity((data.len() + 2) * 5 + 2);
     bars.push(PostnetBar::Full);
-    for c in text
-        .chars()
-        .chain(std::iter::once(char::from(b'0' + check)))
-    {
+    for c in data.chars() {
         let digit = ascii_digit(c, "POSTNET")? as usize;
         for bit in POSTNET_CHARS[digit] {
             bars.push(if *bit == 1 {
@@ -724,53 +742,28 @@ fn code39_index(c: char) -> Result<usize, AppError> {
     }
 }
 
-/// Code39 索引反查字符（JBarcode `getChar`，用于 mod 43 校验符）。
+/// 编码 Code39 Extended（ASCII 映射后按源宽窄比例展开，无校验位）。
 ///
-/// 形参 `index`：0-42 的字符索引。
-fn code39_char(index: usize) -> char {
-    match index {
-        0..=9 => char::from(b'0' + index as u8),
-        10..=35 => char::from(b'A' + (index - 10) as u8),
-        36 => '-',
-        37 => '.',
-        38 => ' ',
-        39 => '$',
-        40 => '/',
-        41 => '+',
-        _ => '%',
-    }
-}
-
-/// 编码 Code39（JBarcode 等宽模块串，含 mod 43 校验）。
-///
-/// 形参 `text`：已转换为 Code39 基本字符的文本。
-fn code39_with_checksum(text: &str) -> Result<Vec<bool>, AppError> {
-    if text.is_empty() {
-        return Err(AppError::internal("CODE_39 Extended 内容为空"));
-    }
-    let mut sum = 0usize;
-    for c in text.chars() {
-        sum += code39_index(c)?;
-    }
-    let checksum = code39_char(sum % 43);
-    let mut bits = Vec::new();
-    push_bits(&mut bits, &CODE39_GUARD);
-    for c in text.chars().chain(std::iter::once(checksum)) {
-        push_bits(&mut bits, &[0]);
-        push_bits(&mut bits, CODE39_WIDTHS[code39_index(c)?]);
-    }
-    push_bits(&mut bits, &[0]);
-    push_bits(&mut bits, &CODE39_GUARD);
-    debug!(modules = bits.len(), "Code39 Extended 编码完成");
-    Ok(bits)
-}
-
-/// 编码 Code39 Extended（ASCII 映射后按 Code39 含 mod 43 校验）。
+/// 源 `createCode39Extended` 关闭校验位（`setCheckDigit(false)`），使用
+/// `WideRatioCodedPainter`：每个 9 元素模式按序号交替条/空，宽 2 模块、窄 1 模块，
+/// 字符之间与起止符前各一个窄空白。
 ///
 /// 形参 `text`：ASCII 文本。
 pub(crate) fn code39_extended(text: &str) -> Result<Vec<bool>, AppError> {
     let converted = extend_text(text, &CODE39_EXT, "CODE_39 Extended")?;
-    code39_with_checksum(&converted)
+    if converted.is_empty() {
+        return Err(AppError::internal("CODE_39 Extended 内容为空"));
+    }
+    let mut bits = Vec::new();
+    push_wide_ratio(&mut bits, &CODE39_GUARD);
+    bits.push(false);
+    for c in converted.chars() {
+        push_wide_ratio(&mut bits, CODE39_WIDTHS[code39_index(c)?]);
+        bits.push(false);
+    }
+    push_wide_ratio(&mut bits, &CODE39_GUARD);
+    debug!(modules = bits.len(), "Code39 Extended 编码完成");
+    Ok(bits)
 }
 
 /// Code93 字符索引（JBarcode `getCharIndex`，含 4 类移位符）。
@@ -1283,9 +1276,6 @@ pub(crate) fn ucc_ean128(gs1: bool, text: &str) -> Result<Vec<bool>, AppError> {
     } else {
         split_ucc_text(text)?
     };
-    if data.is_empty() {
-        return Err(AppError::internal("UCC/EAN-128 数据为空"));
-    }
     let check = ucc_mod10_check_digit(&data)?;
     let mut digits = format!("{ai}{data}{check}");
     // 源 Barbecue Code128C 逐对编码，奇数位时丢弃末尾半对（校验位可能被丢弃），
@@ -1316,10 +1306,11 @@ pub(crate) fn bookland(text: &str) -> Result<Vec<bool>, AppError> {
             "BOOKLAND 需要 10 位 ISBN，实际 {length}"
         )));
     }
-    for c in isbn.chars() {
+    // 源 Bookland 只取前 9 位并忽略 ISBN-10 校验位（可为 X/Z 等非数字）。
+    let first_nine: String = isbn.chars().take(9).collect();
+    for c in first_nine.chars() {
         ascii_digit(c, "BOOKLAND")?;
     }
-    let first_nine: String = isbn.chars().take(9).collect();
     let ean = format!("978{first_nine}");
     let code = barcoders::sym::ean13::EAN13::new(&ean)
         .map_err(|error| AppError::internal(format!("BOOKLAND 编码失败: {error}")))?;
@@ -1427,25 +1418,34 @@ mod tests {
 
     #[test]
     fn should_encode_standard_2of5_with_java_vectors() {
+        // 向量来自 %TEMP% 探针直接调用 JBarcodeFactory.createStandard2of5()
+        // （WideRatioCodedPainter：宽 2/窄 1，条/空交替，含校验位）。
         assert_eq!(
             bits_string(&standard_2of5("123").expect("编码")),
-            "101000100000001000100000101010000000001010000010001"
+            "110110101101010101101011010101101101101010101011011010101101011"
         );
         assert_eq!(
             bits_string(&standard_2of5("12345").expect("编码")),
-            "10100010000000100010000010101000000000001000101000100000000000101010001"
+            "110110101101010101101011010101101101101010101010110101101101011010101010101101101101011"
         );
         assert_eq!(
             bits_string(&standard_2of5("0").expect("编码")),
-            "1010000000101000000010100010001"
+            "110110101010110110101010110110101101011"
+        );
+        assert_eq!(
+            bits_string(&standard_2of5("9876543210").expect("编码")),
+            "110110101011010110101101010110101010101101101011011010101101011010101010110101101101101010101011010101101101010101101010110110101101011010101101011"
         );
     }
 
     #[test]
     fn should_compute_postnet_checks_like_jbarcode() {
-        assert_eq!(postnet_check_digit("12345").expect("校验"), 5);
-        assert_eq!(postnet_check_digit("123456789").expect("校验"), 5);
-        assert_eq!(postnet_check_digit("12345678901").expect("校验"), 4);
+        assert_eq!(postnet_check_text("12345").expect("校验"), "5");
+        assert_eq!(postnet_check_text("123456789").expect("校验"), "5");
+        assert_eq!(postnet_check_text("12345678901").expect("校验"), "4");
+        // 源 `String.valueOf(10 - sum%10)`：整除时返回两位字符串 "10"。
+        assert_eq!(postnet_check_text("12340").expect("校验"), "10");
+        assert_eq!(postnet_check_text("00000").expect("校验"), "10");
     }
 
     #[test]
@@ -1462,23 +1462,42 @@ mod tests {
             postnet_string(&postnet("12345678901").expect("编码")),
             "10001100101001100100101010011001000110010101001100000011010011"
         );
+        // 校验位 "10" 编码为两个数字位（源 12340 的校验和 10）。
+        let full = postnet("12340").expect("编码");
+        assert_eq!(full.len(), 2 + 7 * 5);
+        assert_eq!(
+            postnet_string(&full),
+            "1000110010100110010011100000011110001"
+        );
+        // 全零数据同样得到 "10" 校验位。
+        assert_eq!(
+            postnet_string(&postnet("00000").expect("编码")),
+            "1110001100011000110001100000011110001"
+        );
     }
 
     #[test]
     fn should_encode_code39_extended_with_java_vectors() {
-        assert_eq!(
-            bits_string(&code39_extended("Hello, World!").expect("编码")),
-            "0100101000100001100001000101001000110000010001010000100001100100010100001000011001000101001000100100010100010000100001100110001000111000000001000101001000100100010001010010000011000100010100001000011001000101000000110010010100010010000100101011000000010010100"
-        );
-        assert_eq!(
-            bits_string(&code39_extended("abcXYZ0123").expect("编码")),
-            "010010100001000101001000010010010001010000100100100100010100101001000001001000101100100000011010000000011010001001000010001100001010110000000011100000010010100"
-        );
+        // 向量来自 %TEMP% 探针直接调用 JBarcodeFactory.createCode39Extended()
+        // （WideRatioCodedPainter：宽 2/窄 1，条/空交替，校验位关闭）。
         assert_eq!(
             bits_string(&code39_extended("A+B").expect("编码")),
-            "010010100010000100100101000100100000011000100100100110001000010010100"
+            "10010110110101101010010110100100101001011010101001101011010010110100101101101"
+        );
+        assert_eq!(
+            bits_string(&code39_extended("Hello").expect("编码")),
+            "1001011011010110101001101010010100100101101011001010100101001001010110101001101001010010010101101010011010010100100101101011010010100101101101"
+        );
+        assert_eq!(
+            bits_string(&code39_extended("CODE39").expect("编码")),
+            "1001011011010110110100101011010110100101010110010110110101100101011011001010101011001011010100101101101"
+        );
+        assert_eq!(
+            bits_string(&code39_extended("12345").expect("编码")),
+            "100101101101011010010101101011001010110110110010101010100110101101101001101010100101101101"
         );
         assert!(code39_extended("标签").is_err());
+        assert!(code39_extended("").is_err());
     }
 
     #[test]
@@ -1556,7 +1575,15 @@ mod tests {
             odd,
             "110100111001111010111011000101000110111001001110110111010111011000110100011101100011101011"
         );
-        assert!(ucc_ean128(false, "(01)").is_err());
+        // 源 UCC 空数据：校验和 105%10=5，FNC1+01+5（奇数位丢弃 5）→ FNC1+01。
+        assert_eq!(
+            bits_string(&ucc_ean128(false, "(01)").expect("编码")),
+            "110100111001111010111011001101100100100110001100011101011"
+        );
+        assert_eq!(
+            bits_string(&ucc_ean128(false, "(402)").expect("编码")),
+            "11010011100111101011101100010100011100101100110111011101100011101011"
+        );
         assert!(ucc_ean128(false, "(01").is_err());
         assert!(ucc_ean128(false, "12A4").is_err());
     }
@@ -1571,6 +1598,12 @@ mod tests {
             bits_string(&bookland("0306406152").expect("编码")),
             "10101110110001001010011101111010100111010111101010101110011100101010000110011010011101000100101"
         );
+        // 源只取前 9 位数字并忽略 ISBN-10 第 10 位（可为 X/Z 等）。
+        let x = bits_string(&bookland("030640615X").expect("X 校验位"));
+        let z = bits_string(&bookland("030640615Z").expect("Z 校验位"));
+        let digits = bits_string(&bookland("0306406152").expect("数字校验位"));
+        assert_eq!(x, digits);
+        assert_eq!(z, digits);
         assert!(bookland("968-26-1240").is_err());
         assert!(bookland("abcdefghij").is_err());
     }

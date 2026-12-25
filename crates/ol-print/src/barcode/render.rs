@@ -63,14 +63,20 @@ pub struct RenderedTextSegment {
     pub align: SegmentAlign,
 }
 
-/// 按目标尺寸换算像素边长；非有限或非正返回 `None`。
+/// 按目标尺寸换算像素边长（源 `max(1, round(value))` 口径）。
 ///
 /// 形参 `value`：目标宽或高（像素）。
+///
+/// 0/负数/NaN 钳到 1 像素；±Infinity 或超过安全上限返回 `None`。
 fn target_side(value: f32) -> Option<u32> {
-    if !value.is_finite() || value <= 0.0 {
+    // 源 `Math.max(1, Math.round(widthPx))`：0、负数与 NaN（Math.round 得 0）均落到
+    // 1 像素；±Infinity 在源为整数上限，这里按安全上限拒绝。
+    if value.is_nan() {
+        return Some(1);
+    }
+    if !value.is_finite() {
         return None;
     }
-    // 源 `Math.max(1, Math.round(widthPx))`：正的小数尺寸至少落到 1 像素。
     let rounded = value.round().max(1.0);
     if rounded > MAX_BARCODE_SIDE as f32 {
         return None;
@@ -607,15 +613,13 @@ mod tests {
     }
 
     #[test]
-    fn should_return_none_for_invalid_dimensions() {
+    fn should_return_none_for_infinite_or_oversized_dimensions() {
         let (_dir, fonts) = empty_registry("invalid-dims");
         for (width, height) in [
-            (0.0, 40.0),
-            (-1.0, 40.0),
-            (100.0, 0.0),
-            (f32::NAN, 40.0),
             (100.0, f32::INFINITY),
+            (f32::NEG_INFINITY, 40.0),
             (1.0e9, 40.0),
+            (100.0, 1.0e9),
         ] {
             let result = render_barcode("CODE_128", "123", width, height, 0.0, 0, 1, &fonts, None)
                 .expect("非法尺寸不应返回错误");
@@ -624,12 +628,26 @@ mod tests {
     }
 
     #[test]
-    fn should_clamp_positive_subpixel_dimensions_to_one() {
+    fn should_clamp_zero_negative_nan_and_subpixel_dimensions_to_one() {
         let (_dir, fonts) = empty_registry("subpixel");
-        let rendered = render_barcode("CODE_128", "123", 0.4, 0.4, 0.0, 0, 1, &fonts, None)
-            .expect("渲染")
-            .expect("正的小数尺寸应钳到 1 像素");
-        assert_eq!((rendered.image.width(), rendered.image.height()), (1, 1));
+        for (width, height, expected) in [
+            (0.4, 0.4, (1, 1)),
+            (0.0, 0.0, (1, 1)),
+            (-5.0, -5.0, (1, 1)),
+            (f32::NAN, f32::NAN, (1, 1)),
+            (0.0, 40.0, (1, 40)),
+            (100.0, 0.0, (100, 1)),
+        ] {
+            let rendered =
+                render_barcode("CODE_128", "123", width, height, 0.0, 0, 1, &fonts, None)
+                    .unwrap_or_else(|error| panic!("{width}x{height}: {error}"))
+                    .unwrap_or_else(|| panic!("{width}x{height}: 应钳到 1 像素"));
+            assert_eq!(
+                (rendered.image.width(), rendered.image.height()),
+                expected,
+                "{width}x{height}"
+            );
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `*.png` | 12 个渲染用例的 RGBA PNG 基线（白底、黑条、文字带为白色） |
+| `*.png` | 15 个渲染用例的 RGBA PNG 基线（白底、黑条、文字带为白色） |
 | `MANIFEST.sha256` | 每个 PNG 文件字节的 SHA256（小写十六进制），行格式 `<sha256>  <name>.png`，按文件名排序、LF 换行 |
 
 仓库根 `.gitattributes` 将本目录标记为 `-text`，防止 Git 换行转换破坏字节基线。
@@ -47,10 +47,14 @@
 | `royal_mail_hello.png` | Royal Mail Customer Barcode | `HELLO` | 160×40 | 0 | 0 |
 | `code128_text_band.png` | CODE_128 | `123456` | 200×80 | 12 px | 0 |
 | `code128_rot90.png` | CODE_128 | `ABC-123` | 200×60 | 0 | 90 |
+| `code39_extended_code39.png` | CODE_39 Extended | `CODE39` | 206×40 | 0 | 0 |
+| `standard_2of5_123.png` | Standard 2 of 5 | `123` | 126×40 | 0 | 0 |
+| `postnet_12340_check10.png` | POSTNET | `12340`（校验和 10） | 160×40 | 0 | 0 |
 
 `barcode_image_golden` 同时断言矩阵码（QR/DataMatrix/Aztec/PDF417）与一维码
-（CODE_128/39/93、ITF、Codabar、EAN-8/13、UPC-A/E、CODE_128A/B/C、BOOKLAND）经 rxing
-解码回原文，保证位图可被真实扫码器读取。
+（CODE_128/39/93、CODE_39 Extended、ITF、Codabar、EAN-8/13、UPC-A/E、CODE_128A/B/C、
+BOOKLAND）经 rxing 解码回原文，保证位图可被真实扫码器读取。Standard 2 of 5 无 rxing
+解码器，改以模块级渲染 Golden（目标宽=模块数时逐像素比对 Java 实测位串）锁定。
 
 ## 相关差异登记
 

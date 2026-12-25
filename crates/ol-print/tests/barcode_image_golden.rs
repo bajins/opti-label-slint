@@ -93,7 +93,7 @@ struct RenderCase {
 }
 
 /// PNG 基线用例集合。
-const RENDER_CASES: [RenderCase; 12] = [
+const RENDER_CASES: [RenderCase; 15] = [
     RenderCase {
         name: "qr_code_hello",
         format: "QR_CODE",
@@ -201,6 +201,33 @@ const RENDER_CASES: [RenderCase; 12] = [
         height: 60.0,
         text_size: 0.0,
         rotate: 90,
+    },
+    RenderCase {
+        name: "code39_extended_code39",
+        format: "CODE_39 Extended",
+        content: "CODE39",
+        width: 206.0,
+        height: 40.0,
+        text_size: 0.0,
+        rotate: 0,
+    },
+    RenderCase {
+        name: "standard_2of5_123",
+        format: "Standard 2 of 5",
+        content: "123",
+        width: 126.0,
+        height: 40.0,
+        text_size: 0.0,
+        rotate: 0,
+    },
+    RenderCase {
+        name: "postnet_12340_check10",
+        format: "POSTNET",
+        content: "12340",
+        width: 160.0,
+        height: 40.0,
+        text_size: 0.0,
+        rotate: 0,
     },
 ];
 
@@ -437,6 +464,63 @@ fn should_roundtrip_matrix_codes_with_rxing_decoder() {
 }
 
 #[test]
+fn should_render_code39_extended_and_standard_2of5_modules() {
+    // 渲染层模块级 Golden：目标宽 = 模块数时 1 像素对应 1 模块，直接比对 Java 实测位串。
+    let (_dir, fonts) = empty_registry("wide-ratio-modules");
+    let code39 = "1001011011010110110100101011010110100101010110010110110101100101011011001010101011001011010100101101101";
+    let rendered = render_barcode(
+        "CODE_39 Extended",
+        "CODE39",
+        code39.len() as f32,
+        10.0,
+        0.0,
+        0,
+        1,
+        &fonts,
+        None,
+    )
+    .expect("渲染")
+    .expect("应有位图");
+    assert_eq!(rendered.image.width() as usize, code39.len());
+    let row: String = (0..rendered.image.width())
+        .map(|x| {
+            if *rendered.image.get_pixel(x, 5) == image::Rgba([0, 0, 0, 255]) {
+                '1'
+            } else {
+                '0'
+            }
+        })
+        .collect();
+    assert_eq!(row, code39);
+
+    let stf = "110110101101010101101011010101101101101010101011011010101101011";
+    let rendered = render_barcode(
+        "Standard 2 of 5",
+        "123",
+        stf.len() as f32,
+        10.0,
+        0.0,
+        0,
+        1,
+        &fonts,
+        None,
+    )
+    .expect("渲染")
+    .expect("应有位图");
+    assert_eq!(rendered.image.width() as usize, stf.len());
+    let row: String = (0..rendered.image.width())
+        .map(|x| {
+            if *rendered.image.get_pixel(x, 5) == image::Rgba([0, 0, 0, 255]) {
+                '1'
+            } else {
+                '0'
+            }
+        })
+        .collect();
+    assert_eq!(row, stf);
+}
+
+#[test]
 fn should_roundtrip_linear_codes_with_rxing_decoder() {
     let (_dir, fonts) = empty_registry("roundtrip-linear");
     let cases = [
@@ -528,6 +612,14 @@ fn should_roundtrip_linear_codes_with_rxing_decoder() {
             80.0,
             BarcodeFormat::CODE_128,
             "123456",
+        ),
+        (
+            "CODE_39 Extended",
+            "CODE39",
+            520.0,
+            80.0,
+            BarcodeFormat::CODE_39,
+            "CODE39",
         ),
     ];
     assert!(cases.len() >= 5, "一维码回读至少 5 个格式");
