@@ -252,7 +252,7 @@
 
 ## 10. 处置状态（2026-12-25 功能对齐修复计划）
 
-> 本报告是审计时点快照（当时 `cargo test --workspace` 为 752 passed / 9 ignored）。修复实现与验证记录见 `docs/superpowers/plans/2026-12-25-parity-remediation-plan.md`（Task 1–16）、`docs/parity/README.md` 与 `docs/build-notes.md` §3.8；当前基线为 **780 passed / 0 failed / 9 ignored**，真实引擎门控 4 passed。
+> 本报告是审计时点快照（当时 `cargo test --workspace` 为 752 passed / 9 ignored）。修复实现与验证记录见 `docs/superpowers/plans/2026-12-25-parity-remediation-plan.md`（Task 1–17）、`docs/parity/README.md` 与 `docs/build-notes.md` §3.8；当前基线为 **781 passed / 0 failed / 9 ignored**，真实引擎门控 4 passed。
 
 ### 10.1 已关闭（代码/测试已修复，审计结论不再成立）
 
@@ -264,7 +264,7 @@
 | `system_config` 审计人恒为 `system` | 登录设置当前用户、登出/停机清理；系统配置页全部后台写库路径捕获发起时审计人并 `with_actor` | Task 7 `5709d2a`、`e767387` |
 | 缺少源 `VARCHAR(n)` 长度约束 | 迁移 v2 创建 53 列 × INSERT/UPDATE 共 106 个触发器；超长写入被拒。错误文案、计数单位与两列排除见 P-84 | Task 8 `02cf793`、`8badeeb` |
 | P-11 正则行终止符未解决且状态过期 | 编译前统一 `(*ANY)`，CR/CRLF/LF/NEL/U+2028/U+2029 与 Java 对齐；VT/FF 残差见 P-83；台账状态已更新 | Task 3 `f2fd73e` |
-| OCR 内部异常返回 200 并泄露内部文案 | 模板匹配阶段的模板/DB 异常返回 HTTP 500 + `50000` +「服务器内部错误」，详情仅日志；普通识别失败仍 200；失败事件/FAILED 日志仍按原逻辑发布（可含内部文案，P-48） | Task 12 `96b42e3` |
+| OCR 内部异常返回 200 并泄露内部文案 | 模板池读取（`find_enabled`）异常返回 HTTP 500 + `50000` +「服务器内部错误」，详情仅日志（物料反查异常在管线内告警并按空结果继续，不上浮）；普通识别失败仍 200；失败事件/FAILED 日志仍按原逻辑发布（可含内部文案，P-48） | Task 12 `96b42e3` |
 | P3b 前置缺 `PrintAttributeDefaults.normalize` | 新增四参 `normalize(Option<PrintAttribute>, Option<&PrintPanel>, Option<f32>, Option<f32>)`，只补 `None`；源二参重载未提供，P3b 以 `None, None` 调用（内部接口差异，无用户可见影响） | Task 1 `f85ea34`；P3b 计划 Task 8 已更新 |
 | P3a 部分 Golden 分支未覆盖 | 8 个夹具键名改 camelCase 并重生成 Golden；`table_paging` 纸张改为 44mm，0/4 取值在四语言输出中可区分。本报告「从未生效」的描述已过期 | Task 2 `e9ea97d`、`d79a6d6` |
 | 退出确认按钮顺序与 Enter 语义不符 | 「退出」危险按钮在左、「取消」在右、取消为初始焦点；捕获阶段拦截 Enter 使任意焦点下均取消 | Task 10 `6e18cbd`；GUI 冒烟含 UIA 聚焦验证 |
@@ -276,7 +276,7 @@
 
 ### 10.2 仍开放/待 P6 签收（已登记 parity）
 
-- **新增登记**：P-83（PCRE2 VT/FF 正则残差，含多行 `^`）、P-84（长度触发器文案/码点计数/两列排除/UPDATE 测试缺口）、P-85（无启用管理员修复页，设计新增）、P-86（主题交互/Inter 字体/缩放入口/无障碍焦点陷阱）、P-87（`@date` 固定时区）、P-88（登出停监控连续性）、P-89（在途 Tokio 任务/连接池/日志缓冲随进程退出）、P-90（OCR Java 差分夹具缺口）、P-91（启动页倒计时到期守卫）、P-92（数据库初始化成功反馈/表单汇总提示）、P-93（数据库查询页类型/折行/单元格选中）、P-94（参考图不存在提示级别）、P-95（Excel 导入空白判定口径）、P-96（登录/数据库配置页 NBSP 判空）、P-97（`requestTimeZone` 未消费，P3c 补齐）、P-98（JSON/YAML 列表 null 元素整篇拒绝）。
-- **修订登记**：P-04（主题交互差异）、P-08（rxing 网格不等于 ZBar 召回）、P-09（供应商/物料导入公式缓存值显示实测；`DatasetFetchService` 属 P5）、P-10（许可证文案顺序）、P-11（已对齐，内联 Java 语义用例；VT/FF 转 P-83）、P-24（`stop_async()` 与登出停监控）、P-38（仅 `PrinterTplOption`，P3c 补后缀）、P-46（Appx 负缓存）、P-48（内部异常事件/日志保留详情）、P-54（回环/token/继续签收三选一）、P-55/P-68（非有限值源中止、Rust 继续）、P-56（OCR `matchedData` 显式 null）、P-61（`extProps` 键序）、P-69（null/非对象表格行）、P-72（颜色长度度量与符号）。
+- **新增登记**：P-83（PCRE2 VT/FF 正则残差，含 `\Z` 与多行 `^`）、P-84（长度触发器文案/码点计数/两列排除/UPDATE 测试缺口）、P-85（无启用管理员修复页，设计新增）、P-86（主题交互/Inter 字体/缩放入口/无障碍焦点陷阱）、P-87（`@date` 固定时区）、P-88（登出停监控连续性）、P-89（在途 Tokio 任务/连接池/日志缓冲随进程退出）、P-90（OCR 与 `javacompat` 正则 Java 差分夹具缺口）、P-91（启动页倒计时到期守卫）、P-92（数据库初始化成功反馈/表单汇总提示）、P-93（数据库查询页类型/折行/单元格选中）、P-94（参考图不存在提示级别）、P-95（Excel 导入空白判定口径）、P-96（登录/数据库配置页 NBSP 判空与归一化）、P-97（`requestTimeZone` 未消费，P3c 补齐）、P-98（JSON/YAML 列表 null 元素整篇拒绝）、P-99（OCR 识别日志审计人恒为 `system`，未接入当前登录用户）。
+- **修订登记**：P-04（主题交互差异）、P-08（rxing 网格不等于 ZBar 召回）、P-09（供应商/物料导入公式缓存值显示实测；`DatasetFetchService` 属后续数据源计划，尚未实现）、P-10（许可证文案顺序）、P-11（已对齐，内联 Java 语义用例；VT/FF 转 P-83）、P-24（`stop_async()` 与登出停监控）、P-38（仅 `PrinterTplOption`，P3c 补后缀）、P-46（Appx 负缓存）、P-48（模板池读取异常的 500 契约与内部详情保留）、P-54（回环/token/继续签收三选一）、P-55/P-68（非有限值源中止、Rust 继续）、P-56（OCR `matchedData` 显式 null）、P-61（`extProps` 键序）、P-69（null/非对象表格行）、P-72（颜色长度度量与符号）。
 - **原「未列入本轮计划的次要项」已全部补登**：数据库初始化反馈 P-92、数据库查询页 P-93、参考图提示级别 P-94、Excel 空白判定 P-95、登录 NBSP P-96、`requestTimeZone` P-97、JSON/YAML 列表 null P-98；P6 前逐项签收。
-- **编号说明**：P3b 渲染计划中预留的 P-83～P-96 尚未登记，已被本轮 P-83～P-98 占用；P3b 开工时应从 P-99 起续写，不得回改既有编号。
+- **编号说明**：P3b 渲染计划中预留的 P-83～P-96 尚未登记，已被本轮 P-83～P-99 占用；P3b 开工时应从 P-100 起续写，不得回改既有编号。

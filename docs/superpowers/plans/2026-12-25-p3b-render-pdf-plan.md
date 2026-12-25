@@ -419,7 +419,7 @@
   - 全量 Golden：`render_golden_manifest`、`font_golden`、`text_layout_golden`、`js_expr_golden`、`barcode_text_golden`、`barcode_image_golden`、`render_plan_graphics_golden`、`render_plan_legacy_golden`、`render_ops_golden`、`raster_golden`、`pdf_golden`、`source_golden` 全通过。
   - 源项目只读复核：`git -C E:\projects\opti-label status --porcelain` 前后一致；`%TEMP%` 清理。
   - 门控项：pdfium 缺库时记录跳过原因（不伪造）；系统字体缺失时记录。
-  - parity 登记（编号以开工时最新编号为准：2026-12-25 整改计划已占用 P-83～P-98，故从 P-99 起续写，状态 `待 P6 签收`；原预留 P-83～P-96 标签不得复用）：字体名/TTC/系统回退与源 AWT 差异；任意字体回退确定性（源 HashMap 顺序）；文本代理对/UTF-16 截断（与 P-63 同口径）；JS 表达式 exp4j 子集与数值格式；条码库编码差异（rxing/barcoders vs ZXing/JBarcode/Barbecue/Barcode4J）；条码位图去白边/缩放差异（PNG 自建基线）；PDF 结构非字节一致（printpdf vs PDFBox）；光栅像素自建基线（tiny-skia vs AWT）；预览不经过 PDFBox（直接 plan + 光栅）；pdfium 版本/动态库分发；Graphics 页面尺寸/策略（A4 默认）；字体缺失时内置 ASCII 回退（PDF Courier/光栅 Arial）；`textToOutlines` 未接入（源无调用）；多线程/缓存不改变输出。
+  - parity 登记（编号以开工时最新编号为准：2026-12-25 整改计划已占用 P-83～P-99，故从 P-100 起续写，状态 `待 P6 签收`；原预留 P-83～P-96 标签不得复用）：字体名/TTC/系统回退与源 AWT 差异；任意字体回退确定性（源 HashMap 顺序）；文本代理对/UTF-16 截断（与 P-63 同口径）；JS 表达式 exp4j 子集与数值格式；条码库编码差异（rxing/barcoders vs ZXing/JBarcode/Barbecue/Barcode4J）；条码位图去白边/缩放差异（PNG 自建基线）；PDF 结构非字节一致（printpdf vs PDFBox）；光栅像素自建基线（tiny-skia vs AWT）；预览不经过 PDFBox（直接 plan + 光栅）；pdfium 版本/动态库分发；Graphics 页面尺寸/策略（A4 默认）；字体缺失时内置 ASCII 回退（PDF Courier/光栅 Arial）；`textToOutlines` 未接入（源无调用）；多线程/缓存不改变输出。
   - 文档：`docs/build-notes.md` 追加 P3b Golden 生成方法/字体 SHA256/pdfium 下载；`docs/specs/03-print-domain.md` 记录实测偏差（若有）；`crates/ol-print/tests/fixtures/render/README.md` 记录字体与工具链。
 - 验收命令：
   ```powershell

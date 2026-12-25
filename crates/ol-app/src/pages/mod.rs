@@ -44,7 +44,7 @@ use crate::nav::PageId;
 use crate::session::Session;
 use crate::shell::{self, ShellState};
 use crate::slint_ids::toast_id_to_slint;
-use crate::startup::{StartupState, decide_startup_state};
+use crate::startup::{StartupGate, StartupState, decide_startup_state};
 use crate::tasks::{PendingTasks, TaskHandler, deliver_task_outcome};
 use crate::theme::ThemePreferences;
 use crate::toast::{ToastKind, ToastQueue};
@@ -124,6 +124,8 @@ pub struct StartupController {
     pub login_busy: Cell<bool>,
     /// 登录请求令牌：每次进入登录页递增，用于丢弃旧认证结果。
     pub login_request: Cell<u64>,
+    /// 启动任务在途闸门：拒绝启动判定/服务装配期间的重复点击，避免并发装配服务。
+    pub startup_gate: Cell<StartupGate>,
     /// 全局通知队列，供界面通知展示与过期刷新共用。
     pub toast_queue: RefCell<ToastQueue>,
     /// 弹窗栈与消息弹窗挂起的确认回调。
@@ -157,6 +159,7 @@ impl StartupController {
             pending_tasks: RefCell::new(PendingTasks::new(initial_generation)),
             login_busy: Cell::new(false),
             login_request: Cell::new(0),
+            startup_gate: Cell::new(StartupGate::default()),
             toast_queue: RefCell::new(ToastQueue::new()),
             dialogs: RefCell::new(DialogUiState::new()),
             preview_state: RefCell::new(PreviewState::new()),
@@ -182,7 +185,13 @@ impl StartupController {
 
     /// 投递后台启动判定任务并立即返回；加载页保持显示，结果回到界面线程后由
     /// [`Self::apply_startup_state`] 切换到目标页面。
+    ///
+    /// 已有启动任务在途时静默忽略：重复装配会各起一个 OCR HTTP 服务，而
+    /// `OnceLock` 只保留其中一个实例，另一实例的监控绑定将被丢弃。
     pub fn start(self: &Rc<Self>) {
+        if !self.begin_startup() {
+            return;
+        }
         let context = Arc::clone(&self.context);
         self.spawn_task(
             move || prepare_startup(&context),
@@ -193,7 +202,13 @@ impl StartupController {
     /// 授权激活成功或进入试用后继续启动：后台完成判定与服务装配，结果回到界面线程后落点。
     ///
     /// 形参 `trial`：本次是否通过试用进入（决定登录页是否显示返回箭头）。
+    ///
+    /// 启动任务在途时静默忽略第二次点击（例如试用与导入授权文件连点），避免并发装配；
+    /// 被忽略的请求不改变试用标记，`trial_mode` 始终反映实际执行的那次请求。
     pub fn continue_after_license(self: &Rc<Self>, trial: bool) {
+        if !self.begin_startup() {
+            return;
+        }
         self.trial_mode.set(trial);
         let context = Arc::clone(&self.context);
         self.spawn_task(
@@ -202,13 +217,32 @@ impl StartupController {
         );
     }
 
-    /// 应用后台启动判定的结果：在界面线程切换到目标页面。
+    /// 尝试占用启动闸门；已有启动任务在途时返回 `false`。
+    fn begin_startup(&self) -> bool {
+        let mut gate = self.startup_gate.get();
+        if !gate.try_begin() {
+            return false;
+        }
+        self.startup_gate.set(gate);
+        true
+    }
+
+    /// 释放启动闸门；启动任务完成（无论成功或失败）后调用。
+    fn end_startup(&self) {
+        let mut gate = self.startup_gate.get();
+        gate.finish();
+        self.startup_gate.set(gate);
+    }
+
+    /// 应用后台启动判定的结果：在界面线程释放启动闸门并切换到目标页面。
     ///
     /// 形参 `result`：后台启动任务返回的目标状态或错误。
     ///
     /// 失败时弹出错误消息并回到许可证激活页：启动错误页没有任何恢复入口，
     /// 用户会滞留在无法操作的页面；回许可证页仍可重新导入授权或重试。
     pub fn apply_startup_state(self: &Rc<Self>, result: Result<StartupState, AppError>) {
+        // 先释放闸门：随后的页面回调（重试/导入授权）必须能再次发起启动任务。
+        self.end_startup();
         match result {
             Ok(StartupState::LicenseActivation) => license::show(self),
             Ok(StartupState::DatabaseSetup) => db_setup::show(self),
@@ -231,9 +265,12 @@ impl StartupController {
     ///
     /// 返回错误表示数据库可打开但服务初始化失败，由调用方决定提示方式。
     ///
-    /// 启动判定改为后台任务后，生产路径统一走 [`prepare_services`]；本方法暂时没有
-    /// 调用方，保留供数据库初始化流程与测试复用同步装配入口。
-    #[expect(dead_code, reason = "暂时没有调用方，保留供数据库初始化流程与测试复用")]
+    /// 启动判定改为后台任务后，生产路径与数据库初始化页都直接调用 [`prepare_services`]；
+    /// 本方法当前没有调用方，仅保留与后台启动等价的同步装配入口。
+    #[expect(
+        dead_code,
+        reason = "启动任务与数据库初始化页直接调用 prepare_services，当前无调用方"
+    )]
     pub fn activate_services_after_database(&self) -> Result<(), AppError> {
         prepare_services(&self.context)?;
         // 服务就绪后把持久化的关闭行为读入内存。

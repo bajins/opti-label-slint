@@ -8,9 +8,10 @@
 //! 仅命中且提取到非空字段值时才落库与推送。
 //! 设计意图：所有外部依赖（模板、物料、日志、配置、引擎、条码、事件、时间源）经 trait
 //! 或函数注入，管线本身不依赖具体引擎与传输层；异步入口以信号量限制并发并用
-//! `spawn_blocking` 隔离秒级 native 识别，绝不阻塞 tokio 工作线程；除模板匹配阶段的
-//! 模板/数据库异常以 [`RecognizeRun::Internal`] 上浮外，其余阶段失败都折算为失败结果、
-//! 尽力落 FAILED 日志并发布事件，不向调用方抛出。
+//! `spawn_blocking` 隔离秒级 native 识别，绝不阻塞 tokio 工作线程；除模板池读取
+//! （`find_enabled`）异常以 [`RecognizeRun::Internal`] 上浮外，其余阶段失败（含物料
+//! 反查异常，按空结果告警继续）都折算为失败结果、尽力落 FAILED 日志并发布事件，
+//! 不向调用方抛出。
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -380,7 +381,10 @@ pub struct OcrDependencies {
     pub clock: Arc<dyn Fn() -> NaiveDateTime + Send + Sync>,
     /// 日期指令换算使用的时区偏移。
     pub tz: JavaTz,
-    /// 识别日志操作人。
+    /// 识别日志操作人；应用装配当前固定为 `SYSTEM_ACTOR`。
+    ///
+    /// 源项目由进程级 `UserSession` 取当前登录用户，Rust 尚未接入会话审计人
+    /// （见 parity P-99）。
     pub actor: String,
     /// 条码任务 join 上限（生产 30 秒；测试可缩短）。
     pub barcode_join_timeout: Duration,
@@ -416,10 +420,11 @@ impl BarcodeScan {
     }
 }
 
-/// 一次识别执行的产物：正常完成，或模板匹配阶段的内部异常。
+/// 一次识别执行的产物：正常完成，或模板池读取的内部异常。
 ///
-/// `Internal` 表示模板池/供应商物料等数据库异常（源项目会让其逃逸到全局异常处理并返回
-/// 500）；管线已先按失败语义发布事件与 FAILED 日志，同时保留原始错误供传输层映射。
+/// `Internal` 表示模板匹配入口的模板池读取（`find_enabled`）异常（源项目会让其逃逸到
+/// 全局异常处理并返回 500）；物料反查异常在管线内告警并按空结果继续，不上浮。管线已先
+/// 按失败语义发布事件与 FAILED 日志，同时保留原始错误供传输层映射。
 pub enum RecognizeRun {
     /// 正常完成；识别本身失败（引擎故障、落库失败）也归入此类，REST 仍返回 200。
     Completed(OcrResult),
@@ -470,8 +475,8 @@ impl OcrPipeline {
     /// 以指定图片路径执行一次异步识别，区分正常完成与内部异常。
     ///
     /// 信号量关闭/取消时发布 [`INTERRUPTED_ERROR`] 失败结果并归为正常完成；阻塞识别经
-    /// `spawn_blocking` 执行，不占用 tokio 工作线程；模板匹配阶段的模板/数据库异常先发布
-    /// 失败事件，再以 [`RecognizeRun::Internal`] 上浮，供传输层映射 500。
+    /// `spawn_blocking` 执行，不占用 tokio 工作线程；模板池读取异常先发布失败事件，再以
+    /// [`RecognizeRun::Internal`] 上浮，供传输层映射 500。
     ///
     /// 形参 `image_path`：待识别图片路径；`None` 表示无路径（引擎将按空路径处理）。
     pub async fn recognize_run(self: &Arc<Self>, image_path: Option<String>) -> RecognizeRun {
@@ -715,8 +720,8 @@ impl OcrPipeline {
     /// 同步识别核心：条码前置并行、OCR 主识别、模板匹配、落库与事件发布。
     ///
     /// 引擎故障、落库失败折算为已发布的失败结果并归为 [`RecognizeRun::Completed`]；
-    /// 模板匹配阶段的模板/数据库异常先发布失败事件，再以 [`RecognizeRun::Internal`]
-    /// 携带原始错误上浮。
+    /// 模板池读取异常先发布失败事件，再以 [`RecognizeRun::Internal`] 携带原始错误上浮；
+    /// 物料反查异常在 `resolve_mtrl_matches` 内告警并按空结果继续。
     ///
     /// 形参 `image_path`：待识别图片路径；
     /// 形参 `ocr_no`：本次识别号（贯穿成功/失败/落库全路径）。
@@ -777,8 +782,9 @@ impl OcrPipeline {
         ) {
             Ok(result) => result,
             Err(error) => {
-                // 模板池/物料查询等数据库异常：Java 侧会逃逸到全局异常处理，故先按原语义
-                // 发布失败事件与 FAILED 日志，再把原始错误交给传输层映射 500。
+                // 模板池读取异常：Java 侧会逃逸到全局异常处理，故先按原语义发布失败事件
+                // 与 FAILED 日志，再把原始错误交给传输层映射 500（物料反查异常在
+                // resolve_mtrl_matches 内告警并按空结果继续，不上浮）。
                 warn!("模板匹配失败: {error}");
                 let result = self.publish_failure(image_path, ocr_text, error.to_string(), ocr_no);
                 return RecognizeRun::Internal { result, error };
@@ -1280,7 +1286,7 @@ mod tests {
         }
     }
 
-    /// 测试模板池：读取失败，模拟模板/数据库异常。
+    /// 测试模板池：读取失败，模拟模板池数据库异常。
     struct FailingCatalog;
 
     impl TemplateCatalog for FailingCatalog {

@@ -71,7 +71,7 @@ impl OcrRecognizer for FakeRecognizer {
     }
 }
 
-/// 恒定失败的假识别器：模拟模板/数据库异常逃逸到服务层。
+/// 恒定失败的假识别器：模拟模板池读取异常逃逸到服务层。
 struct FailingRecognizer;
 
 impl OcrRecognizer for FailingRecognizer {

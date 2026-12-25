@@ -10,7 +10,7 @@
 > - **ZBar 兜底（已裁决）**：不引入 zbar/BarLeader 原生依赖；二维兜底由 rxing 的 QR/DataMatrix 瓦片网格扫描覆盖，不补扫 SQ-Code 等专有格式；主扫/网格去重与结果点舍入差异见 P-35/P-47。
 > - **小修正**：`getLatestResult` 的 selectedQrcode 在 OcrResult 携带（OcrMessage 无此字段，OcrMessage 16 字段）；物料反查返回「首个非空结果列表」的 `MtrlMatch` 列表；`pickBestTemplate` 入参 barcodes 已是 matrix-only；pending 扫码内容在 detected 已有 matrix 码时一律丢弃（以代码为准，源码注释陈旧）；`/ws/ocr` 连接即推最新，其余 WS 不推；预热（64×64 白图 + WARMUP QR）纳入 P2；打印别名与物料回填流程见 02 规格（交叉引用）。
 > - **REST/WS 失败推送**：WS 订阅失败事件使用 `ApiResult.fail_with_data(OcrFailed=50003, errorMessage, OcrMessage)`，`data` 仍携带识别号/错误信息；HTTP `/api/ocr/recognize` 的普通识别失败仍返回 200 + `ApiResult.ok(OcrMessage)`（`errorMessage` 承载原因）。
-> - **内部异常契约（2026-12-25）**：模板匹配阶段的模板/数据库异常经 REST 返回 HTTP 500 + `code 50000` + 通用文案「服务器内部错误」，响应不泄露内部详情；异常仍先按原逻辑发布失败事件并尽力落 FAILED 日志（失败事件/FAILED 日志可携带内部错误文案）。引擎识别失败、条码等待、落库失败、信号量中断等普通识别失败仍返回 HTTP 200；手工扫码入口（`recognizeQrcode` 对应的 UI 内部路径）仍把模板匹配异常折算为失败结果，未改返回类型。见 P-48。
+> - **内部异常契约（2026-12-25）**：模板匹配入口的模板池读取（`find_enabled`）异常经 REST 返回 HTTP 500 + `code 50000` + 通用文案「服务器内部错误」，响应不泄露内部详情；异常仍先按原逻辑发布失败事件并尽力落 FAILED 日志（失败事件/FAILED 日志可携带内部错误文案）。物料反查（`resolve_mtrl_matches`）异常在管线内告警并按空结果继续，不上浮为内部异常。引擎识别失败、条码等待、落库失败、信号量中断等普通识别失败仍返回 HTTP 200；手工扫码入口（`recognizeQrcode` 对应的 UI 内部路径）仍把模板池读取异常折算为失败结果，未改返回类型。见 P-48。
 > - **OneOCR Appx 负缓存（2026-12-25）**：`findNativeDir` 的 Appx 查询结果（含空结果）缓存到进程结束（对齐源 `computeIfAbsent`）；未安装时不会每次识别重跑 PowerShell（首次最长 10s），运行期安装 OneOCR 后需重启应用才能探测到；WindowsApps 枚举兜底不缓存。见 P-46。
 > - **配置端口 Appx 感知**：P2 管线 `SystemConfigPort::one_ocr_available` 与系统配置页卡片 2 使用 `ol_ocr::engine::oneocr::is_available`（自带 Appx 查询与逐变体目录复制）；`SystemConfigService::is_ocr_engine_available` 保持 P1 只读语义（见 P-23/P-46）。
 > - **归档移动语义**：同卷 `fs::rename`；跨卷复制后删除；目标已存在拒绝覆盖；Windows 路径比较大小写敏感（见 P-45）。
@@ -211,7 +211,7 @@
 - **resolveBytes**：先原路径 Files.readAllBytes（非 regular/异常→null）；再 resolveArchiveDir().resolve(fileName) 同名回退；否则 null。
 - **mediaTypeOf**：png→image/png, jpg/jpeg→image/jpeg, gif→image/gif, bmp→image/bmp, webp→image/webp, tif/tiff→image/tiff；否则 application/octet-stream。
 - **REST**：
-  - `POST /api/ocr/recognize`：body `{"imagePath":...}` → archiveIfEnabled → recognize → findByOcrNo(result.ocrNo) → ApiResult.ok(OcrMessage.from(log,result))。普通识别失败（引擎/条码/落库等）仍 200；模板匹配阶段的模板/数据库异常 → HTTP 500 + `code 50000` + 「服务器内部错误」，详情仅写日志，失败事件/FAILED 日志仍按原逻辑发布（P-48）。
+  - `POST /api/ocr/recognize`：body `{"imagePath":...}` → archiveIfEnabled → recognize → findByOcrNo(result.ocrNo) → ApiResult.ok(OcrMessage.from(log,result))。普通识别失败（引擎/条码/落库等）仍 200；模板池读取（`find_enabled`）异常 → HTTP 500 + `code 50000` + 「服务器内部错误」，详情仅写日志，失败事件/FAILED 日志仍按原逻辑发布（P-48）；物料反查异常在管线内告警并按空结果继续。
   - `GET /api/ocr/latest`：findFirstByOrderByIdDesc → OcrMessage.from(log)；无记录 ApiResult.ok(null)。
   - `GET /api/ocr/images/{ocrNo}?type=`：ImageFormat.from(type)（null/blank→base64；别名 base64/blob/arraybuffer/array-buffer/arraybufferview/array-buffer-view/uint8array，非法→BAD_REQUEST 400）；二进制 → 200 原始字节，Content-Type: mediaType，Content-Disposition: inline; filename="<ocrNo><ext>"（jpeg→.jpg，octet-stream→.bin，其余取子类型）；base64 → ApiResult.ok(ImagePayload{ocrNo, format:"base64", mediaType, imageBase64})。
 - **WS `/ws/ocr`**：订阅 OcrDoneEvent 广播：`OcrMessage.toApiResult`：result.isFailed() → `ApiResult.fail_with_data(OCR_FAILED, errorMessage, message)`；否则 `ApiResult.ok(message)`。推送经单虚拟线程执行器，队列 128，DiscardOldestPolicy。连接即发最新：sendLatestToSession；客户端文本帧 `{"action":"latest"}` → 单发最新；`{"action":"image","ocrNo":"...","type":"..."}` → loadByOcrNo，二进制发原始字节二进制帧，base64 发文本帧 ApiResult.ok(ImagePayload)；错误一律文本帧 ApiResult.fail；其他异常 INTERNAL_ERROR。非 JSON/无 action/未知 action 静默忽略。

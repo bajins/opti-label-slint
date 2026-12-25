@@ -284,13 +284,16 @@ pub fn has_enabled_admin_in_configured_db(
     Ok(present)
 }
 
-/// 填充连接池、系统配置、配置域服务、OCR 服务与认证服务；重复调用为无操作。
+/// 填充连接池、系统配置、配置域服务、OCR 服务与认证服务；顺序重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
 /// 认证服务最后写入：早退条件同时检查认证服务、配置域服务与 OCR 服务，避免出现认证
 /// 已就绪而其余服务为空的半填充状态。OCR 引擎池构造只保存数据目录，不加载模型，因此
 /// 不会因缺少模型文件导致启动失败；HTTP 服务绑定失败只记录警告，桌面端继续可用。
+///
+/// 早退检查不是原子操作：并发调用会各自装配并启动 HTTP 服务，启动路径因此由界面层
+/// `StartupGate` 串行化，本函数不承担并发去重。
 pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     if context.auth.get().is_some()
         && context.config_services.get().is_some()

@@ -256,7 +256,7 @@ export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
 | --- | --- | --- |
 | `cargo fmt --all -- --check` | 通过（exit 0） | |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通过（exit 0） | |
-| `cargo test --workspace --no-fail-fast` | **780 passed / 0 failed / 9 ignored** | 24 个测试目标全部 ok；ignored 为真实 OCR/指纹/打印机/文档测试 |
+| `cargo test --workspace --no-fail-fast` | **781 passed / 0 failed / 9 ignored** | 24 个测试目标全部 ok；ignored 为真实 OCR/指纹/打印机/文档测试 |
 | `cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture` | **4 passed / 0 failed**（34.09s） | Paddle 识别 9 行、OneOCR 30 行；真实管线 + SQLCipher 落库 |
 
 真实引擎命令与环境变量：
@@ -281,8 +281,8 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 **依赖收敛与文档**
 
 - 直接依赖删除 `muda`、`fs2`、`hex`、`uuid`；`fs2` 由标准库 `File::try_lock` 替代，`uuid`/`hex` 由本地小工具替代；`arboard` 关闭 `image-data`，`windows` 裁剪未使用特性。
-- 传递依赖残留：`muda` 仍经 slint/tray-icon 引入；`uuid` 仍经 accesskit/r2d2_sqlite（Windows）引入；`hex` 仍存在于非 Windows 的 zbus 路径。规格 06 的托盘表述已同步为「tray-icon + menu（`muda` 传递依赖）」。
-- parity 台账新增 P-83～P-98，修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
+- 传递依赖残留：`muda` 仍经 slint/tray-icon 引入；`uuid` 经 accesskit（slint 无障碍）与 r2d2_sqlite 无条件引入，非仅 Windows；`hex` 仍存在于非 Windows 的 zbus 路径。规格 06 的托盘表述已同步为「tray-icon + menu（`muda` 传递依赖）」。
+- parity 台账新增 P-83～P-99（P-99 登记 OCR 识别日志审计人仍固定 `system`），修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
 
 ## 4. 环境变量与 PATH 汇总
 

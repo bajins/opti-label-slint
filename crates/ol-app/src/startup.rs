@@ -39,6 +39,37 @@ pub fn admin_repair_required(has_admin: bool) -> bool {
     !has_admin
 }
 
+/// 启动流程在途闸门：保证同一时刻只有一个启动判定/服务装配任务在执行。
+///
+/// 启动任务会装配服务、启动 OCR HTTP 服务并绑定目录监控端口；并发执行时 `OnceLock`
+/// 只保留其中一个服务实例，另一实例启动的 HTTP 服务与监控绑定会被丢弃，监控事件
+/// 因而无法到达界面。闸门由界面线程持有：`try_begin` 接受请求，任务结果回到界面线程
+/// （成功或失败）后 `finish` 释放，使失败回许可证页后的重试仍可继续。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StartupGate {
+    /// 是否已有启动任务在途。
+    in_flight: bool,
+}
+
+impl StartupGate {
+    /// 尝试占用闸门开始一次启动任务。
+    ///
+    /// 返回 `true` 表示本次请求被接受；已有任务在途时返回 `false` 且不改变状态，
+    /// 调用方应静默忽略重复请求。
+    pub fn try_begin(&mut self) -> bool {
+        if self.in_flight {
+            return false;
+        }
+        self.in_flight = true;
+        true
+    }
+
+    /// 释放闸门：启动任务已结束（成功路由或失败回退），允许下一次启动。
+    pub fn finish(&mut self) {
+        self.in_flight = false;
+    }
+}
+
 /// 启动流程解析出的目标状态：后台判定完成后据此在界面线程切换页面。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupState {
@@ -82,9 +113,20 @@ pub fn decide_startup_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        StartupDestination, StartupState, admin_repair_required, decide_startup_state,
+        StartupDestination, StartupGate, StartupState, admin_repair_required, decide_startup_state,
         resolve_startup_destination,
     };
+
+    #[test]
+    fn should_reject_second_startup_while_in_flight_and_allow_after_finish() {
+        let mut gate = StartupGate::default();
+        assert!(gate.try_begin());
+        // 在途期间的第二次点击必须被拒绝：并发启动会重复装配服务并各起一个 OCR HTTP 服务。
+        assert!(!gate.try_begin());
+        gate.finish();
+        // 完成后允许下一次启动（失败回许可证页后用户重试）。
+        assert!(gate.try_begin());
+    }
 
     #[test]
     fn should_decide_startup_state_with_priority() {
