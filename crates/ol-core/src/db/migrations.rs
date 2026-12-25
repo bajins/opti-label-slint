@@ -2,7 +2,8 @@
 //!
 //! 核心逻辑：以 `schema_migrations.version` 为唯一版本源，逐版本在事务内执行 DDL，
 //! 成功后记录版本与应用时间。当前仅版本 1：按数据契约创建 11 张业务表（统一
-//! BaseEntity 审计列、唯一约束、外键级联），并仅在缺失时写入 6 条目标字段种子。
+//! BaseEntity 审计列、唯一约束、外键级联）；每次启动都会在事务内按编码补齐
+//! 缺失的 6 条目标字段种子，不覆盖已有字段的名称与启用状态。
 
 use rusqlite::{Connection, Transaction, params};
 
@@ -193,9 +194,10 @@ const FIELD_SEEDS: [(&str, &str); 6] = [
     ("sku_code", "SKU编码"),
 ];
 
-/// 执行所有未应用的迁移；已是最新版本时为无操作。
+/// 执行所有未应用的迁移，并按编码补齐缺失的内置目标字段种子。
 ///
 /// 形参 `conn`：已解锁 SQLCipher 的连接；迁移在单个事务内完成，失败自动回滚。
+/// 即使迁移已是最新版本，也会在独立事务内幂等补齐种子字段。
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
     conn.execute_batch(CREATE_MIGRATIONS_TABLE)
         .map_err(classify_sqlite)?;
@@ -206,11 +208,15 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
             |row| row.get(0),
         )
         .map_err(classify_sqlite)?;
+    let now = now_timestamp();
     if applied >= LATEST_VERSION {
+        // 迁移已是最新：仍按编码补齐被删除的内置字段，保持每次启动的修复语义。
+        let tx = conn.transaction().map_err(classify_sqlite)?;
+        seed_fields(&tx, &now)?;
+        tx.commit().map_err(classify_sqlite)?;
         return Ok(());
     }
 
-    let now = now_timestamp();
     let tx = conn.transaction().map_err(classify_sqlite)?;
     tx.execute_batch(MIGRATION_V1).map_err(classify_sqlite)?;
     seed_fields(&tx, &now)?;
@@ -225,7 +231,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
 
 /// 写入目标字段种子，逐行判断编码是否已存在，保证可重复执行不产生重复行。
 ///
-/// 形参 `tx`：版本 1 迁移事务；
+/// 形参 `tx`：迁移或启动补齐事务；
 /// 形参 `now`：审计时间文本，统一用作创建与更新时间。
 fn seed_fields(tx: &Transaction<'_>, now: &str) -> Result<(), DbError> {
     for (field_code, field_name) in FIELD_SEEDS {

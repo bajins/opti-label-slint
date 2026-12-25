@@ -3,7 +3,7 @@
 //! 核心逻辑：所有池连接在取得时先执行 `PRAGMA key` 解锁 SQLCipher，再启用外键、
 //! 忙等待与 `synchronous=NORMAL`；打开数据库前用临时直连做一次解密校验，
 //! 以区分「密钥错误/文件损坏」与普通 IO/SQLite 故障；迁移按 `schema_migrations`
-//! 版本号幂等推进，版本 1 建 11 张业务表并写入 6 条目标字段种子。
+//! 版本号幂等推进，版本 1 建 11 张业务表，每次启动按编码补齐 6 条目标字段种子。
 
 mod migrations;
 
@@ -466,7 +466,7 @@ mod tests {
         let mut conn = direct_connection(&path, "migrate-key");
 
         run_migrations(&mut conn).unwrap();
-        // 第二次执行必须为无操作且不重复写入种子。
+        // 第二次执行必须幂等：不重复写入种子，仅补齐缺失项。
         run_migrations(&mut conn).unwrap();
 
         let mut stmt = conn
@@ -530,6 +530,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(applied, 1);
+
+        drop(conn);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_restore_deleted_builtin_field_without_overwriting_custom_edits() {
+        let dir = temp_dir();
+        let path = dir.join("optilabel.db");
+        let mut conn = direct_connection(&path, "file-pass");
+        run_migrations(&mut conn).unwrap();
+
+        conn.execute(
+            "UPDATE ocr_label_field SET field_name = '自定义批号' WHERE field_code = 'qty'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM ocr_label_field WHERE field_code = 'lotno'", [])
+            .unwrap();
+
+        // 第二次启动：删除的内置字段恢复，用户改过的字段不被覆盖。
+        run_migrations(&mut conn).unwrap();
+        let lotno: String = conn
+            .query_row(
+                "SELECT field_name FROM ocr_label_field WHERE field_code = 'lotno'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let qty: String = conn
+            .query_row(
+                "SELECT field_name FROM ocr_label_field WHERE field_code = 'qty'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lotno, "批号");
+        assert_eq!(qty, "自定义批号");
 
         drop(conn);
         remove_temp_dir(&dir);
