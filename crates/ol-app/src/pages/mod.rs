@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ol_core::audit;
 use ol_core::error::AppError;
 use ol_core::model::{Role, User};
 use ol_ocr::events::OcrDoneEvent;
@@ -248,6 +249,24 @@ impl StartupController {
             *session = Some(Session { user: user.clone() });
         }
         shell::enter(self, &user);
+        // 进入主界面会先清理旧会话状态（含审计人），故在新会话清理完成后再登记当前用户。
+        audit::set_current_actor(&user.username);
+    }
+
+    /// 返回当前会话的审计人用户名：存在登录会话时取用户名，否则回落为 `"system"`。
+    ///
+    /// 后台任务在界面线程调用本方法捕获发起时的审计人，再经 `audit::with_actor` 带入工作线程。
+    pub(crate) fn audit_actor(&self) -> String {
+        self.context
+            .session
+            .read()
+            .ok()
+            .and_then(|session| {
+                session
+                    .as_ref()
+                    .map(|session| session.user.username.clone())
+            })
+            .unwrap_or_else(|| "system".to_owned())
     }
 
     /// 提交后台任务，并在界面线程轮询时把结果回调给 `on_done`。

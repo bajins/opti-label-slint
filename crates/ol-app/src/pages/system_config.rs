@@ -22,6 +22,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ol_core::audit;
 use ol_core::db::repo_printer_tpl::PrinterTplRepo;
 use ol_core::db::{DbError, DbPool};
 use ol_core::error::AppError;
@@ -1551,10 +1552,12 @@ fn start_archive_save(controller: &Rc<StartupController>, page: &SystemConfigPag
         complete_watch_op(controller, page);
         return;
     };
+    // 在界面线程捕获发起保存时的审计人：工作线程没有界面线程的线程局部上下文。
+    let actor = controller.audit_actor();
     let token = next_request_token();
     page.watch_token.set(token);
     controller.spawn_task(
-        move || service.set_archive_directory(Some(&archive_dir)),
+        move || audit::with_actor(&actor, || service.set_archive_directory(Some(&archive_dir))),
         move |controller, result| deliver_archive_save(controller, token, result),
     );
 }

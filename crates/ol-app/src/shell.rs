@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use image::{ImageFormat, RgbaImage};
+use ol_core::audit;
 use ol_core::error::AppError;
 use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{CloseAction, Role, User};
@@ -1088,6 +1089,8 @@ fn tick_countdown(controller: &Rc<StartupController>) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `window`：主窗口组件实例。
 fn clear_session_state(controller: &Rc<StartupController>, window: &AppWindow) {
+    // 会话结束即清空当前审计人：后续写库回落为 system，避免沿用上一个用户身份。
+    audit::clear_current_actor();
     // 先标记会话不活跃并丢弃旧事件（在代际推进前）：在途识别按开始时刻的代际登记，
     // 结束后即使晚到也不会进入下一次登录的 UI 队列。
     if let Some(services) = controller.context.ocr_services.get() {

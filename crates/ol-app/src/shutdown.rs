@@ -8,6 +8,7 @@
 use std::process;
 use std::sync::{Arc, OnceLock};
 
+use ol_core::audit;
 use tracing::{info, warn};
 
 use crate::context::AppContext;
@@ -37,7 +38,8 @@ pub fn shutdown(context: &AppContext) {
     }
     // 最后把 WAL 合并回主库：失败仅告警，WAL 残留时下次打开仍可自动恢复。
     checkpoint_wal(context);
-    // 后续会话审计清理（清空当前操作者）在进程退出前接入此处。
+    // 进程退出前清空当前操作者，避免残留身份参与退出阶段的审计写入。
+    audit::clear_current_actor();
 }
 
 /// 尝试执行 `PRAGMA wal_checkpoint(TRUNCATE)`；数据库未就绪或合并失败时只记录日志。
@@ -80,6 +82,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use ol_core::audit;
     use ol_core::config;
 
     use super::shutdown;
@@ -132,7 +135,11 @@ mod tests {
         context.watch.start(&dir).unwrap();
         assert!(context.watch.is_watching());
 
+        // 停机路径清理当前审计人：退出后读取回落为默认值。
+        audit::set_current_actor("alice");
+        assert_eq!(audit::current_actor(), "alice");
         shutdown(&context);
+        assert_eq!(audit::current_actor(), "system");
         assert!(!context.watch.is_watching());
         assert!(!context.ocr_services.get().unwrap().is_server_running());
 
