@@ -617,6 +617,12 @@ fn emit_text_run(
         return;
     }
     ops.push(Op::StartTextSection);
+    // 源 `PdfTextRenderer.writeTextToPdf` 在每个文本组件开头把虚线重置为实线
+    // （`setLineDashPattern({10000}, 0)`）；不重置会让粗体 FILL_STROKE 描边继承前一个
+    // 虚线边框的 dash 状态。
+    ops.push(Op::SetLineDashPattern {
+        dash: LineDashPattern::solid(),
+    });
     ops.push(Op::SetFillColor {
         col: color_of(color),
     });
@@ -794,9 +800,64 @@ fn draw_image(
 
 #[cfg(test)]
 mod tests {
-    use crate::fonts::FontId;
+    use printpdf::BuiltinFont;
+
+    use crate::fonts::test_support::{TempDir, config};
+    use crate::fonts::{FontId, FontRegistry};
+    use crate::text::{GlyphRun, TextLayout, TextLine, TextRunStyle};
 
     use super::*;
+
+    /// 构造使用未知字体面（必然回退 Courier）的合成文本布局。
+    ///
+    /// 形参 `bold`：是否粗体。
+    fn synthetic_layout(bold: bool) -> TextLayout {
+        TextLayout {
+            lines: vec![TextLine {
+                text: String::from("AB"),
+                x: 10.0,
+                y: 20.0,
+                width: 12.0,
+                glyphs: vec![
+                    GlyphRun {
+                        face: FontId(999),
+                        glyph_id: 1,
+                        x: 10.0,
+                        y: 32.0,
+                        font_size: 12.0,
+                    },
+                    GlyphRun {
+                        face: FontId(999),
+                        glyph_id: 2,
+                        x: 16.0,
+                        y: 32.0,
+                        font_size: 12.0,
+                    },
+                ],
+            }],
+            total_height: 12.0,
+            font_size: 12.0,
+            fonts: Vec::new(),
+            style: TextRunStyle {
+                bold,
+                italic: false,
+                underline: false,
+                rotate: 0,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                box_w: 100.0,
+                box_h: 50.0,
+                char_space: None,
+            },
+        }
+    }
+
+    /// 空字体注册表（文本走 Courier 回退）。
+    fn empty_fonts(label: &str) -> (TempDir, FontRegistry) {
+        let dir = TempDir::new(label);
+        let registry = FontRegistry::discover(&config(dir.path()));
+        (dir, registry)
+    }
 
     /// 普通文本矩阵：按旋转角（PDFBox `getRotateInstance(2π−r)` 左乘）。
     #[test]
@@ -899,7 +960,7 @@ mod tests {
     #[test]
     fn should_compute_glyph_offsets_from_pdf_widths() {
         let cached = CachedFont {
-            handle: PdfFontHandle::Builtin(printpdf::BuiltinFont::Courier),
+            handle: PdfFontHandle::Builtin(BuiltinFont::Courier),
             widths: None,
         };
         let first = GlyphRun {
@@ -923,5 +984,106 @@ mod tests {
         assert_eq!(glyph_offset(&cached, 10.0, 1.0, &glyphs, 0), 0.0);
         // 末字形固定 0。
         assert_eq!(glyph_offset(&cached, 10.0, 0.0, &glyphs, 1), 0.0);
+    }
+
+    /// 粗体文本前必须把虚线重置为实线：源在每个文本组件开头设置实线 dash，
+    /// 否则 FILL_STROKE 描边会继承前一个虚线边框的 dash 状态。
+    #[test]
+    fn should_reset_dash_before_bold_text_after_dashed_border() {
+        let (_dir, fonts) = empty_fonts("pdf-draw-dash");
+        let mut doc = PdfDocument::new("dash-reset");
+        let mut cache = FontCache::new();
+        let mut ops = Vec::new();
+        draw_item(
+            &mut doc,
+            &fonts,
+            &mut cache,
+            200.0,
+            &mut ops,
+            &DrawItem::Line {
+                from: (10.0, 10.0),
+                to: (190.0, 10.0),
+                stroke: StrokeStyle {
+                    width: 1.0,
+                    color: [0, 0, 0, 255],
+                    dash: Some(vec![2.0, 2.0]),
+                },
+            },
+        );
+        draw_item(
+            &mut doc,
+            &fonts,
+            &mut cache,
+            200.0,
+            &mut ops,
+            &DrawItem::Text {
+                layout: synthetic_layout(true),
+                color: [0, 0, 0, 255],
+            },
+        );
+        let mode_index = ops
+            .iter()
+            .position(|op| {
+                matches!(
+                    op,
+                    Op::SetTextRenderingMode {
+                        mode: TextRenderingMode::FillStroke
+                    }
+                )
+            })
+            .expect("粗体文本应设置 FILL_STROKE");
+        let dash = ops[..mode_index]
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                Op::SetLineDashPattern { dash } => Some(dash),
+                _ => None,
+            })
+            .expect("文本前应设置虚线模式");
+        assert!(
+            dash.pattern.is_empty(),
+            "粗体文本前应重置为实线，实际 {dash:?}"
+        );
+    }
+
+    /// 文本矩阵位移等于字形基线（y 翻转到 PDF 左下原点），Courier run 以字符文本输出。
+    #[test]
+    fn should_place_text_run_and_glyphs_at_layout_coordinates() {
+        let (_dir, fonts) = empty_fonts("pdf-draw-baseline");
+        let mut doc = PdfDocument::new("baseline");
+        let mut cache = FontCache::new();
+        let mut ops = Vec::new();
+        draw_item(
+            &mut doc,
+            &fonts,
+            &mut cache,
+            200.0,
+            &mut ops,
+            &DrawItem::Text {
+                layout: synthetic_layout(false),
+                color: [0, 0, 0, 255],
+            },
+        );
+        let matrix = ops
+            .iter()
+            .find_map(|op| match op {
+                Op::SetTextMatrix {
+                    matrix: TextMatrix::Raw(raw),
+                } => Some(*raw),
+                _ => None,
+            })
+            .expect("应设置文本矩阵");
+        assert_eq!(matrix, [1.0, 0.0, 0.0, 1.0, 10.0, 168.0]);
+        let items = ops
+            .iter()
+            .find_map(|op| match op {
+                Op::ShowText { items } => Some(items),
+                _ => None,
+            })
+            .expect("应输出文本项");
+        assert!(matches!(items.first(), Some(TextItem::Text(text)) if text == "A"));
+        assert!(
+            matches!(items.get(1), Some(TextItem::Offset(value)) if (*value - 100.0).abs() < 1e-4)
+        );
     }
 }

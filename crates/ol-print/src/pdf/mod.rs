@@ -19,8 +19,8 @@ mod summary;
 
 use lopdf::{Object, ObjectId};
 use ol_core::error::AppError;
-use printpdf::{Mm, PdfDocument, PdfPage, PdfSaveOptions, PdfWarnMsg};
-use tracing::debug;
+use printpdf::{Mm, PdfDocument, PdfPage, PdfParseErrorSeverity, PdfSaveOptions, PdfWarnMsg};
+use tracing::{debug, warn};
 
 use crate::fonts::FontRegistry;
 use crate::render::{POINTS_PER_MM, RenderPlan};
@@ -94,9 +94,7 @@ fn save_document(doc: &PdfDocument, rotations: &[i32]) -> Result<Vec<u8>, AppErr
     let options = PdfSaveOptions::default();
     let mut warnings: Vec<PdfWarnMsg> = Vec::new();
     let mut lopdf_doc = doc.to_lopdf_document(&options, &mut warnings);
-    if !warnings.is_empty() {
-        debug!(count = warnings.len(), "PDF 保存告警");
-    }
+    log_pdf_warnings(&warnings, "PDF 保存告警");
     // 页面对象按页码顺序（1 基）取对象号；缺失/类型异常时跳过该页旋转，不中断保存。
     let page_ids: Vec<ObjectId> = lopdf_doc.get_pages().into_values().collect();
     for (id, rotation) in page_ids.iter().zip(rotations.iter()) {
@@ -114,4 +112,24 @@ fn save_document(doc: &PdfDocument, rotations: &[i32]) -> Result<Vec<u8>, AppErr
         .save_to(&mut bytes)
         .map_err(|error| AppError::internal(format!("PDF 写入失败: {error}")))?;
     Ok(bytes)
+}
+
+/// 记录 printpdf 的保存/回读告警：错误/警告级用 `warn!`，纯进度信息降为 `debug!`。
+///
+/// 形参 `warnings`：printpdf 告警列表；
+/// 形参 `context`：日志上下文（保存或回读）。
+pub(crate) fn log_pdf_warnings(warnings: &[PdfWarnMsg], context: &str) {
+    let significant = warnings
+        .iter()
+        .filter(|warning| warning.severity != PdfParseErrorSeverity::Info)
+        .count();
+    if significant > 0 {
+        warn!(
+            significant,
+            total = warnings.len(),
+            "{context}：printpdf 报告问题"
+        );
+    } else if !warnings.is_empty() {
+        debug!(total = warnings.len(), "{context}");
+    }
 }

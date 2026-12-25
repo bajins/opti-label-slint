@@ -892,6 +892,45 @@ fn should_count_images_across_pages_once() {
     );
 }
 
+/// 90 度条码：码文字按源的旋转基线公式随条码方向绘制（不再是未旋转坐标）。
+#[test]
+fn should_rotate_barcode_text_like_source() {
+    let fixture = read_fixture();
+    let Some((_dir, registry, _primary)) = arial_registry(&fixture, false) else {
+        eprintln!("SKIP should_rotate_barcode_text_like_source: 缺少可用 Arial");
+        return;
+    };
+    let mut panel = minimal_panel();
+    panel.model_list = Some(vec![PrintModel {
+        classify: Some("barcode".to_owned()),
+        left: 10,
+        top: 20,
+        width: 20,
+        height: 20,
+        code_text: Some("ABC123".to_owned()),
+        code_format: Some("CODE_128".to_owned()),
+        code_width: 200,
+        code_height: 100,
+        code_text_size: 10,
+        rotate: 90,
+        ..PrintModel::default()
+    }]);
+    let plan = legacy_plan(&panel, &[PrintData::new()], &registry);
+    let barcode = plan.pages[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Barcode { text, .. } => Some(text),
+            _ => None,
+        })
+        .expect("应生成条码绘制项");
+    assert_eq!(barcode[0].style.rotate, 90, "码文字应随条码旋转");
+    assert!(!barcode[0].lines[0].glyphs.is_empty());
+    let summary = summarize(&render_pdf(&plan, &registry).expect("旋转条码 PDF")).expect("回读");
+    assert_eq!(summary.text_runs, 1);
+    assert_eq!(summary.images, 1);
+}
+
 /// 页面 /Rotate 与 plan 的 rotation 逐页一致（含非 90 整数倍）。
 #[test]
 fn should_write_page_rotation() {

@@ -34,6 +34,7 @@ use tracing::warn;
 use crate::barcode::BarcodeFormat;
 use crate::barcode::RenderedTextSegment;
 use crate::barcode::encode_matrix;
+use crate::barcode::normalize_rotation as normalize_barcode_rotation;
 use crate::barcode::render_barcode;
 use crate::barcode::render_matrix_image;
 use crate::barcode::resolve_text_font;
@@ -992,6 +993,7 @@ fn emit_barcode(
         context,
         model,
         text_size,
+        width_pt,
         height_pt,
     );
     items.push(DrawItem::Barcode {
@@ -1034,20 +1036,23 @@ fn barcode_text_size(code_text_size: i32, context: &ComponentContext<'_>) -> f32
     }
 }
 
-/// 把码文字段转换为绝对坐标的文本排版段。
+/// 把码文字段转换为绝对坐标的文本排版段（含 0/90/180/270 旋转）。
 ///
 /// 形参 `segments`：条码渲染产出的文字段（未旋转位图坐标）；
-/// 形参 `rect`：条码图像目标矩形；
+/// 形参 `rect`：条码图像目标矩形（旋转后尺寸；左下布局基准为 `rect.x/rect.y`）；
 /// 形参 `context`：绘制上下文；
-/// 形参 `model`：条码组件（提供 `qrCodeTextFont`）；
+/// 形参 `model`：条码组件（提供 `qrCodeTextFont` 与 `rotate`）；
 /// 形参 `text_size`：码文字号（pt）；
-/// 形参 `target_height_pt`：未旋转条码区高度（pt）。
+/// 形参 `target_width_pt`：未旋转条码区宽度（pt，源 `modelW`）；
+/// 形参 `target_height_pt`：未旋转条码区高度（pt，源 `modelH`）。
+#[allow(clippy::too_many_arguments)]
 fn barcode_text_layouts(
     segments: &[RenderedTextSegment],
     rect: RectPt,
     context: &ComponentContext<'_>,
     model: &PrintModel,
     text_size: f32,
+    target_width_pt: f32,
     target_height_pt: f32,
 ) -> Vec<TextLayout> {
     if segments.is_empty() {
@@ -1063,6 +1068,7 @@ fn barcode_text_layouts(
     if font_size <= 0.0 {
         return Vec::new();
     }
+    let rotate = normalize_barcode_rotation(model.rotate);
     let primary = resolve_text_font(context.fonts, model.qr_code_text_font.as_deref());
     segments
         .iter()
@@ -1076,6 +1082,7 @@ fn barcode_text_layouts(
                 page_h: rect.h.max(1.0),
                 align: TextAlign::Left,
                 valign: TextVAlign::Top,
+                // 先在未旋转文本空间排版，再按源旋转公式改写几何。
                 rotate: 0,
                 letter_spacing: 0.0,
                 underline: false,
@@ -1083,14 +1090,119 @@ fn barcode_text_layouts(
                 italic: false,
             };
             let mut layout = layout_text(&segment.text, &style, context.fonts, primary);
-            translate_layout(
+            place_barcode_text(
                 &mut layout,
-                rect.x + segment.x,
-                rect.y + segment.y - font_size,
+                rotate,
+                segment,
+                rect,
+                target_width_pt,
+                target_height_pt,
+                font_size,
             );
             layout
         })
         .collect()
+}
+
+/// 按源 `drawTextToContentStreamInPdf` 的旋转公式放置码文字段。
+///
+/// 源按旋转角计算段起点（左上原点基线）：
+/// - 0：`(x + tw, y + segment.y)`；
+/// - 90：`(x + 0.1·字号, y + tw)`；
+/// - 180：`(x + 区宽 − tw, y + 0.1·字号)`；
+/// - 270：`(x + 区高 + 0.9·字号, y − tw + 区宽)`。
+///
+/// 其中 `tw` 为段内对齐后的水平偏移（源 `translateWidth`），文本沿旋转方向按字形前进量
+/// 推进。本函数把排版结果的行/字形/盒几何改写成共享基线公式
+/// （[`crate::text::geometry::glyph_baseline`]）可反推出上述坐标的形式，光栅与 PDF 后端
+/// 只消费 `style.rotate`，不需要再针对条码特判。
+///
+/// 形参 `layout`：未旋转、已排版的单行文本（原地改写）；
+/// 形参 `rotate`：归一后的条码旋转角（0/90/180/270）；
+/// 形参 `segment`：文字段（提供对齐偏移 `x` 与基线 `y`）；
+/// 形参 `rect`：条码图像目标矩形（左上角为源 `modelX/modelY`）；
+/// 形参 `area_width`/`area_height`：未旋转条码区宽高（源 `modelW/modelH`）；
+/// 形参 `font_size`：码文字号（pt）。
+#[allow(clippy::too_many_arguments)]
+fn place_barcode_text(
+    layout: &mut TextLayout,
+    rotate: i32,
+    segment: &RenderedTextSegment,
+    rect: RectPt,
+    area_width: f32,
+    area_height: f32,
+    font_size: f32,
+) {
+    // 源对负的 translateWidth 钳到 0。
+    let tw = if segment.x.is_finite() {
+        segment.x.max(0.0)
+    } else {
+        0.0
+    };
+    let (tx, ty) = match rotate {
+        90 => (rect.x + font_size * 0.1, rect.y + tw),
+        180 => (rect.x + area_width - tw, rect.y + font_size * 0.1),
+        270 => (
+            rect.x + area_height + font_size * 0.9,
+            rect.y - tw + area_width,
+        ),
+        _ => (rect.x + tw, rect.y + segment.y),
+    };
+    for line in &mut layout.lines {
+        let line_start = line.x;
+        let prefixes: Vec<f32> = line
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.x - line_start)
+            .collect();
+        // 逐字形推进：0 向右、90 向下、180 向左、270 向上（左上原点屏幕坐标）。
+        for (glyph, advance) in line.glyphs.iter_mut().zip(prefixes) {
+            match rotate {
+                90 => {
+                    glyph.x = ty + advance;
+                    glyph.y = font_size;
+                }
+                180 => {
+                    glyph.x = advance;
+                    glyph.y = font_size;
+                }
+                270 => {
+                    glyph.x = advance;
+                    glyph.y = tx;
+                }
+                _ => {
+                    glyph.x = tx + advance;
+                    glyph.y = ty;
+                }
+            }
+        }
+        match rotate {
+            270 => {
+                line.x = 0.0;
+                line.y = tx - font_size;
+            }
+            90 | 180 => {
+                line.x = 0.0;
+                line.y = 0.0;
+            }
+            _ => {
+                line.x = tx;
+                line.y = ty - font_size;
+            }
+        }
+    }
+    layout.style.origin_x = 0.0;
+    layout.style.origin_y = 0.0;
+    layout.style.rotate = rotate;
+    match rotate {
+        90 => layout.style.box_w = tx + font_size,
+        180 => {
+            layout.style.box_w = tx;
+            layout.style.box_h = ty + font_size;
+        }
+        270 => layout.style.box_h = ty,
+        _ => {}
+    }
 }
 
 /// 组件是否需要数据绑定文本（动态类型 + 静态条码 + text/varText）。
@@ -1521,11 +1633,15 @@ fn divide_by_scale(value: f32, scale: i32) -> f32 {
 mod tests {
     use super::{
         LabelEmitMode, ellipse_commands, emit_label, emit_legacy_page, line_endpoints, page_number,
-        wave_commands,
+        place_barcode_text, wave_commands,
     };
+    use crate::barcode::{RenderedTextSegment, SegmentAlign};
+    use crate::fonts::FontId;
     use crate::fonts::{FontConfig, FontRegistry};
     use crate::render::graphics::build_plan_graphics;
     use crate::render::plan::{BorderType, DrawItem, RectPt, RenderInput};
+    use crate::text::geometry::glyph_baseline;
+    use crate::text::{GlyphRun, TextLayout, TextLine, TextRunStyle};
     use ol_core::print::context::PdfPrintContext;
     use ol_core::print::data::PrintData;
     use ol_core::print::model::{PrintAttribute, PrintModel, PrintPanel};
@@ -1580,6 +1696,90 @@ mod tests {
             .into_iter()
             .next()
             .map_or_else(Vec::new, |page| page.items)
+    }
+
+    /// 构造未旋转的单行码文字排版（字形前缀 0/6，基线 10）。
+    fn barcode_layout() -> TextLayout {
+        TextLayout {
+            lines: vec![TextLine {
+                text: String::from("AB"),
+                x: 0.0,
+                y: 0.0,
+                width: 12.0,
+                glyphs: vec![
+                    GlyphRun {
+                        face: FontId(0),
+                        glyph_id: 1,
+                        x: 0.0,
+                        y: 10.0,
+                        font_size: 10.0,
+                    },
+                    GlyphRun {
+                        face: FontId(0),
+                        glyph_id: 2,
+                        x: 6.0,
+                        y: 10.0,
+                        font_size: 10.0,
+                    },
+                ],
+            }],
+            total_height: 10.0,
+            font_size: 10.0,
+            fonts: Vec::new(),
+            style: TextRunStyle {
+                bold: false,
+                italic: false,
+                underline: false,
+                rotate: 0,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                box_w: f32::MAX,
+                box_h: 10.0,
+                char_space: None,
+            },
+        }
+    }
+
+    /// 码文字段按源 `drawTextToContentStreamInPdf` 的四种旋转放置：
+    /// 0 向右、90 向下、180 向左、270 向上；基线与源公式逐值一致。
+    #[test]
+    fn should_place_rotated_barcode_text_like_source() {
+        let segment = RenderedTextSegment {
+            text: String::from("AB"),
+            x: 12.0,
+            y: 30.0,
+            area_start_ratio: 0.0,
+            area_width_ratio: 1.0,
+            align: SegmentAlign::Center,
+        };
+        let rect = RectPt {
+            x: 10.0,
+            y: 20.0,
+            w: 60.0,
+            h: 40.0,
+        };
+        // (rotate, 首字形, 次字形)：区宽 50、区高 40、字号 10、tw 12。
+        for (rotate, first, second) in [
+            (0, (22.0, 50.0), (28.0, 50.0)),
+            (90, (11.0, 32.0), (11.0, 38.0)),
+            (180, (48.0, 21.0), (42.0, 21.0)),
+            (270, (59.0, 58.0), (59.0, 52.0)),
+        ] {
+            let mut layout = barcode_layout();
+            place_barcode_text(&mut layout, rotate, &segment, rect, 50.0, 40.0, 10.0);
+            assert_eq!(layout.style.rotate, rotate);
+            let line = &layout.lines[0];
+            assert_eq!(
+                glyph_baseline(&layout.style, line, &line.glyphs[0], rotate),
+                first,
+                "rotate {rotate} 首字形"
+            );
+            assert_eq!(
+                glyph_baseline(&layout.style, line, &line.glyphs[1], rotate),
+                second,
+                "rotate {rotate} 次字形"
+            );
+        }
     }
 
     #[test]

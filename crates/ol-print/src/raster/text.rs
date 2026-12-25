@@ -503,6 +503,20 @@ fn glyph_pixmap(mask: &MaskImage, color: Rgba) -> Option<Pixmap> {
 mod tests {
     use super::*;
 
+    /// 粗体+斜体：源 PDFBox `Matrix.rotate` 左乘，行向量下先旋转后剪切；90/270 与
+    /// 「先剪切后旋转」结果不同，必须按源顺序。
+    #[test]
+    fn should_compose_rotation_before_italic_shear_like_pdfbox() {
+        assert_eq!(glyph_transform(0, true), (1.0, 0.0, -0.25, 1.0));
+        // 180 时 R=-I 与剪切可交换，两种顺序一致。
+        assert_eq!(glyph_transform(180, true), (-1.0, 0.0, 0.25, -1.0));
+        // 90：K·R = [[-0.25, -1], [1, 0]]；旧顺序 R·K 为 [[0, -1], [1, -0.25]]。
+        assert_eq!(glyph_transform(90, true), (-0.25, 1.0, -1.0, 0.0));
+        assert_eq!(glyph_transform(270, true), (0.25, -1.0, 1.0, 0.0));
+        // 非斜体只旋转。
+        assert_eq!(glyph_transform(90, false), (0.0, 1.0, -1.0, 0.0));
+    }
+
     /// 掩膜膨胀：半径 0.7 时扩展一圈，alpha 以 max 传播。
     #[test]
     fn should_dilate_mask_for_bold_without_panicking() {

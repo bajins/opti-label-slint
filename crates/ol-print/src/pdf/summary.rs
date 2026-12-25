@@ -12,7 +12,8 @@
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use ol_core::error::AppError;
 use printpdf::{BuiltinFont, Op, PdfDocument, PdfFontHandle, PdfParseOptions};
-use tracing::debug;
+
+use super::log_pdf_warnings;
 
 /// PDF 文档结构摘要。
 #[derive(Debug, Clone, PartialEq)]
@@ -40,9 +41,7 @@ pub fn summarize(bytes: &[u8]) -> Result<PdfSummary, AppError> {
     let mut warnings = Vec::new();
     let parsed = PdfDocument::parse(bytes, &PdfParseOptions::default(), &mut warnings)
         .map_err(|error| AppError::internal(format!("PDF 解析失败: {error}")))?;
-    if !warnings.is_empty() {
-        debug!(count = warnings.len(), "PDF 回读告警");
-    }
+    log_pdf_warnings(&warnings, "PDF 回读告警");
     let loaded = Document::load_mem(bytes)
         .map_err(|error| AppError::internal(format!("PDF 结构读取失败: {error}")))?;
     let lopdf_pages = loaded.get_pages();
