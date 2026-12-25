@@ -294,6 +294,11 @@ export component AppWindow inherits Window {
     in-out property <string> startup-error-title: "启动失败";
     in-out property <string> startup-error-text;
 
+    // 启动期标题栏倒计时文本、可见性与级别（0 无、1 预警、2 危险）。
+    in property <string> startup-countdown-text;
+    in property <bool> startup-countdown-visible: false;
+    in property <int> startup-countdown-level: 0;
+
     // 许可证激活页状态。
     in-out property <string> license-fingerprint;
     in-out property <bool> license-copied: false;
@@ -365,6 +370,8 @@ export component AppWindow inherits Window {
     callback request-close();
     // 根轮询：回收后台任务结果并驱动通知过期，对所有页面持续生效。
     callback app-poll-tasks();
+    // 启动期倒计时每秒刷新。
+    callback startup-countdown-tick();
     // 标题栏拖动。
     callback drag();
     // 关闭行为选择：最小化到托盘。
@@ -439,12 +446,30 @@ export component AppWindow inherits Window {
         }
     }
 
+    // 启动期倒计时刷新：主界面由 Shell 自己的计时器负责，启动页由此处驱动。
+    Timer {
+        interval: 1000ms;
+        running: root.page != 10;
+        triggered => {
+            root.startup-countdown-tick();
+        }
+    }
+
     VerticalLayout {
         // 主界面使用自带 HeaderBar，启动期页面继续使用标题栏。
         if page != 10 : TitleBar {
             title: "图码通";
             pinned: root.pinned;
             maximized: root.maximized;
+
+            // 启动期倒计时：颜色分级与主界面顶栏一致（预警黄色、危险红色）。
+            if root.startup-countdown-visible : Text {
+                text: root.startup-countdown-text;
+                color: root.startup-countdown-level == 2 ? Theme.danger : (root.startup-countdown-level == 1 ? Theme.warning : Theme.muted);
+                font-size: Theme.font-size-md;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
 
             toggled-pin => {
                 root.toggled-pin();

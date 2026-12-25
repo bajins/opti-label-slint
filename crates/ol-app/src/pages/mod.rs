@@ -30,12 +30,14 @@ use std::time::Instant;
 
 use ol_core::audit;
 use ol_core::error::AppError;
+use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{Role, User};
 use ol_ocr::events::OcrDoneEvent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::app::{AppState, AppWindow, AppWindowUi, ToastItem, ToastState};
 use crate::context::{self, AppContext};
+use crate::countdown::{self, CountdownLevel};
 use crate::dialog::{DialogUiState, MessageSpec};
 use crate::image_preview::PreviewState;
 use crate::nav::PageId;
@@ -167,6 +169,8 @@ impl StartupController {
         if let Some(window) = self.window.upgrade() {
             let controller = Rc::clone(self);
             window.on_app_poll_tasks(move || controller.poll_tasks());
+            let controller = Rc::clone(self);
+            window.on_startup_countdown_tick(move || refresh_startup_countdown(&controller));
         }
         license::bind(self);
         db_setup::bind(self);
@@ -174,6 +178,8 @@ impl StartupController {
         developer::bind(self);
         shell::bind(self);
         shell::bind_dialogs(self);
+        // 绑定后立即刷新一次，避免启动页首秒空白。
+        refresh_startup_countdown(self);
     }
 
     /// 投递后台启动判定任务并立即返回；加载页保持显示，结果回到界面线程后由
@@ -400,6 +406,30 @@ impl StartupController {
         let new_generation = self.context.session_epoch.bump();
         self.pending_tasks.borrow_mut().reset(new_generation);
         new_generation
+    }
+}
+
+/// 刷新启动期标题栏倒计时文案、颜色级别与可见性。
+///
+/// 形参 `controller`：启动流控制器，提供窗口弱引用与授权校验器。
+fn refresh_startup_countdown(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    match countdown::header_countdown(
+        SystemClock.now_local(),
+        SystemClock.now_utc(),
+        &controller.context.license,
+    ) {
+        Some(countdown) => {
+            window.set_startup_countdown_text(countdown.text.into());
+            window.set_startup_countdown_level(countdown.level.index());
+            window.set_startup_countdown_visible(true);
+        }
+        None => {
+            window.set_startup_countdown_level(CountdownLevel::None.index());
+            window.set_startup_countdown_visible(false);
+        }
     }
 }
 
