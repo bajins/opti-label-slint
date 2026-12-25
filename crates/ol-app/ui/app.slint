@@ -17,8 +17,9 @@ import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
 import { ToastState } from "widgets/toast_host.slint";
 export { ToastState }
-import { DialogState } from "widgets/dialog_host.slint";
+import { DialogHost, DialogState } from "widgets/dialog_host.slint";
 export { DialogState }
+import { MessageDialog } from "dialogs/message_dialog.slint";
 import { TableColumn, TableCell, TableRow, TableMenuState } from "widgets/paginated_table.slint";
 export { TableColumn, TableCell, TableRow, TableMenuState }
 import { SupPageState, SupFormState } from "pages/sup.slint";
@@ -665,6 +666,15 @@ export component AppWindow inherits Window {
                 brand-double-clicked => {
                     root.brand-double-clicked();
                 }
+            }
+
+            // 启动期消息弹窗宿主：通用弹窗宿主只存在于主界面壳内，启动页（加载/许可证/
+            // 数据库配置）需要独立宿主展示启动失败等消息；只覆盖内容区，标题栏仍可交互。
+            if page != 10 && DialogState.kind == 1 : DialogHost {
+                width: parent.width;
+                height: parent.height;
+
+                MessageDialog { }
             }
 
             // 关闭行为选择弹窗（模态）：只覆盖内容区，标题栏始终可交互。

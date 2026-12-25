@@ -216,14 +216,7 @@ impl StartupController {
                 login::show(self);
             }
             Err(error) => {
-                shell::open_message(
-                    self,
-                    MessageSpec::error(
-                        "启动失败",
-                        format!("启动过程中发生异常，请重试或联系技术支持。\n{error}"),
-                    ),
-                    None,
-                );
+                shell::open_message(self, startup_failure_spec(&error), None);
                 license::show(self);
             }
         }
@@ -391,6 +384,16 @@ impl StartupController {
     }
 }
 
+/// 构造启动失败的错误弹窗规格；标题与正文文案与规格逐字一致。
+///
+/// 形参 `error`：后台启动任务返回的错误。
+fn startup_failure_spec(error: &AppError) -> MessageSpec {
+    MessageSpec::error(
+        "启动失败",
+        format!("启动过程中发生异常，请重试或联系技术支持。\n{error}"),
+    )
+}
+
 /// 后台启动判定：冷启动时重新校验授权，再依次检查数据库、启用管理员与服务装配。
 ///
 /// 形参 `context`：应用运行期上下文。
@@ -452,12 +455,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::config;
+    use ol_core::error::AppError;
 
     use super::db_setup::{DbSetupForm, initialize_database};
     use super::{
         prepare_services, prepare_startup, prepare_startup_after_license, reconcile_toast_model,
+        startup_failure_spec,
     };
     use crate::context::build_context;
+    use crate::dialog::MessageVariant;
     use crate::ports::FolderWatchPort;
     use crate::startup::StartupState;
 
@@ -574,6 +580,17 @@ mod tests {
 
         drop(context);
         remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_build_startup_failure_spec_with_spec_wording() {
+        let spec = startup_failure_spec(&AppError::internal("迁移失败"));
+        assert_eq!(spec.variant, MessageVariant::Error);
+        assert_eq!(spec.title, "启动失败");
+        assert_eq!(
+            spec.message,
+            "启动过程中发生异常，请重试或联系技术支持。\n迁移失败"
+        );
     }
 
     #[test]
