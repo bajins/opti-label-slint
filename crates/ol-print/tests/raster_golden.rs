@@ -507,6 +507,21 @@ fn text_rotated_case(registry: &FontRegistry, primary: FontId, rotate: i32) -> R
     make_plan(vec![text_item(layout)], 0)
 }
 
+/// 粗体 + 斜体 + 90/270 旋转文本用例（锁定 PDFBox 先旋转后剪切的矩阵顺序）。
+///
+/// 形参 `rotate`：旋转角（90 或 270）。
+fn text_bold_italic_rotated_case(
+    registry: &FontRegistry,
+    primary: FontId,
+    rotate: i32,
+) -> RenderPlan {
+    let mut style = text_style(rotate);
+    style.bold = true;
+    style.italic = true;
+    let layout = layout_text("BoldItalic", &style, registry, Some(primary));
+    make_plan(vec![text_item(layout)], 0)
+}
+
 /// 条码位图 + 码文字用例。
 fn barcode_case(registry: &FontRegistry, primary: FontId) -> RenderPlan {
     let image = RgbaImage::from_fn(8, 8, |x, _| {
@@ -592,6 +607,14 @@ fn should_match_raster_pixel_goldens() {
         cases.push((
             "text_rotate_270",
             text_rotated_case(registry, *primary, 270),
+        ));
+        cases.push((
+            "text_bold_italic_rotate_90",
+            text_bold_italic_rotated_case(registry, *primary, 90),
+        ));
+        cases.push((
+            "text_bold_italic_rotate_270",
+            text_bold_italic_rotated_case(registry, *primary, 270),
         ));
         cases.push(("barcode_image_text", barcode_case(registry, *primary)));
     } else {
@@ -958,6 +981,10 @@ fn should_skip_extreme_glyph_coordinates_without_panicking() {
         return;
     };
     let mut layout = layout_text("A", &text_style(0), &registry, Some(primary));
+    assert!(
+        layout.lines.iter().any(|line| !line.glyphs.is_empty()),
+        "极端坐标用例必须包含可绘制字形"
+    );
     for line in &mut layout.lines {
         for glyph in &mut line.glyphs {
             glyph.x = 1.0e20;

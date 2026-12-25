@@ -22,6 +22,8 @@
     "text_bold_italic_underline": "2c2b14b48ccb5f25d6a5009c46c01ff8fd646b2bb1b8698136aa43f1c7ee38da",
     "text_rotate_90": "4deeaab8cc9ea2497396fffbcffeca81a91b4dd8d25c3beaba3abe7c61869037",
     "text_rotate_270": "756fa466c9f9b6c584814cc1e589abfce70f2e340994f2a27d528a8de2a03b50",
+    "text_bold_italic_rotate_90": "d4c883cdc4bd5ff7d13e7f23e8d1ce0090210c513cb55c1a54c434c4937b23bb",
+    "text_bold_italic_rotate_270": "ab7b35f45999645f636bd0688802d326df7a34b2024126a8579a750b5e664e6f",
     "barcode_image_text": "6668643985ffa7cfaf0e7825ae50dd3ba5b7cbbd5b9c25a1ff0b597449bab9d5"
   }
 }

@@ -308,25 +308,14 @@ impl TextRasterizer {
             return;
         };
         let rotate = normalize_rotation(style.rotate);
-        let (cos, sin) = match rotate {
-            90 => (0.0, 1.0),
-            180 => (-1.0, 0.0),
-            270 => (0.0, -1.0),
-            _ => (1.0, 0.0),
-        };
-        let shear = if style.italic { ITALIC_SHEAR } else { 0.0 };
-        // 屏幕坐标（y 向下）下的仿射：先斜体剪切 x -= shear·y，再顺时针旋转。
-        let a = cos;
-        let b = sin;
-        let c = -(shear * cos + sin);
-        let d = cos - shear * sin;
+        let (a, b, c, d) = glyph_transform(rotate, style.italic);
         let gx = mask.x as f32 - baseline_px.0;
         let gy = mask.y as f32 - baseline_px.1;
         let tx = baseline_px.0 + a * gx + c * gy;
         let ty = baseline_px.1 + b * gx + d * gy;
         let transform = Transform::from_row(a, b, c, d, tx, ty);
         let paint = PixmapPaint {
-            quality: if rotate == 0 && shear == 0.0 {
+            quality: if rotate == 0 && !style.italic {
                 FilterQuality::Nearest
             } else {
                 FilterQuality::Bilinear
@@ -407,6 +396,30 @@ fn collect_fonts<'a>(layout: &'a TextLayout, assets: &mut Vec<&'a TextFont>) {
             assets.push(font);
         }
     }
+}
+
+/// 计算字形掩膜的 2D 仿射系数（旋转 + 斜体剪切）。
+///
+/// 源 `ReadFontsUtils.setMatrixFontBoldOrItalic` 对粗体+斜体先构造剪切矩阵，再调用
+/// PDFBox `Matrix.rotate`；该方法为左乘（行向量约定下先旋转、再剪切）。屏幕坐标为 y 向下，
+/// 剪切表现为 `x -= shear·y`。返回 `(a, b, c, d)`：`x' = a·x + c·y`、`y' = b·x + d·y`。
+///
+/// 形参 `rotate`：归一后的旋转角；`italic`：是否斜体。
+pub(crate) fn glyph_transform(rotate: i32, italic: bool) -> (f32, f32, f32, f32) {
+    let (cos, sin) = match rotate {
+        90 => (0.0, 1.0),
+        180 => (-1.0, 0.0),
+        270 => (0.0, -1.0),
+        _ => (1.0, 0.0),
+    };
+    let shear = if italic { ITALIC_SHEAR } else { 0.0 };
+    // 屏幕坐标（y 向下）下先顺时针旋转，再剪切 x -= shear·y（与 PDFBox 左乘同序）。
+    // 组合矩阵 K·R：K = [[1, -shear], [0, 1]]、R = [[cos, -sin], [sin, cos]]。
+    let a = cos - shear * sin;
+    let b = sin;
+    let c = -(sin + shear * cos);
+    let d = cos;
+    (a, b, c, d)
 }
 
 /// 归一旋转角：仅精确的 90/180/270 参与旋转，其余（含 360/450/负数）按 0 处理。
@@ -664,6 +677,20 @@ mod tests {
         assert_eq!(normalize_rotation(-90), 0);
         assert_eq!(normalize_rotation(450), 0);
         assert_eq!(normalize_rotation(45), 0);
+    }
+
+    /// 粗体+斜体：源 PDFBox `Matrix.rotate` 左乘，行向量下先旋转后剪切；90/270 与
+    /// 「先剪切后旋转」结果不同，必须按源顺序。
+    #[test]
+    fn should_compose_rotation_before_italic_shear_like_pdfbox() {
+        assert_eq!(glyph_transform(0, true), (1.0, 0.0, -0.25, 1.0));
+        // 180 时 R=-I 与剪切可交换，两种顺序一致。
+        assert_eq!(glyph_transform(180, true), (-1.0, 0.0, 0.25, -1.0));
+        // 90：K·R = [[-0.25, -1], [1, 0]]；旧顺序 R·K 为 [[0, -1], [1, -0.25]]。
+        assert_eq!(glyph_transform(90, true), (-0.25, 1.0, -1.0, 0.0));
+        assert_eq!(glyph_transform(270, true), (0.25, -1.0, 1.0, 0.0));
+        // 非斜体只旋转。
+        assert_eq!(glyph_transform(90, false), (0.0, 1.0, -1.0, 0.0));
     }
 
     /// 四种旋转的基线公式（与源 calculateRotatedCoords 推导值一致）。
