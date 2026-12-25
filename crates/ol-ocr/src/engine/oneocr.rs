@@ -221,21 +221,36 @@ fn windows_apps_candidates(tier: ModelTier, package_pattern: &str) -> Vec<PathBu
 
 /// 查询并缓存指定包名通配符的 Appx 安装目录，避免每次可用性检查都启动 PowerShell。
 ///
-/// 仅缓存非空结果：空结果通常来自查询超时、PowerShell 失败或组件暂缺，下次调用重新查询，
-/// 待组件安装完成后即可自动恢复可用性。
+/// 查询结果无条件缓存到进程结束（包括空列表，与源实现 `computeIfAbsent` 一致）：
+/// 组件缺失时不再每次识别都启动最长 10 秒的 PowerShell 探测，但组件安装完成后
+/// 需要重启应用才能探测到。
 ///
 /// 形参 `package_pattern`：Appx 包名通配符。
 fn appx_install_locations(package_pattern: &str) -> Vec<PathBuf> {
     static CACHE: OnceLock<Mutex<HashMap<String, Vec<PathBuf>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    cached_appx_locations(cache, package_pattern, query_appx_install_locations)
+}
+
+/// 读取或填充 Appx 安装目录缓存，无条件缓存查询结果（包括空列表）。
+///
+/// 空结果缓存到进程结束（与源实现 `computeIfAbsent` 语义一致），组件安装后需重启才能探测到；
+/// 缓存命中时不再执行 `query`。
+///
+/// 形参 `cache`：包名通配符到安装目录列表的缓存；
+/// 形参 `package_pattern`：Appx 包名通配符；
+/// 形参 `query`：缓存未命中时执行的安装目录查询。
+fn cached_appx_locations(
+    cache: &Mutex<HashMap<String, Vec<PathBuf>>>,
+    package_pattern: &str,
+    query: impl FnOnce(&str) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
     let cached = lock_unpoisoned(cache).get(package_pattern).cloned();
     if let Some(locations) = cached {
         return locations;
     }
-    let locations = query_appx_install_locations(package_pattern);
-    if !locations.is_empty() {
-        lock_unpoisoned(cache).insert(package_pattern.to_owned(), locations.clone());
-    }
+    let locations = query(package_pattern);
+    lock_unpoisoned(cache).insert(package_pattern.to_owned(), locations.clone());
     locations
 }
 
@@ -795,16 +810,17 @@ mod tests {
     use super::{
         AcquireError, EngineFactory, EnginePool, LineSample, MAX_RECOGNITION_LINE_COUNT,
         OneOcrHandle, OneOcrPool, absolute_normalized, accessible_native_dir, average_confidence,
-        blocks_from_samples, find_native_dir, first_valid_native_dir, has_required_files,
-        install_candidates, opaque_rgba8, package_pattern,
+        blocks_from_samples, cached_appx_locations, find_native_dir, first_valid_native_dir,
+        has_required_files, install_candidates, opaque_rgba8, package_pattern,
     };
     use image::{DynamicImage, Rgb, RgbImage, Rgba, RgbaImage};
     use ol_core::error::AppError;
     use ol_core::model::ModelTier;
     use ol_core::rule::block::OcrTextBlock;
     use oneocr_rs::{ImageInput, OcrEngine, OcrOptions};
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     /// 测试引擎：返回固定文本行，析构时计数。
     struct FakeHandle {
@@ -978,6 +994,23 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&data_dir).expect("清理临时目录");
+    }
+
+    #[test]
+    fn should_cache_empty_appx_locations() {
+        let cache = Mutex::new(HashMap::new());
+        let mut calls = 0;
+        let first = cached_appx_locations(&cache, "Pkg", |_| {
+            calls += 1;
+            Vec::new()
+        });
+        let second = cached_appx_locations(&cache, "Pkg", |_| {
+            calls += 1;
+            vec![PathBuf::from("ignored")]
+        });
+        assert!(first.is_empty());
+        assert!(second.is_empty());
+        assert_eq!(calls, 1, "空结果也必须缓存");
     }
 
     #[test]
