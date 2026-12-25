@@ -27,7 +27,7 @@ use ol_core::model::ocr::{OcrLog, OcrResult};
 use ol_core::service::ocr_image::{LoadedImage, OcrImageService};
 use ol_core::service::ocr_log::OcrLogService;
 use ol_ocr::events::{OcrDoneEvent, OcrEventSink};
-use ol_ocr::pipeline::OcrPipeline;
+use ol_ocr::pipeline::{OcrPipeline, RecognizeRun};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
@@ -44,7 +44,8 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 识别执行端口：把图片路径送入识别管线并返回完整结果。
 ///
-/// 管线内部已把异常折算为失败结果，故本端口不返回错误。
+/// 引擎故障、落库失败等普通识别失败已折算为失败结果（`Ok`）；模板匹配阶段的模板/
+/// 数据库异常以 `Err` 上浮，由传输层映射 500。
 pub trait OcrRecognizer: Send + Sync {
     /// 执行一次识别。
     ///
@@ -52,7 +53,7 @@ pub trait OcrRecognizer: Send + Sync {
     fn recognize<'a>(
         &'a self,
         image_path: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = OcrResult> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<OcrResult, AppError>> + Send + 'a>>;
 }
 
 /// 识别日志读取端口。
@@ -95,14 +96,19 @@ impl PipelineRecognizer {
 }
 
 impl OcrRecognizer for PipelineRecognizer {
-    /// 委托识别管线执行一次异步识别。
+    /// 委托识别管线执行一次异步识别，内部异常转为 `Err` 上浮。
     ///
     /// 形参 `image_path`：待识别图片路径。
     fn recognize<'a>(
         &'a self,
         image_path: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = OcrResult> + Send + 'a>> {
-        Box::pin(self.pipeline.recognize(image_path))
+    ) -> Pin<Box<dyn Future<Output = Result<OcrResult, AppError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.pipeline.recognize_run(image_path).await {
+                RecognizeRun::Completed(result) => Ok(result),
+                RecognizeRun::Internal { error, .. } => Err(error),
+            }
+        })
     }
 }
 

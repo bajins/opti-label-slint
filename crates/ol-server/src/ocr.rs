@@ -2,8 +2,9 @@
 //!
 //! 核心逻辑：识别接口先经图片端口归档、再交给识别管线，识别号在管线入口生成并落库，
 //! 最后按识别号回查日志构造 `OcrMessage`，与 WebSocket 推送共用同一消息结构；
-//! 识别失败仍返回 HTTP 200 + `ApiResult.ok`（`data.errorMessage` 承载原因），
-//! 与源控制器一致。错误统一折算为 `ApiResult`：业务错误保留错误码与文案，
+//! 引擎故障、落库失败等普通识别失败仍返回 HTTP 200 + `ApiResult.ok`
+//! （`data.errorMessage` 承载原因）；模板匹配阶段的模板/数据库内部异常按源项目语义
+//! 返回 HTTP 500 + `50000`。错误统一折算为 `ApiResult`：业务错误保留错误码与文案，
 //! 内部错误固定返回 500/`服务器内部错误`，诊断详情只写日志、不暴露给调用方。
 //! 设计意图：所有同步端口调用经阻塞线程池执行，避免数据库/磁盘 I/O 阻塞 tokio
 //! 工作线程；二进制图片直接下发原始字节，省去 Base64 约 33% 的膨胀。
@@ -112,7 +113,7 @@ async fn recognize(
     let images = Arc::clone(&state.images);
     let archived =
         run_blocking(move || Ok(images.archive_if_enabled(image_path.as_deref()))).await?;
-    let result = state.recognizer.recognize(archived).await;
+    let result = state.recognizer.recognize(archived).await?;
     let ocr_no = result.ocr_no.clone();
     let logs = Arc::clone(&state.logs);
     let log = run_blocking(move || logs.find_by_ocr_no(&ocr_no)).await?;

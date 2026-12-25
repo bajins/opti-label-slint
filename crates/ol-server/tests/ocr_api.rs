@@ -64,10 +64,25 @@ impl OcrRecognizer for FakeRecognizer {
     fn recognize<'a>(
         &'a self,
         image_path: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = OcrResult> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<OcrResult, AppError>> + Send + 'a>> {
         self.paths.lock().expect("识别路径锁").push(image_path);
         let result = self.result.clone();
-        Box::pin(async move { result })
+        Box::pin(async move { Ok(result) })
+    }
+}
+
+/// 恒定失败的假识别器：模拟模板/数据库异常逃逸到服务层。
+struct FailingRecognizer;
+
+impl OcrRecognizer for FailingRecognizer {
+    /// 立即返回内部错误（含敏感细节，验证响应不泄露）。
+    ///
+    /// 形参 `_image_path`：待识别图片路径（桩不使用）。
+    fn recognize<'a>(
+        &'a self,
+        _image_path: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<OcrResult, AppError>> + Send + 'a>> {
+        Box::pin(async { Err(AppError::internal("secret detail")) })
     }
 }
 
@@ -578,6 +593,28 @@ async fn should_map_internal_error_without_leaking_message() {
     assert_eq!(value["success"], false);
     assert_eq!(value["code"], 50000);
     assert_eq!(value["message"], "服务器内部错误");
+    assert!(!String::from_utf8_lossy(&bytes).contains("secret detail"));
+}
+
+#[tokio::test]
+async fn should_map_internal_recognition_error_to_http_500() {
+    let state = build_state(
+        Arc::new(FailingRecognizer),
+        Arc::new(FakeLogs::default()),
+        Arc::new(FakeImages::default()),
+    )
+    .0;
+    let (status, _headers, bytes) = send(
+        &router(state),
+        post_recognize(r#"{"imagePath":"C:/a.png"}"#),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let body = parse_json(&bytes);
+    assert_eq!(body["success"], false);
+    assert_eq!(body["code"], 50000);
+    assert_eq!(body["message"], "服务器内部错误");
     assert!(!String::from_utf8_lossy(&bytes).contains("secret detail"));
 }
 

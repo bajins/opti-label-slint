@@ -8,8 +8,9 @@
 //! 仅命中且提取到非空字段值时才落库与推送。
 //! 设计意图：所有外部依赖（模板、物料、日志、配置、引擎、条码、事件、时间源）经 trait
 //! 或函数注入，管线本身不依赖具体引擎与传输层；异步入口以信号量限制并发并用
-//! `spawn_blocking` 隔离秒级 native 识别，绝不阻塞 tokio 工作线程；任何阶段失败都折算为
-//! 失败结果、尽力落 FAILED 日志并发布事件，不向调用方抛出。
+//! `spawn_blocking` 隔离秒级 native 识别，绝不阻塞 tokio 工作线程；除模板匹配阶段的
+//! 模板/数据库异常以 [`RecognizeRun::Internal`] 上浮外，其余阶段失败都折算为失败结果、
+//! 尽力落 FAILED 日志并发布事件，不向调用方抛出。
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -415,6 +416,34 @@ impl BarcodeScan {
     }
 }
 
+/// 一次识别执行的产物：正常完成，或模板匹配阶段的内部异常。
+///
+/// `Internal` 表示模板池/供应商物料等数据库异常（源项目会让其逃逸到全局异常处理并返回
+/// 500）；管线已先按失败语义发布事件与 FAILED 日志，同时保留原始错误供传输层映射。
+pub enum RecognizeRun {
+    /// 正常完成；识别本身失败（引擎故障、落库失败）也归入此类，REST 仍返回 200。
+    Completed(OcrResult),
+    /// 模板匹配阶段内部异常：失败事件已发布，原始错误交由传输层处理。
+    Internal {
+        /// 已发布的失败识别结果，供 UI/日志与普通失败保持一致。
+        result: OcrResult,
+        /// 原始内部错误，传输层据此返回 500。
+        error: AppError,
+    },
+}
+
+impl RecognizeRun {
+    /// 取出识别结果；内部异常返回已发布的失败结果。
+    ///
+    /// 供只关心结果的 UI、文件夹监控等调用方使用，不感知内部异常类型。
+    pub fn into_result(self) -> OcrResult {
+        match self {
+            Self::Completed(result) => result,
+            Self::Internal { result, .. } => result,
+        }
+    }
+}
+
 impl OcrPipeline {
     /// 构造识别管线。
     ///
@@ -428,18 +457,34 @@ impl OcrPipeline {
         })
     }
 
-    /// 以指定图片路径执行一次异步识别（受并发信号量限制）。
+    /// 以指定图片路径执行一次异步识别，仅返回识别结果。
     ///
-    /// 信号量关闭/取消时发布 [`INTERRUPTED_ERROR`] 失败结果；阻塞识别经
-    /// `spawn_blocking` 执行，不占用 tokio 工作线程。
+    /// 供 UI、文件夹监控等只关心结果的调用方使用；内部异常已发布失败事件，此处按
+    /// [`RecognizeRun::into_result`] 折算，与普通失败结果不可区分。
     ///
     /// 形参 `image_path`：待识别图片路径；`None` 表示无路径（引擎将按空路径处理）。
     pub async fn recognize(self: &Arc<Self>, image_path: Option<String>) -> OcrResult {
+        self.recognize_run(image_path).await.into_result()
+    }
+
+    /// 以指定图片路径执行一次异步识别，区分正常完成与内部异常。
+    ///
+    /// 信号量关闭/取消时发布 [`INTERRUPTED_ERROR`] 失败结果并归为正常完成；阻塞识别经
+    /// `spawn_blocking` 执行，不占用 tokio 工作线程；模板匹配阶段的模板/数据库异常先发布
+    /// 失败事件，再以 [`RecognizeRun::Internal`] 上浮，供传输层映射 500。
+    ///
+    /// 形参 `image_path`：待识别图片路径；`None` 表示无路径（引擎将按空路径处理）。
+    pub async fn recognize_run(self: &Arc<Self>, image_path: Option<String>) -> RecognizeRun {
         let ocr_no = self.new_ocr_no();
         let permit = match Arc::clone(&self.semaphore).acquire_owned().await {
             Ok(permit) => permit,
             Err(_) => {
-                return self.publish_failure(image_path, String::new(), INTERRUPTED_ERROR, ocr_no);
+                return RecognizeRun::Completed(self.publish_failure(
+                    image_path,
+                    String::new(),
+                    INTERRUPTED_ERROR,
+                    ocr_no,
+                ));
             }
         };
         let pipeline = Arc::clone(self);
@@ -450,26 +495,29 @@ impl OcrPipeline {
         })
         .await
         {
-            Ok(result) => result,
+            Ok(run) => run,
             Err(error) => {
                 // JoinError 仅覆盖任务 panic/取消，属于罕见路径；识别号与原路径已提前克隆。
                 warn!("OCR 识别任务异常结束: {error}");
-                self.publish_failure(
+                RecognizeRun::Completed(self.publish_failure(
                     path_for_join,
                     String::new(),
                     TASK_FAILED_ERROR,
                     ocr_no_for_join,
-                )
+                ))
             }
         }
     }
 
     /// 同步执行一次识别（测试/文件夹监控等非异步调用方使用）。
     ///
+    /// 内部异常同样折算为失败结果，不向调用方抛出。
+    ///
     /// 形参 `image_path`：待识别图片路径；`None` 表示无路径。
     pub fn recognize_blocking(&self, image_path: Option<String>) -> OcrResult {
         let ocr_no = self.new_ocr_no();
         self.recognize_blocking_with_ocr_no(image_path, ocr_no)
+            .into_result()
     }
 
     /// 以手工扫码内容执行异步模板匹配（不受识别信号量限制）。
@@ -658,13 +706,17 @@ impl OcrPipeline {
         image_path: Option<String>,
         ocr_no: String,
         permit: OwnedSemaphorePermit,
-    ) -> OcrResult {
-        let result = self.recognize_blocking_with_ocr_no(image_path, ocr_no);
+    ) -> RecognizeRun {
+        let run = self.recognize_blocking_with_ocr_no(image_path, ocr_no);
         drop(permit);
-        result
+        run
     }
 
     /// 同步识别核心：条码前置并行、OCR 主识别、模板匹配、落库与事件发布。
+    ///
+    /// 引擎故障、落库失败折算为已发布的失败结果并归为 [`RecognizeRun::Completed`]；
+    /// 模板匹配阶段的模板/数据库异常先发布失败事件，再以 [`RecognizeRun::Internal`]
+    /// 携带原始错误上浮。
     ///
     /// 形参 `image_path`：待识别图片路径；
     /// 形参 `ocr_no`：本次识别号（贯穿成功/失败/落库全路径）。
@@ -672,7 +724,7 @@ impl OcrPipeline {
         &self,
         image_path: Option<String>,
         ocr_no: String,
-    ) -> OcrResult {
+    ) -> RecognizeRun {
         // 解析引擎前登记会话归属：即使后续失败发布，也按识别开始时的会话代际入队。
         // 本函数所有退出路径要么发布失败事件要么发布成功事件，无需撤销登记。
         self.deps.events.begin_recognition(&ocr_no);
@@ -693,7 +745,12 @@ impl OcrPipeline {
                 // OCR 失败：先等待条码任务结束（丢弃结果），再发布失败事件。
                 warn!("OCR 识别失败: {error}");
                 let _ = barcode_rx.recv_timeout(self.deps.barcode_join_timeout);
-                return self.publish_failure(image_path, String::new(), error.to_string(), ocr_no);
+                return RecognizeRun::Completed(self.publish_failure(
+                    image_path,
+                    String::new(),
+                    error.to_string(),
+                    ocr_no,
+                ));
             }
         };
         let mut lines: Vec<&str> = Vec::with_capacity(blocks.len());
@@ -720,8 +777,11 @@ impl OcrPipeline {
         ) {
             Ok(result) => result,
             Err(error) => {
+                // 模板池/物料查询等数据库异常：Java 侧会逃逸到全局异常处理，故先按原语义
+                // 发布失败事件与 FAILED 日志，再把原始错误交给传输层映射 500。
                 warn!("模板匹配失败: {error}");
-                return self.publish_failure(image_path, ocr_text, error.to_string(), ocr_no);
+                let result = self.publish_failure(image_path, ocr_text, error.to_string(), ocr_no);
+                return RecognizeRun::Internal { result, error };
             }
         };
         match self.persist_record(&result) {
@@ -730,11 +790,16 @@ impl OcrPipeline {
                     log: Some(log),
                     result: result.clone(),
                 });
-                result
+                RecognizeRun::Completed(result)
             }
             Err(error) => {
                 warn!("识别记录落库失败: {error}");
-                self.publish_failure(image_path, ocr_text, PERSIST_FAILED_ERROR, ocr_no)
+                RecognizeRun::Completed(self.publish_failure(
+                    image_path,
+                    ocr_text,
+                    PERSIST_FAILED_ERROR,
+                    ocr_no,
+                ))
             }
         }
     }
@@ -1196,8 +1261,8 @@ mod tests {
 
     use super::{
         DefaultEngineRouter, INTERRUPTED_ERROR, MtrlLookup, OcrConfigPort, OcrDependencies,
-        OcrEngineRouter, OcrLogStore, OcrPipeline, PERSIST_FAILED_ERROR, TASK_FAILED_ERROR,
-        TemplateCatalog,
+        OcrEngineRouter, OcrLogStore, OcrPipeline, PERSIST_FAILED_ERROR, RecognizeRun,
+        TASK_FAILED_ERROR, TemplateCatalog,
     };
     use crate::engine::{BarcodeScannerBackend, EngineSelection, OneOcrPool, PaddlePool};
     use crate::events::{OcrDoneEvent, OcrEventSink};
@@ -1212,6 +1277,16 @@ mod tests {
         /// 返回固定模板池。
         fn find_enabled(&self) -> Result<Arc<Vec<OcrLabelTpl>>, AppError> {
             Ok(Arc::new(self.templates.clone()))
+        }
+    }
+
+    /// 测试模板池：读取失败，模拟模板/数据库异常。
+    struct FailingCatalog;
+
+    impl TemplateCatalog for FailingCatalog {
+        /// 恒定返回内部错误。
+        fn find_enabled(&self) -> Result<Arc<Vec<OcrLabelTpl>>, AppError> {
+            Err(AppError::internal("模板库读取失败"))
         }
     }
 
@@ -2132,6 +2207,56 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(events[0].log.is_some());
         assert_eq!(events[0].result.error_message.as_deref(), Some("引擎故障"));
+    }
+
+    #[test]
+    fn should_publish_failure_then_return_internal_when_template_matching_fails() {
+        let sink = Arc::new(RecordingSink::new());
+        let logs = Arc::new(FakeLogStore::new());
+        let pipeline = OcrPipeline::new(OcrDependencies {
+            templates: Arc::new(FailingCatalog),
+            mtrl: Arc::new(FakeMtrl::new(Vec::new())),
+            logs: logs.clone(),
+            config: Arc::new(FakeConfig::paddle()),
+            engine: Arc::new(FakeRouter::new(RouterOutcome::Blocks(Vec::new()))),
+            barcode: Arc::new(FakeBarcode::new(Vec::new())),
+            events: sink.clone(),
+            clock: fixed_clock(),
+            tz: JavaTz {
+                offset_seconds: 8 * 3600,
+            },
+            actor: "tester".to_owned(),
+            barcode_join_timeout: Duration::from_secs(5),
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let run = runtime.block_on(pipeline.recognize_run(Some("C:/fake/label.png".to_owned())));
+
+        // 模板库异常：先发布失败事件，再把异常交由传输层判定（不再吞成普通失败）。
+        match run {
+            RecognizeRun::Internal { result, error } => {
+                assert!(result.is_failed());
+                assert_eq!(result.error_message.as_deref(), Some("模板库读取失败"));
+                assert_eq!(result.image_path.as_deref(), Some("C:/fake/label.png"));
+                assert_eq!(error, AppError::internal("模板库读取失败"));
+            }
+            RecognizeRun::Completed(_) => panic!("模板库异常应返回 Internal 而非 Completed"),
+        }
+        let events = sink.events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].result.is_failed());
+        let stored = logs.logs();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].status, LogStatus::Failed);
+
+        // UI/监控入口沿用包装方法：同样得到失败结果，不感知内部异常类型。
+        let result = runtime.block_on(pipeline.recognize(None));
+        assert!(result.is_failed());
+        assert_eq!(result.error_message.as_deref(), Some("模板库读取失败"));
+        assert_eq!(sink.events().len(), 2);
     }
 
     #[test]
