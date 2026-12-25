@@ -15,6 +15,7 @@
 
 use image::{Rgba, RgbaImage};
 use ol_core::error::AppError;
+use ol_core::javacompat::str::java_is_blank;
 use tracing::warn;
 
 use super::encode::{
@@ -334,10 +335,7 @@ fn measure_text(fonts: &FontRegistry, primary: Option<FontId>, text: &str, font_
 /// 形参 `fonts`：字体注册表；`text_font`：模板 `qrCodeTextFont` 原值。
 pub(crate) fn resolve_text_font(fonts: &FontRegistry, text_font: Option<&str>) -> Option<FontId> {
     let name = text_font.filter(|name| {
-        !name.is_empty()
-            && !ol_core::javacompat::str::java_is_blank(name)
-            && *name != "null"
-            && *name != "undefined"
+        !name.is_empty() && !java_is_blank(name) && *name != "null" && *name != "undefined"
     });
     match name {
         Some(name) => fonts.resolve(name),

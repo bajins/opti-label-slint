@@ -77,9 +77,15 @@ pub fn render_preview(
 
 /// 光栅化 plan 首页；空计划补一张白底单页。
 ///
+/// 先截断到首页再交给 [`render_plan`]：该后端会把传入计划的每一页都光栅化并同时持有
+/// 全部页面图像，多页预览若直接渲染会按页数累积内存与耗时（后续页的图片复制、页缓冲
+/// 与字形栅格化都不应发生在预览首页）。
+///
 /// 形参 `plan`：渲染计划（可能没有页面）；
 /// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96。
 fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppError> {
+    // 只保留首页；truncate 同时释放后续页的绘制项（图片/文本等）。
+    plan.pages.truncate(1);
     if plan.pages.is_empty() {
         plan.pages.push(PagePlan {
             items: Vec::new(),
@@ -100,7 +106,9 @@ fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppErr
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_PREVIEW_DPI, first_page_image};
-    use crate::render::plan::{CoordinateMode, RenderPlan};
+    use crate::render::DrawItem;
+    use crate::render::plan::{CoordinateMode, PagePlan, RectPt, RenderPlan};
+    use image::{Rgba, RgbaImage};
 
     /// 空计划应补一张白底单页，尺寸按 plan 页尺寸与预览 DPI 换算。
     #[test]
@@ -115,6 +123,56 @@ mod tests {
         assert_eq!(image.dimensions(), (100, 50));
         assert!(image.pixels().all(|pixel| pixel.0 == [255, 255, 255, 255]));
         assert_eq!(plan.pages.len(), 1, "空计划应补一张占位页");
+    }
+
+    /// 多页计划只光栅化首页：后续页若被渲染，会复制其大图并额外分配页缓冲。
+    #[test]
+    fn should_rasterize_only_first_page() {
+        // 2,048² RGBA 大图（16 MiB）：若第二页被渲染，render_plan 会为其做预乘复制并
+        // 分配第二张页图；截断后第二页绘制项在光栅化前即被释放。
+        let large = RgbaImage::from_pixel(2048, 2048, Rgba([255, 0, 0, 255]));
+        let mut plan = RenderPlan {
+            mode: CoordinateMode::Graphics,
+            page_width_pt: 100.0,
+            page_height_pt: 100.0,
+            pages: vec![
+                PagePlan {
+                    items: vec![DrawItem::Rect {
+                        rect: RectPt {
+                            x: 10.0,
+                            y: 10.0,
+                            w: 10.0,
+                            h: 10.0,
+                        },
+                        fill: Some([0, 0, 0, 255]),
+                        stroke: None,
+                        radius: 0.0,
+                    }],
+                    rotation: 0,
+                },
+                PagePlan {
+                    items: vec![DrawItem::Image {
+                        rect: RectPt {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 100.0,
+                            h: 100.0,
+                        },
+                        image: large,
+                    }],
+                    rotation: 90,
+                },
+            ],
+        };
+        let image = first_page_image(&mut plan, 72.0).expect("首页应渲染成功");
+        assert_eq!(image.dimensions(), (100, 100));
+        assert_eq!(image.get_pixel(15, 15).0, [0, 0, 0, 255], "首页矩形应绘制");
+        assert_eq!(
+            image.get_pixel(90, 90).0,
+            [255, 255, 255, 255],
+            "第二页红色大图不得进入预览"
+        );
+        assert_eq!(plan.pages.len(), 1, "预览必须在光栅化前截断到首页");
     }
 
     /// DPI 非正或非有限时按源预览默认 96 处理。
