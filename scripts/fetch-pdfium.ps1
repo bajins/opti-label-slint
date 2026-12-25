@@ -5,6 +5,7 @@
   从 bblanchon/pdfium-binaries 下载与 pdfium-render 0.9.8 计划分发版本对齐的
   Chromium 8179 Windows x64 构建，解压后把 pdfium.dll 放到 data\pdfium。
   data\ 已在 .gitignore 中；脚本只用于本机开发，不参与构建与发布。
+  下载 URL 未在本仓库自动化验证，首次使用请确认网络可达与版本存在。
   脚本兼容 Windows PowerShell 5.1（依赖系统自带 tar.exe 解压 tgz）。
 .PARAMETER Version
   pdfium-binaries 的 Chromium 版本标签，默认 8179。

@@ -6,13 +6,15 @@
 //! `FPDF_DestroyLibrary` 或卸载 DLL。
 //!
 //! 绑定失败（目录不存在、架构不匹配、缺少导出符号等）统一返回
-//! `pdfium 动态库未找到: {path}` 内部错误，底层原因写入日志；不 panic。
+//! `pdfium 动态库未找到: {path}` 内部错误，底层原因写入日志；若 pdfium-render 的进程级
+//! 绑定已被本进程其它代码初始化（无法取得其绑定所有权），返回
+//! `PDF 渲染失败: pdfium 动态库已由其他代码初始化`，避免误报缺库；不 panic。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use ol_core::error::AppError;
-use pdfium_render::prelude::Pdfium;
+use pdfium_render::prelude::{Pdfium, PdfiumError};
 use tracing::{debug, warn};
 
 /// 进程级 pdfium 实例（首次成功绑定后复用）。
@@ -49,7 +51,7 @@ pub(crate) fn bind(dir: Option<&Path>) -> Result<&'static Pdfium, AppError> {
         Ok(bindings) => bindings,
         Err(error) => {
             warn!("pdfium 动态库绑定失败（{}）：{error}", path.display());
-            return Err(missing_library(&path));
+            return Err(bind_error(&error, &path));
         }
     };
     let instance = Pdfium::new(bindings);
@@ -65,6 +67,21 @@ pub(crate) fn bind(dir: Option<&Path>) -> Result<&'static Pdfium, AppError> {
 /// 形参 `path`：尝试加载的动态库路径。
 fn missing_library(path: &Path) -> AppError {
     AppError::internal(format!("pdfium 动态库未找到: {}", path.display()))
+}
+
+/// 把绑定错误映射为对调用方有意义的错误。
+///
+/// pdfium-render 的全局绑定若已被本进程其它代码初始化，`bind_to_library` 返回
+/// `PdfiumLibraryBindingsAlreadyInitialized` 且无法取回已有绑定，此时不应误报缺库。
+///
+/// 形参 `error`：`bind_to_library` 返回的错误；
+/// 形参 `path`：本次尝试加载的动态库路径。
+fn bind_error(error: &PdfiumError, path: &Path) -> AppError {
+    if matches!(error, PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) {
+        AppError::internal("PDF 渲染失败: pdfium 动态库已由其他代码初始化")
+    } else {
+        missing_library(path)
+    }
 }
 
 #[cfg(test)]
@@ -87,6 +104,16 @@ mod tests {
         assert_eq!(
             missing_library(&path).to_string(),
             format!("pdfium 动态库未找到: {}", path.display())
+        );
+    }
+
+    /// 全局绑定已被其它代码初始化时给出明确冲突错误，而非误报缺库。
+    #[test]
+    fn should_report_external_binding_conflict() {
+        let path = Path::new("C:/optilabel/pdfium").join("pdfium.dll");
+        assert_eq!(
+            bind_error(&PdfiumError::PdfiumLibraryBindingsAlreadyInitialized, &path),
+            AppError::internal("PDF 渲染失败: pdfium 动态库已由其他代码初始化")
         );
     }
 }

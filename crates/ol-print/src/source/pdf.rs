@@ -102,7 +102,8 @@ fn ensure_page_count(page_count: i32) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 计算页面目标像素尺寸：`round(pt × dpi / 72)`，至少 1 像素；超限返回错误。
+/// 计算页面目标像素尺寸：`round(pt × dpi / 72)` 后至少 1 像素（极小页面钳到 1×1）；
+/// 超出 `i32` 或像素数上限返回错误。
 ///
 /// 形参 `width_pt`/`height_pt`：pdfium 报告的页面尺寸（pt）；
 /// 形参 `dpi`：已归一化的目标 DPI。
@@ -112,8 +113,12 @@ fn page_pixels(width_pt: f32, height_pt: f32, dpi: f32) -> Result<(i32, i32), Ap
             "页面尺寸非法：{width_pt}×{height_pt} pt"
         )));
     }
-    let width = (f64::from(width_pt) * f64::from(dpi) / 72.0).round();
-    let height = (f64::from(height_pt) * f64::from(dpi) / 72.0).round();
+    let width = (f64::from(width_pt) * f64::from(dpi) / 72.0)
+        .round()
+        .max(1.0);
+    let height = (f64::from(height_pt) * f64::from(dpi) / 72.0)
+        .round()
+        .max(1.0);
     let max = f64::from(i32::MAX);
     if !(1.0..=max).contains(&width) || !(1.0..=max).contains(&height) {
         return Err(render_error(format!(
@@ -174,6 +179,11 @@ mod tests {
         assert_eq!(
             page_pixels(200.0, 100.0, 144.0).expect("144 DPI"),
             (400, 200)
+        );
+        // 极小页面四舍五入为 0 时钳到 1 像素，不报错。
+        assert_eq!(
+            page_pixels(0.1, 0.1, 72.0).expect("极小页面钳到 1 像素"),
+            (1, 1)
         );
         assert!(page_pixels(0.0, 100.0, 96.0).is_err());
         assert!(page_pixels(f32::NAN, 100.0, 96.0).is_err());

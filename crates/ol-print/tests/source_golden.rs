@@ -10,11 +10,14 @@
 
 use std::env;
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use image::RgbaImage;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use ol_core::error::AppError;
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::pdf::render_pdf;
@@ -317,6 +320,20 @@ fn should_render_svg_shapes_and_text_semantics() {
         "缩放后矩形内部仍应为红色：{scaled_pixel:?}"
     );
 
+    // 非等比拉伸：120×60 → 240×60 只拉伸 X，矩形 Y 范围仍为 8..28pt。
+    let stretched = rasterize_svg(SVG_RECT.as_bytes(), 240, 60).expect("非等比拉伸");
+    assert_eq!(stretched.dimensions(), (240, 60));
+    let stretched_pixel = stretched.get_pixel(40, 18).0;
+    assert!(
+        stretched_pixel[0] > 200 && stretched_pixel[1] < 80,
+        "X 拉伸后矩形内部应为红色：{stretched_pixel:?}"
+    );
+    assert_eq!(
+        stretched.get_pixel(40, 40).0,
+        [255, 255, 255, 255],
+        "Y 方向不应拉伸"
+    );
+
     // 确定性：同一输入两次渲染逐字节一致。
     let again = rasterize_svg(SVG_RECT.as_bytes(), SVG_WIDTH, SVG_HEIGHT).expect("重复渲染");
     assert_eq!(again.as_raw(), image.as_raw());
@@ -331,6 +348,62 @@ fn should_render_svg_shapes_and_text_semantics() {
     } else {
         eprintln!("SKIP SVG 文字语义断言：缺少 Arial");
     }
+}
+
+/// 1×1 红色 PNG 字节（data URI 与本地文件 href 用例共用）。
+fn red_png() -> Vec<u8> {
+    let image = RgbaImage::from_pixel(1, 1, Rgba([220, 20, 20, 255]));
+    let mut bytes = Vec::new();
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .expect("编码 PNG");
+    bytes
+}
+
+/// `<image>` 的 data URI 可正常渲染（唯一允许的图片 href 形式）。
+#[test]
+fn should_resolve_data_uri_image() {
+    let uri = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(red_png())
+    );
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="60" height="40"><image xlink:href="{uri}" x="10" y="10" width="40" height="20"/></svg>"##
+    );
+    let image = rasterize_svg(svg.as_bytes(), 60, 40).expect("data URI 渲染");
+    assert_eq!(image.get_pixel(5, 5).0, [255, 255, 255, 255], "画布白底");
+    let pixel = image.get_pixel(30, 20).0;
+    assert!(
+        pixel[0] > 180 && pixel[1] < 80,
+        "data URI 图片应渲染为红色：{pixel:?}"
+    );
+}
+
+/// 本地文件 href 被阻止：不读取 SVG 给出的任意路径（纯函数与安全边界）。
+#[test]
+fn should_block_local_file_image_href() {
+    let dir = TempDir::new("href");
+    let png = dir.path.join("blocked.png");
+    fs::write(&png, red_png()).expect("写入本地 PNG");
+    // 先确认该文件本身可解码；若允许读取，图片区域会被染成红色。
+    let decoded = image::load_from_memory(&fs::read(&png).expect("读取 PNG")).expect("解码 PNG");
+    assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0, [220, 20, 20, 255]);
+
+    let href = png.to_string_lossy();
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="60" height="40"><image xlink:href="{href}" x="10" y="10" width="40" height="20"/></svg>"##
+    );
+    let image = rasterize_svg(svg.as_bytes(), 60, 40).expect("本地 href 渲染");
+    let pixel = image.get_pixel(30, 20).0;
+    assert_eq!(
+        pixel,
+        [255, 255, 255, 255],
+        "本地文件 href 必须被阻止：{pixel:?}"
+    );
+    assert!(
+        image.pixels().all(|pixel| pixel.0 == [255, 255, 255, 255]),
+        "阻止 href 后画布应保持全白"
+    );
 }
 
 /// 无效 SVG（坏 XML/非 UTF-8）返回 `SVG 解析失败: {msg}` 内部错误，不 panic。

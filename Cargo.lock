@@ -5140,6 +5140,7 @@ name = "ol-print"
 version = "1.0.0"
 dependencies = [
  "barcoders",
+ "base64 0.23.1",
  "chrono",
  "cosmic-text",
  "fontdb 0.23.0",

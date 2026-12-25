@@ -4,6 +4,9 @@
 //! 拉伸到调用方请求的像素尺寸：两轴独立缩放，宽高比不一致时拉伸而非留白。
 //! 文字由系统字体库解析（`usvg::FontdbResolver::system`，惰性加载一次并在进程内复用，
 //! 与源 SVG Salamander 使用系统字体一致）；字体缺失时 `<text>` 不渲染，不报错。
+//! 图片 `<image>` 只允许 `data:` URI：`resolve_string` 恒返回 `None`，不读取 SVG 给出的
+//! 本地文件路径、不发网络请求（源 SVG Salamander 在流式加载下忽略相对 href，但允许绝对
+//! `file:`/http(s) href，属于需要签收的差异，见 parity）。
 //!
 //! 目标尺寸上限 10000×10000（单图最多 1 亿像素），零尺寸或超限返回 `SVG 渲染失败`；
 //! 解析错误返回 `SVG 解析失败: {msg}`；任何路径都不 panic。
@@ -36,9 +39,15 @@ static FONT_RESOLVER: OnceLock<usvg::FontdbResolver> = OnceLock::new();
 pub fn rasterize_svg(svg: &[u8], width_px: u32, height_px: u32) -> Result<RgbaImage, AppError> {
     validate_dimensions(width_px, height_px)?;
     let resolver = FONT_RESOLVER.get_or_init(usvg::FontdbResolver::system);
+    // 仅保留 data URI 图片解析：默认 string 解析器会把 href 当作路径读取本地文件
+    // （绝对路径/CWD 相对路径），使纯函数具备文件系统副作用；此处一律拒绝。
+    let image_href = usvg::ImageHrefResolver {
+        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+        resolve_string: Box::new(|_, _, _| None),
+    };
     let resolvers = usvg::Resolvers {
+        image_href,
         font: resolver,
-        ..usvg::Resolvers::default()
     };
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &resolvers)
         .map_err(|error| AppError::internal(format!("SVG 解析失败: {error}")))?;
