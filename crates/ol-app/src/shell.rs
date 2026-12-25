@@ -13,7 +13,7 @@ use image::{ImageFormat, RgbaImage};
 use ol_core::audit;
 use ol_core::error::AppError;
 use ol_core::license_service::{Clock, SystemClock};
-use ol_core::model::{CloseAction, Role, User};
+use ol_core::model::{CloseAction, Role, SYSTEM_ACTOR, User};
 use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 use open::that as open_url;
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
@@ -1091,6 +1091,10 @@ fn tick_countdown(controller: &Rc<StartupController>) {
 fn clear_session_state(controller: &Rc<StartupController>, window: &AppWindow) {
     // 会话结束即清空当前审计人：后续写库回落为 system，避免沿用上一个用户身份。
     audit::clear_current_actor();
+    // OCR 识别日志审计人同步复位；锁中毒时提供者读取失败，同样回退系统操作人。
+    if let Ok(mut actor) = controller.context.ocr_actor.write() {
+        *actor = SYSTEM_ACTOR.to_owned();
+    }
     // 先标记会话不活跃并丢弃旧事件（在代际推进前）：在途识别按开始时刻的代际登记，
     // 结束后即使晚到也不会进入下一次登录的 UI 队列。
     if let Some(services) = controller.context.ocr_services.get() {

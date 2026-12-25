@@ -284,6 +284,14 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 - 传递依赖残留：`muda` 仍经 slint/tray-icon 引入；`uuid` 经 accesskit（slint 无障碍）与 r2d2_sqlite 无条件引入，非仅 Windows；`hex` 仍存在于非 Windows 的 zbus 路径。规格 06 的托盘表述已同步为「tray-icon + menu（`muda` 传递依赖）」。
 - parity 台账新增 P-83～P-99（P-99 登记 OCR 识别日志审计人仍固定 `system`），修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
 
+### 3.9 Parity 残留收尾（2026-12-25）
+
+> 状态：**P-99 PASS**。对应 `docs/superpowers/plans/2026-12-25-parity-residual-plan.md` Task 2。
+
+- 变更：`AppContext` 新增 `ocr_actor`（`Arc<RwLock<String>>`，初始 `system`）；登录写入用户名，登出、授权到期与进程退出恢复 `system`。`OcrDependencies.actor` 改为提供者闭包，识别日志落库时读取当前审计人；未登录或锁中毒回退 `SYSTEM_ACTOR`。
+- 红绿：新增 `should_use_dynamic_actor_for_ocr_log` 先以 E0425（测试装配辅助缺失）失败；实现后同一管线先后以 `alice`、`bob` 落库并通过。
+- 验证命令与结果（构建环境同 §2）：`cargo test -p ol-ocr --lib should_use_dynamic_actor_for_ocr_log` 1 passed；`cargo fmt --all -- --check` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过；`cargo test --workspace` **782 passed / 0 failed / 9 ignored**。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |

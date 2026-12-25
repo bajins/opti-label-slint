@@ -565,7 +565,7 @@ fn run_real_pipeline(engine: OcrEngineType, tier: ModelTier, data_dir: &Path, im
         tz: JavaTz {
             offset_seconds: 8 * 3600,
         },
-        actor: SYSTEM_ACTOR.to_owned(),
+        actor: Arc::new(|| SYSTEM_ACTOR.to_owned()),
         barcode_join_timeout: DEFAULT_BARCODE_JOIN_TIMEOUT,
     });
 

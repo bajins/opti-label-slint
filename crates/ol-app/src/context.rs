@@ -12,6 +12,7 @@ use ol_core::db::{DbName, DbPool, has_enabled_admin, open_pool, run_migrations, 
 use ol_core::dbpass::{DbPassConfig, DbPassStore};
 use ol_core::error::AppError;
 use ol_core::license_service::{LicenseValidator, SystemClock, TrialStore};
+use ol_core::model::SYSTEM_ACTOR;
 use ol_core::service::auth::AuthService;
 use ol_core::service::database_query::DatabaseQueryService;
 use ol_core::service::ocr_label_field::OcrLabelFieldService;
@@ -76,6 +77,10 @@ pub struct AppContext {
     pub printer_lister: Arc<dyn PrinterLister>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
+    /// OCR 识别日志审计人：登录写入用户名，登出、授权到期与退出恢复为系统操作人。
+    ///
+    /// OCR 服务在登录前装配并常驻，落库时经注入的提供者读取本状态，从而随会话切换。
+    pub ocr_actor: Arc<RwLock<String>>,
     /// 后台任务执行器；阻塞型 I/O 与计算任务经它投递到线程池。
     pub tasks: Arc<TaskRunner>,
     /// 会话代际号；登出或授权到期时推进，用于丢弃旧会话在途结果。
@@ -211,6 +216,7 @@ fn build_context_inner(
         watch,
         printer_lister,
         session: RwLock::new(None),
+        ocr_actor: Arc::new(RwLock::new(SYSTEM_ACTOR.to_owned())),
         tasks,
         session_epoch: SessionEpoch::new(),
     }))

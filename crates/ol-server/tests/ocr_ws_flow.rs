@@ -371,7 +371,7 @@ fn build_pipeline(
         tz: JavaTz {
             offset_seconds: 8 * 3600,
         },
-        actor: "server".to_owned(),
+        actor: Arc::new(|| "server".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     });
     (pipeline, events)

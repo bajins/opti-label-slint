@@ -466,7 +466,7 @@ fn build_pipeline(
         tz: JavaTz {
             offset_seconds: 8 * 3600,
         },
-        actor: "e2e".to_owned(),
+        actor: Arc::new(|| "e2e".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     })
 }

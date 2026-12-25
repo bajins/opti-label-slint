@@ -427,6 +427,15 @@ pub fn build_ocr_services(
         tracked: Mutex::new(HashMap::new()),
         queue: Arc::clone(&ui_events),
     });
+    // OCR 服务在登录前装配并常驻：审计人提供者按落库时刻读取当前会话用户，
+    // 未登录或状态锁中毒时回退系统操作人。
+    let actor_state = Arc::clone(&context.ocr_actor);
+    let actor: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || {
+        actor_state
+            .read()
+            .map(|value| value.clone())
+            .unwrap_or_else(|_| SYSTEM_ACTOR.to_owned())
+    });
     let pipeline = OcrPipeline::new(OcrDependencies {
         templates,
         mtrl,
@@ -442,7 +451,7 @@ pub fn build_ocr_services(
         tz: JavaTz {
             offset_seconds: chrono::Local::now().offset().local_minus_utc(),
         },
-        actor: SYSTEM_ACTOR.to_owned(),
+        actor,
         barcode_join_timeout: DEFAULT_BARCODE_JOIN_TIMEOUT,
     });
 

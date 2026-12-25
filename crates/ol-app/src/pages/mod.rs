@@ -290,8 +290,13 @@ impl StartupController {
             *session = Some(Session { user: user.clone() });
         }
         shell::enter(self, &user);
-        // 进入主界面会先清理旧会话状态（含审计人），故在新会话清理完成后再登记当前用户。
+        // 进入主界面会先清理旧会话状态（含审计人与 OCR 审计人），故在清理完成后再登记当前用户。
         audit::set_current_actor(&user.username);
+        // OCR 服务在登录前装配并常驻：审计人经共享状态在每次日志落库时读取。
+        // 锁中毒时保持原值；OCR 提供者读取失败同样回退系统操作人。
+        if let Ok(mut actor) = self.context.ocr_actor.write() {
+            *actor = user.username.clone();
+        }
     }
 
     /// 返回当前会话的审计人用户名：存在登录会话时取用户名，否则回落为 `"system"`。

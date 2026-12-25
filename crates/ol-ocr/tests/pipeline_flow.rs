@@ -423,7 +423,7 @@ fn build_pipeline(
         events: sink,
         clock: fixed_clock(),
         tz: JavaTz { offset_seconds: 0 },
-        actor: "tester".to_owned(),
+        actor: Arc::new(|| "tester".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     })
 }

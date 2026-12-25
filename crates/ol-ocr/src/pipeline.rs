@@ -381,11 +381,11 @@ pub struct OcrDependencies {
     pub clock: Arc<dyn Fn() -> NaiveDateTime + Send + Sync>,
     /// 日期指令换算使用的时区偏移。
     pub tz: JavaTz,
-    /// 识别日志操作人；应用装配当前固定为 `SYSTEM_ACTOR`。
+    /// 识别日志审计人提供者：落库时调用一次，读取当前登录会话用户。
     ///
-    /// 源项目由进程级 `UserSession` 取当前登录用户，Rust 尚未接入会话审计人
-    /// （见 parity P-99）。
-    pub actor: String,
+    /// 源项目由进程级 `UserSession` 取当前登录用户；应用装配注入读取会话状态的闭包，
+    /// 未登录或状态不可读时由提供者回退为系统操作人。
+    pub actor: Arc<dyn Fn() -> String + Send + Sync>,
     /// 条码任务 join 上限（生产 30 秒；测试可缩短）。
     pub barcode_join_timeout: Duration,
 }
@@ -1065,7 +1065,9 @@ impl OcrPipeline {
             updated_by: String::new(),
             updated_at: String::new(),
         };
-        log.id = self.deps.logs.insert(&log, &self.deps.actor)?;
+        // 审计人在落库时取一次：登录/登出后的识别立即反映到审计列，无需重建管线。
+        let actor = (self.deps.actor)();
+        log.id = self.deps.logs.insert(&log, &actor)?;
         Ok(log)
     }
 
@@ -1251,7 +1253,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, RwLock};
     use std::time::{Duration, Instant};
 
     use chrono::NaiveDateTime;
@@ -1268,7 +1270,7 @@ mod tests {
     use super::{
         DefaultEngineRouter, INTERRUPTED_ERROR, MtrlLookup, OcrConfigPort, OcrDependencies,
         OcrEngineRouter, OcrLogStore, OcrPipeline, PERSIST_FAILED_ERROR, RecognizeRun,
-        TASK_FAILED_ERROR, TemplateCatalog,
+        SYSTEM_ACTOR, TASK_FAILED_ERROR, TemplateCatalog,
     };
     use crate::engine::{BarcodeScannerBackend, EngineSelection, OneOcrPool, PaddlePool};
     use crate::events::{OcrDoneEvent, OcrEventSink};
@@ -1799,7 +1801,7 @@ mod tests {
         )
     }
 
-    /// 以显式依赖装配管线。
+    /// 以显式依赖装配管线，审计人固定为 `tester`。
     ///
     /// 形参 `config`：配置端口桩；
     /// 形参 `templates`：启用模板池；
@@ -1817,6 +1819,39 @@ mod tests {
         sink: Arc<RecordingSink>,
         timeout: Duration,
     ) -> Harness {
+        harness_with_actor(
+            config,
+            templates,
+            router,
+            barcode,
+            logs,
+            sink,
+            timeout,
+            Arc::new(|| "tester".to_owned()),
+        )
+    }
+
+    /// 以显式依赖与动态审计人装配管线。
+    ///
+    /// 形参 `config`：配置端口桩；
+    /// 形参 `templates`：启用模板池；
+    /// 形参 `router`：引擎路由桩；
+    /// 形参 `barcode`：条码扫描桩；
+    /// 形参 `logs`：日志存储桩；
+    /// 形参 `sink`：事件端口桩；
+    /// 形参 `timeout`：条码 join 上限；
+    /// 形参 `actor`：识别日志审计人提供者，落库时调用。
+    #[allow(clippy::too_many_arguments)]
+    fn harness_with_actor(
+        config: FakeConfig,
+        templates: Vec<OcrLabelTpl>,
+        router: Arc<FakeRouter>,
+        barcode: Arc<FakeBarcode>,
+        logs: Arc<FakeLogStore>,
+        sink: Arc<RecordingSink>,
+        timeout: Duration,
+        actor: Arc<dyn Fn() -> String + Send + Sync>,
+    ) -> Harness {
         let catalog = Arc::new(FakeCatalog { templates });
         let mtrl = Arc::new(FakeMtrl::new(vec![sample_mtrl()]));
         let pipeline = OcrPipeline::new(OcrDependencies {
@@ -1831,7 +1866,7 @@ mod tests {
             tz: JavaTz {
                 offset_seconds: 8 * 3600,
             },
-            actor: "tester".to_owned(),
+            actor,
             barcode_join_timeout: timeout,
         });
         Harness {
@@ -2231,7 +2266,7 @@ mod tests {
             tz: JavaTz {
                 offset_seconds: 8 * 3600,
             },
-            actor: "tester".to_owned(),
+            actor: Arc::new(|| "tester".to_owned()),
             barcode_join_timeout: Duration::from_secs(5),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2664,5 +2699,50 @@ mod tests {
         assert_eq!(router.image_calls()[0], (100, 100));
         assert_eq!(harness.sink.events().len(), 1);
         cleanup(&dir);
+    }
+
+    #[test]
+    fn should_use_dynamic_actor_for_ocr_log() {
+        let actor = Arc::new(RwLock::new("alice".to_owned()));
+        let provider: Arc<dyn Fn() -> String + Send + Sync> = {
+            let state = Arc::clone(&actor);
+            Arc::new(move || {
+                state
+                    .read()
+                    .map(|value| value.clone())
+                    .unwrap_or_else(|_| SYSTEM_ACTOR.to_owned())
+            })
+        };
+        let harness = harness_with_actor(
+            FakeConfig::paddle(),
+            vec![sample_template()],
+            Arc::new(FakeRouter::new(RouterOutcome::Blocks(vec![line(
+                "批号: B77",
+                0,
+                0,
+                120,
+                20,
+            )]))),
+            Arc::new(FakeBarcode::new(Vec::new())),
+            Arc::new(FakeLogStore::new()),
+            Arc::new(RecordingSink::new()),
+            Duration::from_secs(5),
+            provider,
+        );
+
+        // 第一次识别落库时读取共享状态中的当前审计人。
+        harness.pipeline.recognize_blocking(None);
+        let logs = harness.logs.logs();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].created_by, "alice");
+        assert_eq!(logs[0].updated_by, "alice");
+
+        // 会话切换后再次识别：审计人必须是落库时刻的当前值，而非装配时的快照。
+        *actor.write().unwrap() = "bob".to_owned();
+        harness.pipeline.recognize_blocking(None);
+        let logs = harness.logs.logs();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[1].created_by, "bob");
+        assert_eq!(logs[1].updated_by, "bob");
     }
 }
