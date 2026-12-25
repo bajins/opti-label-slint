@@ -1,0 +1,1 @@
+{"input":"x[substr(中文测试,2,3)]y","output":"x文测y"}

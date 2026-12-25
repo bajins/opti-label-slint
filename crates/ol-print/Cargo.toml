@@ -1,0 +1,10 @@
+[package]
+name = "ol-print"
+version.workspace = true
+edition.workspace = true
+
+[dev-dependencies]
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

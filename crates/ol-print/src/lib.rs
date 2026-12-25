@@ -1,0 +1,23 @@
+//! P3b 标签渲染与 PDF 导出。
+//!
+//! 本 crate 只承载打印域的纯逻辑与渲染管线：字体发现与 hmtx 度量（`fonts`）、
+//! 文本排版与 glyph run（`text`）、JS 表达式求值（`expression`）、条码格式/校验位/
+//! 编码与位图（`barcode`）、两种坐标模式的渲染 plan（`render`）、tiny-skia 光栅后端
+//! （`raster`）、printpdf 文档后端（`pdf`）、pdfium/resvg 光源（`source`）与预览
+//! （`preview`）。
+//!
+//! 依赖边界：只允许依赖 `ol-core`（错误类型、Java 兼容语义、打印指令域模型）与渲染所需
+//! 第三方库，不依赖 Slint 与 Windows UI；骨架阶段未声明具体依赖，各模块落地时按需引入。
+//! 字体/图片/PDF 解析失败以 `Result`/`Option` 返回并记录警告，不得中断整份模板渲染。
+//!
+//! 当前为 P3b 骨架：各子模块只声明模块与设计说明，实现由后续任务逐步落地。
+
+pub mod barcode;
+pub mod expression;
+pub mod fonts;
+pub mod pdf;
+pub mod preview;
+pub mod raster;
+pub mod render;
+pub mod source;
+pub mod text;

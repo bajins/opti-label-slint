@@ -1,0 +1,7 @@
+{
+  "format": "QR_CODE",
+  "content": "标签测试",
+  "width": 120,
+  "height": 120,
+  "ecc": "M"
+}

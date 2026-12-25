@@ -4825,6 +4825,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ol-print"
+version = "1.0.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "ol-server"
 version = "1.0.0"
 dependencies = [

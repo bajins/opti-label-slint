@@ -6,6 +6,7 @@ members = [
     "crates/ol-core",
     "crates/ol-license-issuer",
     "crates/ol-ocr",
+    "crates/ol-print",
     "crates/ol-server",
 ]
 # vendor 源码保持上游原样，不作为主工作区成员；排除后可在其目录内独立执行 cargo 命令。
@@ -49,6 +50,16 @@ rfd = "0.18"
 # 仅使用文本剪贴板，关闭图片数据默认特性以省去图像编解码依赖。
 arboard = { version = "3.7", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff", "webp"] }
+# P3b 渲染/PDF 依赖表：由 ol-print 后续任务逐步引用。
+# printpdf 关闭默认 html 特性（默认会引入 azul 大依赖树），图片特性按 PDF 后端任务补充。
+printpdf = { version = "=0.13.4", default-features = false }
+tiny-skia = "0.12"
+cosmic-text = "0.19"
+fontdb = "0.24"
+ttf-parser = "0.25"
+barcoders = { version = "2.0", default-features = false, features = ["std"] }
+pdfium-render = "0.9.8"
+resvg = "0.51"
 open = "5"
 ocr-rs = "=2.4.1"
 rxing = { version = "=0.9.4", default-features = false, features = [
