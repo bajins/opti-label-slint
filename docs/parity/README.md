@@ -1,7 +1,7 @@
 # 差异与已知弱点清单（parity）
 
 > 每项记录：编号、描述、来源、原因、用户签收状态。实现中发现不可消除项追加于此，并在 P6 由用户签收。
-> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-99；残留收尾追加 P-100）；编号只追加，不回改历史编号。P3b 已登记 P-101～P-105（Task 2 字体对齐 P-101～P-104，Task 3 文本排版 P-105），后续从 P-106 起续写。
+> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-99；残留收尾追加 P-100）；编号只追加，不回改历史编号。P3b 已登记 P-101～P-106（Task 2 字体对齐 P-101～P-104，Task 3 文本排版 P-105，Task 4 JS 表达式 P-106），后续从 P-107 起续写。
 
 | # | 描述 | 原因/性质 | 状态 |
 |---|---|---|---|
@@ -110,3 +110,4 @@
 | P-103 | 字体显示名提取以 TTF `name` 表近似 AWT `Font.getFontName(Locale.SIMPLIFIED_CHINESE)`：优先 Windows 简体中文（LCID 0x0804）全名（name ID 4）→ 家族名（ID 1），其次英文（0x0409）全名→家族名，再任意语言全名→家族名，均无时用文件名去后缀。AWT 在字体缺少本地化名称时可能返回平台回退名，与名称表不一定相同；本机 Golden 仅记录 PDFBox PostScript 名（ArialMT/SimSun），不作为 Rust 显示名断言 | 无 AWT 运行时的近似实现；模板字体族名仍按名称表映射 | 待 P6 签收 |
 | P-104 | 本地字体目录中的坏文件/截断字体：源 `ReadFontsUtils.initLocalFontData` 在整个扫描外层捕获异常，任一 `Font.createFont` 失败都会中止本次扫描（已注册字体保留，其余字体、可选列表与 default 不再注册）；Rust 逐文件跳过并告警，继续加载其余字体与解析可选/default。截断字体在 Rust 侧按 sfnt 表目录 offset+length 超出文件即拒绝（ttf-parser 本身对缺失表宽容） | 库层不得 panic/中断整份模板渲染；源为全有或全无，Rust 为尽力而为 | 待 P6 签收 |
 | P-105 | 文本排版缺字处理：源 `PdfTextRenderer` 在主字体缺字且 `fontsOptional` 为空时原样抛出 `IllegalArgumentException`（整份模板渲染失败）；`fontsOptional` 非空但所有备选字体都不支持该字符时，`matchFontForChar` 递归到末尾后同样抛出。Rust 排版不中断：保留主字体 glyph 0（.notdef）并每次排版告警一次，无主字体时跳过该字符的 glyph run。另：UTF-16 断行切在代理对中间时 Java `substring` 产生孤立代理并在 PDFBox 编码时失败，Rust 按 P-63 口径把孤立码元替换为 U+FFFD 继续排版；逐字符回退模式源按 Java `char`（UTF-16 码元）匹配，非 BMP 字符会拆成两个孤立代理而必然失败，Rust 按 Unicode 标量匹配，备选字体支持该字符时可正常回退绘制 | 库层不得 panic/中止模板渲染；源为整份失败，Rust 为尽力渲染 | 待 P6 签收 |
+| P-106 | JS 表达式求值（`JsExpressionEvaluator.transformStr`）夹具外残差（49 条 `js_expr` Java Golden 已全部对齐）：① `substr` 剥壳结构异常（去掉 `substr` 后长度小于 2，如 `[substr]`/`[xsubstr]`/`[substr,]`）时源在 try 之外抛 `StringIndexOutOfBoundsException`，整次转换（进而 PDF 生成）失败，Rust 按库层不 panic 约定保留原文并告警；② 括号嵌套超过 64 层时源 exp4j 照常求值，Rust 保留原文并告警（本任务约定的深度上限）；③ 超越/双曲函数实现差异：Rust `f64` 标准库与 Java `Math` 并非同一算法，实测 `cbrt(2)` 为 `1.259921049894873`（Java `1.2599210498948732`）、`cosh(1)` 为 `1.5430806348152437`（Java `1.543080634815244`），其余探针值本机一致但 JDK 仅保证 1 ulp 内误差；④ `substr` 的位置参数仅接受 ASCII 数字，Java `Integer.parseInt` 还接受 Unicode 十进制数字；⑤ `substr` 截取范围切在代理对中间时 Java 产出孤立代理，Rust `String::from_utf16_lossy` 输出 U+FFFD（同 P-12 口径） | 库层不得 panic/中止模板渲染；exp4j 兼容层用 Rust 数值方法，不移植 fdlibm | 待 P6 签收 |
