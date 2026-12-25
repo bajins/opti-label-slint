@@ -103,13 +103,6 @@ export component LicensePage inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                if root.error-text != "" : Text {
-                    text: root.error-text;
-                    color: Theme.danger;
-                    font-size: Theme.font-size-md;
-                    wrap: word-wrap;
-                }
-
                 Button {
                     text: "导入授权文件";
                     width: parent.width;
@@ -126,6 +119,14 @@ export component LicensePage inherits Rectangle {
                     clicked => {
                         root.enter-trial();
                     }
+                }
+
+                // 错误提示位于按钮之后，与源导入失败后的反馈位置一致。
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
                 }
             }
         }

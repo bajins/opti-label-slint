@@ -83,7 +83,7 @@ component CloseActionDialog inherits Rectangle {
 
         Rectangle {
             width: 420px;
-            height: 188px;
+            height: card-layout.preferred-height + 40px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.bg;
@@ -91,8 +91,11 @@ component CloseActionDialog inherits Rectangle {
             border-color: Theme.border;
             border-radius: Theme.radius-md;
 
-            VerticalLayout {
-                padding: 20px;
+            card-layout := VerticalLayout {
+                x: 20px;
+                y: 20px;
+                width: parent.width - 40px;
+                height: parent.height - 40px;
                 spacing: 10px;
 
                 Text {
@@ -102,8 +105,9 @@ component CloseActionDialog inherits Rectangle {
                     font-weight: 600;
                 }
 
+                // 说明文案与源三段一致：引导句、两种行为说明、默认行为提示。
                 Text {
-                    text: "请选择点击关闭按钮后的行为";
+                    text: "点击标题栏 ✕ 时，希望窗口如何关闭？\n\n· 最小化到托盘：窗口隐藏、程序驻留后台，可从系统托盘恢复；\n· 退出程序：结束并退出整个应用。\n\n选择后将作为默认行为，可在「系统配置」中修改。";
                     color: Theme.muted;
                     font-size: Theme.font-size-md;
                     wrap: word-wrap;
@@ -166,6 +170,16 @@ component ConfirmExitDialog inherits Rectangle {
     FocusScope {
         width: 100%;
         height: 100%;
+
+        // 捕获阶段拦截 Enter：无论焦点在「退出」还是「取消」，Enter 都等价于取消，
+        // 避免焦点移到危险按钮后回车误退出。
+        capture-key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.cancelled();
+                return accept;
+            }
+            return reject;
+        }
 
         // 取消按钮为默认按钮，Esc 等价于点击取消。
         key-pressed(event) => {
@@ -236,14 +250,7 @@ component ConfirmExitDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    confirm-cancel-button := Button {
-                        text: "取消";
-                        variant: 2;
-                        clicked => {
-                            root.cancelled();
-                        }
-                    }
-
+                    // 危险按钮在左、取消在右，与源危险确认弹窗一致。
                     Button {
                         text: "退出";
                         variant: 3;
@@ -251,14 +258,22 @@ component ConfirmExitDialog inherits Rectangle {
                             root.confirmed();
                         }
                     }
+
+                    cancel-button := Button {
+                        text: "取消";
+                        variant: 2;
+                        clicked => {
+                            root.cancelled();
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 取消按钮为默认按钮：弹窗出现时获得初始焦点，Enter 触发取消。
+    // 取消按钮为默认按钮：弹窗出现时获得初始焦点，Enter 在任意焦点下触发取消。
     init => {
-        confirm-cancel-button.take-focus();
+        cancel-button.take-focus();
     }
 }
 
