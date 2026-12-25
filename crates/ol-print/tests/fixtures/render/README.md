@@ -3,7 +3,7 @@
 本目录保存 P3b（渲染与 PDF）的**纯逻辑 Java Golden**：全部由源 Java 项目
 `E:\projects\opti-label` 编译产物实测生成，不在仓库内手写期望输出。
 像素与 PDF 结构 Golden 属 Rust 自建基线，不在本目录；这里只固化可以与 Java 逐值对齐的
-条码文字分段、JS 表达式、字体 hmtx 度量与 ZXing 编码矩阵。
+条码文字分段、JS 表达式、字体 hmtx 度量、ZXing 编码矩阵与 Graphics 分页计划。
 源项目只读：生成脚本不写入源项目任何文件。
 
 ## 目录结构
@@ -87,7 +87,7 @@ cargo test -p ol-print --test render_golden_manifest
 ## 用例组
 
 生成器按组执行，计数以 stdout 摘要
-（`RenderGoldenGen 完成: barcode_text=35 js_expr=49 font_metrics=32 barcode_matrix=12`）为准：
+（`RenderGoldenGen 完成: barcode_text=35 js_expr=49 font_metrics=32 barcode_matrix=12 graphics_plan=9`）为准：
 
 | 组 | 用例数 | 输入 | Golden 字段 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -95,8 +95,9 @@ cargo test -p ol-print --test render_golden_manifest
 | `js_expr` | 49 | `{"input"}` | `input/output` | `JsExpressionEvaluator.transformStr`：`[substr]` 1 基右含/负数/越界/left>right、四则/括号/幂/函数、变量保留、非法保留 |
 | `font_metrics` | 32 | `{"font","text"}` | `fontKey/fontPath/fontSha256/sizeBytes/text/status` + 成功时 `fontName/stringWidth/charWidths[{text,code,width}]` | PDFBox `getStringWidth`（1/1000 em）与逐字符 `getWidth`（先 `encode` 得 2 字节字符码） |
 | `barcode_matrix` | 12 | `{"format","content","ecc","width","height"}` | `format/content/ecc/width/height/hints/bits[行]` | ZXing `MultiFormatWriter.encode`；QR 固定 `charset=UTF-8`、`margin=1`（与 Rust 侧 Task 6 hints 一致）并记录在 `hints`；`bits` 为每行一个 `0/1` 字符串（`1` 为黑），仅作 rxing 编码对照诊断，不一致登记 parity、不阻塞 |
+| `graphics_plan` | 9 | `{"pageWidth","pageHeight","panel","datas"}` | `totalPages/pages[[{dataIndex,printLeftMm,printTopMm,tableRowStart,tableRowEnd,segPage,drawHeader,tableSortBase,drawNonTable}]]` | `PrintPanelGraphicsRenderer` 构造期分页计划（反射读取私有 `pages`/`LabelDraw`）；`panel`/`datas` 与 Rust 侧 `PrintPanel`/`PrintData` 同构，覆盖多联边距、表格溢出独占页、表头固定/首页隐藏、首段共页、空数据占位与缩放除法 |
 
-合计 128 个 Golden，`cases/` 与 `golden/` 一一对应（同名 `.json`），逐文件 SHA256 固化于
+合计 137 个 Golden，`cases/` 与 `golden/` 一一对应（同名 `.json`），逐文件 SHA256 固化于
 `MANIFEST.sha256`。矩阵用例边长限制在 1..200 像素，控制 Golden 体积。
 
 ## 源行为备注（由 Golden 固化）

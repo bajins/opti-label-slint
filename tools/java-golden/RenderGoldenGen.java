@@ -1,5 +1,8 @@
+import com.bajins.optilabel.print.common.printtpl.PrintPanel;
+import com.bajins.optilabel.print.common.printtpl.PrintPanelGraphicsRenderer;
 import com.bajins.optilabel.print.util.JsExpressionEvaluator;
 import com.bajins.optilabel.print.util.barcode.BarcodeTextLayout;
+import com.bajins.optilabel.print.util.pdf.PdfPrintContext;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
 import com.google.zxing.MultiFormatWriter;
@@ -16,6 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,7 +41,8 @@ import java.util.stream.Stream;
  * </p>
  * <p>
  * 组：{@code barcode_text}（条码码文字校验位与分段布局）、{@code js_expr}（JS 表达式替换）、
- * {@code font_metrics}（PDFBox 字体 hmtx 度量）、{@code barcode_matrix}（ZXing 编码矩阵诊断）。
+ * {@code font_metrics}（PDFBox 字体 hmtx 度量）、{@code barcode_matrix}（ZXing 编码矩阵诊断）、
+ * {@code graphics_plan}（Graphics 坐标模式分页计划：经反射读取源渲染器的私有页计划）。
  * </p>
  * <p>参数：{@code <sourceRoot> <casesDir> <outDir>}。源项目只读，所有文件读写仅发生在 outDir
  * 与 casesDir 的读取上。</p>
@@ -103,6 +108,7 @@ public final class RenderGoldenGen {
         runGroup("js_expr", () -> runJsExpr(casesDir, outDir));
         runGroup("font_metrics", () -> runFontMetrics(casesDir, outDir));
         runGroup("barcode_matrix", () -> runBarcodeMatrix(casesDir, outDir));
+        runGroup("graphics_plan", () -> runGraphicsPlan(casesDir, outDir));
 
         StringBuilder summary = new StringBuilder("RenderGoldenGen 完成:");
         for (Map.Entry<String, Integer> entry : COUNTS.entrySet()) {
@@ -515,6 +521,94 @@ public final class RenderGoldenGen {
             golden.put("bits", bits);
             writeJson(outDir.resolve("barcode_matrix").resolve(stemOf(file) + ".json"), golden);
             increment("barcode_matrix");
+        }
+    }
+
+    // ===== graphics_plan 组 =====
+
+    /**
+     * Graphics 分页计划输出的字段顺序：键为 Golden 字段名，值为源私有类 {@code LabelDraw} 的字段名。
+     */
+    private static final String[][] GRAPHICS_LABEL_FIELDS = {
+            {"dataIndex", "labelIndex"},
+            {"printLeftMm", "printLeftMm"},
+            {"printTopMm", "printTopMm"},
+            {"tableRowStart", "tableRowStart"},
+            {"tableRowEnd", "tableRowEnd"},
+            {"segPage", "segPage"},
+            {"drawHeader", "drawTableHeader"},
+            {"tableSortBase", "tableSortBase"},
+            {"drawNonTable", "drawNonTableComponents"}
+    };
+
+    /**
+     * 执行 graphics_plan 组：用源 {@link PrintPanelGraphicsRenderer} 构造期生成的私有页计划，
+     * 反射读取每页的 {@code LabelDraw} 分段，输出分页结果（页数、标签索引、mm 偏移、行区间、
+     * 段页码、表头策略与行序号基值）。
+     * <p>
+     * 本组不绘制、不依赖字体：只固化 {@code buildPlan} 的纯分页决策，供 Rust 侧
+     * Graphics 分页逐值对拍。
+     * </p>
+     *
+     * @param casesDir cases 根目录
+     * @param outDir   golden 输出根目录
+     * @throws Exception 读写、反序列化或反射失败时抛出
+     */
+    @SuppressWarnings("unchecked")
+    private static void runGraphicsPlan(Path casesDir, Path outDir) throws Exception {
+        List<Path> files = listFiles(casesDir.resolve("graphics_plan"), ".json");
+        if (files.isEmpty()) {
+            return;
+        }
+        Field pagesField = PrintPanelGraphicsRenderer.class.getDeclaredField("pages");
+        pagesField.setAccessible(true);
+        Class<?> labelDrawClass =
+                Class.forName(PrintPanelGraphicsRenderer.class.getName() + "$LabelDraw");
+        Map<String, Field> labelFields = new LinkedHashMap<>();
+        for (String[] mapping : GRAPHICS_LABEL_FIELDS) {
+            Field field = labelDrawClass.getDeclaredField(mapping[1]);
+            field.setAccessible(true);
+            labelFields.put(mapping[0], field);
+        }
+        for (Path file : files) {
+            JsonNode node = MAPPER.readTree(Files.readString(file, StandardCharsets.UTF_8));
+            PrintPanel panel = MAPPER.treeToValue(node.get("panel"), PrintPanel.class);
+            if (panel == null) {
+                throw new IllegalArgumentException("graphics_plan 用例缺少 panel: " + file);
+            }
+            List<Map<String, Object>> datas = new ArrayList<>();
+            JsonNode datasNode = node.get("datas");
+            if (datasNode != null && !datasNode.isNull()) {
+                if (!datasNode.isArray()) {
+                    throw new IllegalArgumentException("graphics_plan 用例 datas 不是数组: " + file);
+                }
+                for (JsonNode data : datasNode) {
+                    if (!data.isObject()) {
+                        throw new IllegalArgumentException("graphics_plan 用例 datas 元素不是对象: " + file);
+                    }
+                    datas.add(MAPPER.convertValue(data, Map.class));
+                }
+            }
+            PrintPanelGraphicsRenderer renderer = new PrintPanelGraphicsRenderer(
+                    panel, datas, PdfPrintContext.createDefault());
+            List<List<Object>> pages = (List<List<Object>>) pagesField.get(renderer);
+            List<List<Map<String, Object>>> encodedPages = new ArrayList<>();
+            for (List<Object> page : pages) {
+                List<Map<String, Object>> encodedLabels = new ArrayList<>();
+                for (Object label : page) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    for (Map.Entry<String, Field> entry : labelFields.entrySet()) {
+                        item.put(entry.getKey(), entry.getValue().get(label));
+                    }
+                    encodedLabels.add(item);
+                }
+                encodedPages.add(encodedLabels);
+            }
+            Map<String, Object> golden = new LinkedHashMap<>();
+            golden.put("totalPages", pages.size());
+            golden.put("pages", encodedPages);
+            writeJson(outDir.resolve("graphics_plan").resolve(stemOf(file) + ".json"), golden);
+            increment("graphics_plan");
         }
     }
 

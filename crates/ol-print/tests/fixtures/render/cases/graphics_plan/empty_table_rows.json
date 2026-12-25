@@ -1,0 +1,36 @@
+{
+  "pageWidth": 100.0,
+  "pageHeight": 100.0,
+  "panel": {
+    "paperWidth": 100.0,
+    "paperHeight": 100.0,
+    "paperScale": 1,
+    "tableHeadFix": 0,
+    "firstPageTableHeadHidden": 0,
+    "tableNotPrintHeight": 0,
+    "modelList": [
+      {
+        "classify": "table",
+        "left": 10,
+        "top": 10,
+        "width": 80,
+        "height": 50,
+        "preValue": "10"
+      }
+    ],
+    "printAttribute": {
+      "printPaperWidth": 100.0,
+      "printPaperHeight": 100.0,
+      "printLeftMargin": 0,
+      "printTopMargin": 0,
+      "printPaperRowNum": 1,
+      "printPaperColNum": 1,
+      "printPaperRowMargin": 0,
+      "printPaperColMargin": 0,
+      "printOrientation": "0"
+    }
+  },
+  "datas": [
+    {}
+  ]
+}

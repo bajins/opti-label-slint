@@ -1,7 +1,7 @@
 # 差异与已知弱点清单（parity）
 
 > 每项记录：编号、描述、来源、原因、用户签收状态。实现中发现不可消除项追加于此，并在 P6 由用户签收。
-> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-99；残留收尾追加 P-100）；编号只追加，不回改历史编号。P3b 已登记 P-101～P-112（Task 2 字体对齐 P-101～P-104，Task 3 文本排版 P-105，Task 4 JS 表达式 P-106，Task 5 条码格式/校验位/文字分段 P-107，Task 6 条码编码/位图与修复轮 P-108～P-112），后续从 P-113 起续写。
+> 2026-12-25 功能对齐修复计划已更新本表（修订 P-04/P-08/P-09/P-10/P-11/P-24/P-38/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72，新增 P-83～P-99；残留收尾追加 P-100）；编号只追加，不回改历史编号。P3b 已登记 P-101～P-113（Task 2 字体对齐 P-101～P-104，Task 3 文本排版 P-105，Task 4 JS 表达式 P-106，Task 5 条码格式/校验位/文字分段 P-107，Task 6 条码编码/位图与修复轮 P-108～P-112，Task 7 Graphics 分页 P-113），后续从 P-114 起续写。
 
 | # | 描述 | 原因/性质 | 状态 |
 |---|---|---|---|
@@ -117,3 +117,4 @@
 | P-110 | 码文字绘制分工：`render_barcode` 位图只含条码与空白文字带，不把字形写入位图；`text_segments` 给出段文本、未旋转位图坐标与基线（源 Graphics 链在位图内用 AWT 无衬线字体绘制，PDF 链由内容流 fill+stroke 矢量绘制）。Rust 光栅/PDF 后端按 segments 或 Task 3 `TextLayout` 矢量绘制；字体选择（`qrCodeTextFont` 有效名经注册表解析，空/`null`/`undefined` 走默认/任意字体，可选字体逐字符回退）与源内置 Times Roman 回退不同；文字带高度截断到条码区高（与源 `renderBarcodeWithText` 一致） | 位图后端与字体栈差异；源 PDF 链同样将码文字与位图分离，视觉等价由后端保证 | 待 P6 签收 |
 | P-111 | Code93 Extended 移位符：源 JBarcode 使用 U+00B9/U+00B2/U+00B3/U+00A3 作为四类移位字符并映射到 Code93 模式 43..46；标准 Code93 扩展语义为 ($)/(%)/(/)/(+)（ZXing 的 CODE_93 自动转换采用标准表）。Rust 为对齐源位串逐字符复刻 JBarcode 的非标准移位码点，标准解码器回读 `CODE_93 Extended` 不是原始 ASCII（实测 `Hello`→`H%,,/`、`abcXYZ0123`→`!"#XYZ0123`、`A+B`→`A[B`），源本身同样不可被标准解码器还原；CODE_93（非 Extended）走 ZXing 标准扩展转换不受影响 | 源 JBarcode 非标准扩展表；零差异目标下按源位串复刻，牺牲标准解码器回读 | 待 P6 签收 |
 | P-112 | 极端尺寸与不可用渲染：源 `Math.max(1, Math.round(w))` 对 0/负数/NaN 目标尺寸得到 1 像素，Rust 同样钳到 1；±Infinity 或单边超过 8192 像素、总像素超过 16,777,216 时 Rust 返回 `None`/`AppError`（源会按 `Integer.MAX_VALUE` 或巨大缓冲尝试分配，可能 OOM/中断渲染）；矩阵全白、编码失败与空内容均返回 `None`/`AppError`，不 panic | 库层安全上限与不 panic 约定；源无同等保护 | 待 P6 签收 |
+| P-113 | Graphics 分页对畸形打印属性的容错（9 条 `graphics_plan` Java Golden 已对齐正常输入）：① 源 `PrintPanelGraphicsRenderer.buildPlan` 在 `printAttribute` 为 null 时抛 `NullPointerException`，整份渲染失败；Rust 按单行单列、零边距继续分页并告警（与 P-66 的指令路径容错同口径）。② `printPaperRowNum` 为 0 时源执行 `i / rowNum` 抛 `ArithmeticException`；Rust 按 1 行兜底并告警。负行列数/负缩放按源整数除法与 `BigDecimalUtil` 语义原样保留（行数为负时所有标签同槽重叠，与源一致）。正常输入的页槽、行区间、表头策略与 mm 偏移逐值一致；非有限坐标沿用 P-55 的降级口径 | 库层不得 panic/中止模板渲染；源为整份失败，Rust 为尽力分页 | 待 P6 签收 |

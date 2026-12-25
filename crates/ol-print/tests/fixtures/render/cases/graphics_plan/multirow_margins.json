@@ -1,0 +1,27 @@
+{
+  "pageWidth": 40.0,
+  "pageHeight": 30.0,
+  "panel": {
+    "paperWidth": 40.0,
+    "paperHeight": 30.0,
+    "paperScale": 1,
+    "printAttribute": {
+      "printPaperWidth": 40.0,
+      "printPaperHeight": 30.0,
+      "printLeftMargin": 5,
+      "printTopMargin": 7,
+      "printPaperRowNum": 2,
+      "printPaperColNum": 2,
+      "printPaperRowMargin": 3,
+      "printPaperColMargin": 4,
+      "printOrientation": "0"
+    }
+  },
+  "datas": [
+    {},
+    {},
+    {},
+    {},
+    {}
+  ]
+}

@@ -130,6 +130,7 @@ const BARCODE_TEXT_CASES: usize = 35;
 const JS_EXPR_CASES: usize = 49;
 const FONT_METRICS_CASES: usize = 32;
 const BARCODE_MATRIX_CASES: usize = 12;
+const GRAPHICS_PLAN_CASES: usize = 9;
 
 #[test]
 fn should_match_manifest_and_every_golden_file() {
@@ -172,6 +173,7 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
     let js_expr = assert_group(&root, "js_expr", ".json", ".json", &golden_keys);
     let font_metrics = assert_group(&root, "font_metrics", ".json", ".json", &golden_keys);
     let barcode_matrix = assert_group(&root, "barcode_matrix", ".json", ".json", &golden_keys);
+    let graphics_plan = assert_group(&root, "graphics_plan", ".json", ".json", &golden_keys);
 
     assert_eq!(
         barcode_text, BARCODE_TEXT_CASES,
@@ -189,10 +191,20 @@ fn should_cover_all_groups_and_bidirectional_mapping() {
         barcode_matrix, BARCODE_MATRIX_CASES,
         "barcode_matrix 用例数应恰为 {BARCODE_MATRIX_CASES}"
     );
+    assert_eq!(
+        graphics_plan, GRAPHICS_PLAN_CASES,
+        "graphics_plan 用例数应恰为 {GRAPHICS_PLAN_CASES}"
+    );
 
     // 反向检查：golden/ 下每个文件都必须能追溯到一个用例，防止遗留孤立 Golden。
     let mut expected_golden = BTreeSet::new();
-    for group in ["barcode_text", "js_expr", "font_metrics", "barcode_matrix"] {
+    for group in [
+        "barcode_text",
+        "js_expr",
+        "font_metrics",
+        "barcode_matrix",
+        "graphics_plan",
+    ] {
         for stem in case_stems(&root.join("cases").join(group), ".json") {
             expected_golden.insert(format!("{group}/{stem}.json"));
         }
