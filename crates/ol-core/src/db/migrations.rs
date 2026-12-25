@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 /// 版本 1：11 张业务表，统一含 BaseEntity 六列（id/remark/created_by/created_at/
 /// updated_by/updated_at），布尔列以 INTEGER 存储（1=启用），时间戳以 TEXT 存储。
-const MIGRATION_V1: &str = "
+pub(crate) const MIGRATION_V1: &str = "
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     remark TEXT,

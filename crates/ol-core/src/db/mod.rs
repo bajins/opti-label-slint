@@ -588,6 +588,76 @@ mod tests {
     }
 
     #[test]
+    fn should_upgrade_v1_database_to_v2_without_touching_existing_overlong_row() {
+        let dir = temp_dir();
+        let path = dir.join("upgrade.db");
+        let mut conn = direct_connection(&path, "upgrade-key");
+        // 构造仅应用版本 1 的既有库，并写入一条超出 50 字符上限的历史用户名。
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute_batch(super::migrations::MIGRATION_V1).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+            params![NOW],
+        )
+        .unwrap();
+        let legacy_username = "z".repeat(51);
+        conn.execute(
+            "INSERT INTO users (username, password_hash, role, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, 'hash', 'OPERATOR', 1, 'system', ?2, 'system', ?2)",
+            params![legacy_username, NOW],
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).unwrap();
+
+        let mut stmt = conn
+            .prepare("SELECT version FROM schema_migrations ORDER BY version")
+            .unwrap();
+        let versions: Vec<i64> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(versions, vec![1, 2]);
+        drop(stmt);
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_text_len_%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, (TEXT_LIMITS.len() * 2) as i64);
+
+        // 既有超长行在迁移期间不被扫描或改写。
+        let preserved: String = conn
+            .query_row("SELECT username FROM users", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(preserved, legacy_username);
+
+        // 升级后新的超长写入被触发器拒绝。
+        let insert = conn.execute(
+            "INSERT INTO users (username, password_hash, role, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, 'hash', 'OPERATOR', 1, 'system', ?2, 'system', ?2)",
+            params!["w".repeat(51), NOW],
+        );
+        assert!(insert.is_err());
+        assert!(
+            insert
+                .unwrap_err()
+                .to_string()
+                .contains("TEXT_TOO_LONG:users.username")
+        );
+
+        drop(conn);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
     fn should_restore_deleted_builtin_field_without_overwriting_custom_edits() {
         let dir = temp_dir();
         let path = dir.join("optilabel.db");
