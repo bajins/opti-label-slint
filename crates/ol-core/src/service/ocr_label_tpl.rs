@@ -16,12 +16,12 @@ use std::sync::{Arc, RwLock};
 use r2d2::PooledConnection;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;
-use uuid::Uuid;
 
 use crate::db::repo_ocr_label_sup::OcrLabelSupRepo;
 use crate::db::repo_ocr_label_tpl::OcrLabelTplRepo;
 use crate::db::{DbError, DbPool, classify_sqlite};
 use crate::error::{AppError, BusinessCode};
+use crate::hex::encode_lower;
 use crate::javacompat::str::java_is_blank;
 use crate::model::{
     OcrLabelTpl, OcrLabelTplListItem, OcrLabelTplRule, OcrLabelTplSup, normalize_empty_text,
@@ -256,7 +256,7 @@ impl OcrLabelTplService {
             Some(dot) if dot > 0 && dot < file_name.len() - 1 => file_name[dot..].to_lowercase(),
             _ => String::new(),
         };
-        let target = dir_abs.join(format!("{}{ext}", Uuid::new_v4()));
+        let target = dir_abs.join(format!("{}{ext}", new_uuid_v4()));
         fs::create_dir_all(&dir_abs).map_err(|error| {
             AppError::internal(format!(
                 "创建模板图目录失败: {}: {error}",
@@ -278,6 +278,27 @@ impl OcrLabelTplService {
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))
     }
+}
+
+/// 生成 RFC 4122 v4 随机 UUID 文本（8-4-4-4-12 小写十六进制）。
+///
+/// 输出形状与 Java `UUID.randomUUID().toString()` 一致：第 7 字节高 4 位固定为
+/// 版本号 4，第 9 字节高 2 位固定为 RFC 4122 变体 `10`；其余位全部随机。
+fn new_uuid_v4() -> String {
+    let mut bytes = rand::random::<[u8; 16]>();
+    // 版本位：第 7 字节高 4 位置为 0100（版本 4）。
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    // 变体位：第 9 字节高 2 位置为 10（RFC 4122 变体）。
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = encode_lower(&bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /// 归一化模板及子表的可空文本字段。
@@ -479,8 +500,6 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use uuid::Uuid;
-
     use crate::db::DbPool;
     use crate::error::{AppError, BusinessCode};
     use crate::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
@@ -489,7 +508,7 @@ mod tests {
     use crate::service::system_config::SystemConfigService;
     use crate::service::test_support::{cleanup, setup_database};
 
-    use super::{OcrLabelTplService, lexical_absolute};
+    use super::{OcrLabelTplService, lexical_absolute, new_uuid_v4};
 
     /// 构造未持久化的标签模板，默认无主规则与子表。
     ///
@@ -589,6 +608,21 @@ mod tests {
             Err(AppError::Business(BusinessCode::BusinessError, message)) => message,
             other => panic!("期望业务错误，实际：{other:?}"),
         }
+    }
+
+    /// 判断文本是否为 RFC 4122 v4 小写 UUID 的 8-4-4-4-12 形式。
+    ///
+    /// 形参 `text`：待校验的 UUID 文本。
+    fn is_uuid_v4(text: &str) -> bool {
+        let parts: Vec<&str> = text.split('-').collect();
+        let lengths: Vec<usize> = parts.iter().map(|part| part.len()).collect();
+        lengths == [8, 4, 4, 4, 12]
+            && parts[2].starts_with('4')
+            && matches!(parts[3].as_bytes().first(), Some(b'8' | b'9' | b'a' | b'b'))
+            // Java UUID 文本只含小写十六进制字符。
+            && text
+                .chars()
+                .all(|ch| ch == '-' || ch.is_ascii_digit() || ('a'..='f').contains(&ch))
     }
 
     /// 统计指定表记录数。
@@ -1352,6 +1386,24 @@ mod tests {
     }
 
     #[test]
+    fn should_generate_uuid_v4_text() {
+        let text = new_uuid_v4();
+        let parts: Vec<&str> = text.split('-').collect();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
+        assert_eq!(&parts[2][0..1], "4");
+        assert!(matches!(&parts[3][0..1], "8" | "9" | "a" | "b"));
+        assert!(text.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn should_generate_distinct_uuid_v4_text() {
+        assert_ne!(new_uuid_v4(), new_uuid_v4());
+    }
+
+    #[test]
     fn should_store_template_image_under_code_dir_with_lowercase_ext() {
         let (dir, pool) = setup_database();
         let config = Arc::new(SystemConfigService::new(pool.clone()));
@@ -1378,7 +1430,7 @@ mod tests {
             Some("png")
         );
         let stem = stored_path.file_stem().unwrap().to_str().unwrap();
-        assert!(Uuid::parse_str(stem).is_ok());
+        assert!(is_uuid_v4(stem));
         assert_eq!(
             stored_path.file_name().unwrap().to_str().unwrap(),
             format!("{stem}.png")
@@ -1404,7 +1456,7 @@ mod tests {
         assert_eq!(fs::read(stored_path).unwrap(), b"png-bytes");
         assert_eq!(fs::read(replaced_path).unwrap(), b"jpg-bytes");
         let replaced_stem = replaced_path.file_stem().unwrap().to_str().unwrap();
-        assert!(Uuid::parse_str(replaced_stem).is_ok());
+        assert!(is_uuid_v4(replaced_stem));
         assert_ne!(replaced_stem, stem);
 
         drop(service);
@@ -1439,7 +1491,7 @@ mod tests {
             assert!(stored_path.extension().is_none());
             let name = stored_path.file_name().unwrap().to_str().unwrap();
             assert!(!name.contains('.'));
-            assert!(Uuid::parse_str(name).is_ok());
+            assert!(is_uuid_v4(name));
         }
 
         // 相对路径经词法归一为绝对路径且不产生扩展长度前缀。

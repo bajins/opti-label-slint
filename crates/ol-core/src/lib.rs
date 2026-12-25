@@ -12,6 +12,7 @@ pub mod excel;
 pub mod fingerprint;
 #[cfg(windows)]
 mod fingerprint_win;
+mod hex;
 pub mod javacompat;
 pub mod license;
 pub mod license_service;

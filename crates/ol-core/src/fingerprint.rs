@@ -192,7 +192,7 @@ fn fallback_fingerprint() -> String {
 ///
 /// 形参 `bytes`：待哈希的字节。
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::hex::encode_lower(&Sha256::digest(bytes))
 }
 
 /// 按 OSHI `ParseUtil.hexStringToString` 语义把十六进制文本还原为字符串。

@@ -562,7 +562,7 @@ mod tests {
     }
 
     fn sha256_hex(input: &str) -> String {
-        hex::encode(Sha256::digest(input.as_bytes()))
+        crate::hex::encode_lower(&Sha256::digest(input.as_bytes()))
     }
 
     fn java_double_string(value: f64) -> String {

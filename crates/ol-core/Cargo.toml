@@ -12,7 +12,6 @@ bigdecimal = { workspace = true }
 calamine = { workspace = true }
 chrono = { workspace = true }
 flate2 = { workspace = true }
-hex = { workspace = true }
 image = { workspace = true }
 pcre2 = { workspace = true }
 rand = { workspace = true }
@@ -29,7 +28,6 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-uuid = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 network-interface = { workspace = true }

@@ -38,7 +38,7 @@ const JAVA_BASE64: GeneralPurpose = GeneralPurpose::new(
 
 /// 返回 [`KEY_PLAIN`] 的 SHA-256 摘要小写十六进制串（64 字符）。
 pub fn derive_key_hex() -> String {
-    hex::encode(Sha256::digest(KEY_PLAIN.as_bytes()))
+    crate::hex::encode_lower(&Sha256::digest(KEY_PLAIN.as_bytes()))
 }
 
 /// 取 SHA-256 摘要的前 `n` 字节作为 AES 密钥（截断派生，非独立 KDF）。
@@ -243,14 +243,14 @@ mod tests {
             derive_key_hex(),
             "02f248b68e42a9a1f386a386ed66b574e6864b255f3dd3f5640b3de0d4c7c1b7"
         );
+        // 密钥字节经小写十六进制重编码后与金标串逐字符一致。
         assert_eq!(
-            derive_aes_key(16).unwrap(),
-            hex::decode("02f248b68e42a9a1f386a386ed66b574").unwrap()
+            crate::hex::encode_lower(&derive_aes_key(16).unwrap()),
+            "02f248b68e42a9a1f386a386ed66b574"
         );
         assert_eq!(
-            derive_aes_key(32).unwrap(),
-            hex::decode("02f248b68e42a9a1f386a386ed66b574e6864b255f3dd3f5640b3de0d4c7c1b7")
-                .unwrap()
+            crate::hex::encode_lower(&derive_aes_key(32).unwrap()),
+            "02f248b68e42a9a1f386a386ed66b574e6864b255f3dd3f5640b3de0d4c7c1b7"
         );
         assert!(matches!(derive_aes_key(0), Err(AppError::Internal(_))));
         assert!(matches!(derive_aes_key(33), Err(AppError::Internal(_))));
