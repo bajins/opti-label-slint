@@ -422,7 +422,7 @@ fn build_pipeline(
         barcode: Arc::new(barcode),
         events: sink,
         clock: fixed_clock(),
-        tz: JavaTz { offset_seconds: 0 },
+        tz: Arc::new(|| JavaTz { offset_seconds: 0 }),
         actor: Arc::new(|| "tester".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     })

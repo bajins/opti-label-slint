@@ -368,9 +368,9 @@ fn build_pipeline(
         barcode: Arc::new(EmptyBarcode),
         events: Arc::new(sink) as Arc<dyn OcrEventSink>,
         clock: fixed_clock(),
-        tz: JavaTz {
+        tz: Arc::new(|| JavaTz {
             offset_seconds: 8 * 3600,
-        },
+        }),
         actor: Arc::new(|| "server".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     });

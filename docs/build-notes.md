@@ -292,6 +292,14 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 - 红绿：新增 `should_use_dynamic_actor_for_ocr_log` 先以 E0425（测试装配辅助缺失）失败；实现后同一管线先后以 `alice`、`bob` 落库并通过。
 - 验证命令与结果（构建环境同 §2）：`cargo test -p ol-ocr --lib should_use_dynamic_actor_for_ocr_log` 1 passed；`cargo fmt --all -- --check` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过；`cargo test --workspace` **782 passed / 0 failed / 9 ignored**。
 
+### 3.10 P-87 `@date` 使用识别时区（2026-12-25）
+
+> 状态：**P-87 PASS**。对应 `docs/superpowers/plans/2026-12-25-parity-residual-plan.md` Task 3。
+
+- 变更：`OcrDependencies.tz` 由固定 `JavaTz` 改为提供者闭包（`Arc<dyn Fn() -> JavaTz + Send + Sync>`）；`match_templates` 在调用模板打分前读取一次当前偏移，`escape`/epoch 换算使用该值；`build_ocr_services` 注入 `chrono::Local::now().offset().local_minus_utc()`，识别时读取系统当前偏移，跨夏令时或运行期修改系统时区后下一次识别即生效。`JavaTz` 结构与日期换算实现不变，识别日志审计人逻辑不变。
+- 红绿：新增 `should_use_current_timezone_provider` 先以 E0425（`harness_with_providers` 装配辅助缺失）失败；实现后同一管线先后以 `+8h`、`-5h` 提供者值换算 epoch 秒 `1700000000`，分别得到 `2023-11-15 06:13`、`2023-11-14 17:13` 并通过。
+- 验证命令与结果（构建环境同 §2）：`cargo test -p ol-ocr should_use_current_timezone_provider` 1 passed；`cargo fmt --all` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过（exit 0）；`cargo test --workspace` **783 passed / 0 failed / 9 ignored**。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |

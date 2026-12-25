@@ -379,8 +379,8 @@ pub struct OcrDependencies {
     pub events: Arc<dyn OcrEventSink>,
     /// 识别号生成使用的时间源。
     pub clock: Arc<dyn Fn() -> NaiveDateTime + Send + Sync>,
-    /// 日期指令换算使用的时区偏移。
-    pub tz: JavaTz,
+    /// 日期指令换算使用的时区偏移提供者：每次模板匹配调用一次，读取识别时刻的系统偏移。
+    pub tz: Arc<dyn Fn() -> JavaTz + Send + Sync>,
     /// 识别日志审计人提供者：落库时调用一次，读取当前登录会话用户。
     ///
     /// 源项目由进程级 `UserSession` 取当前登录用户；应用装配注入读取会话状态的闭包，
@@ -934,6 +934,8 @@ impl OcrPipeline {
                 _ => HashMap::new(),
             };
             let mut refine = |block: &LabelBlock| refined.get(block).cloned();
+            // 时区偏移每次匹配读取一次：跨夏令时或运行期修改系统时区后，下一次识别即生效。
+            let tz = (self.deps.tz)();
             let best = pick_best_template(
                 image_path.as_deref(),
                 Some(ocr_text),
@@ -942,7 +944,7 @@ impl OcrPipeline {
                 &templates,
                 &mut refine,
                 |template_override| self.deps.config.resolve_qr_sanitize(template_override),
-                self.deps.tz,
+                tz,
             );
             if let Some(choice) = best {
                 let best_score = choice.score;
@@ -1819,7 +1821,7 @@ mod tests {
         sink: Arc<RecordingSink>,
         timeout: Duration,
     ) -> Harness {
-        harness_with_actor(
+        harness_with_providers(
             config,
             templates,
             router,
@@ -1828,10 +1830,11 @@ mod tests {
             sink,
             timeout,
             Arc::new(|| "tester".to_owned()),
+            fixed_tz(),
         )
     }
 
-    /// 以显式依赖与动态审计人装配管线。
+    /// 以显式依赖与动态提供者（审计人、时区）装配管线。
     ///
     /// 形参 `config`：配置端口桩；
     /// 形参 `templates`：启用模板池；
@@ -1840,9 +1843,10 @@ mod tests {
     /// 形参 `logs`：日志存储桩；
     /// 形参 `sink`：事件端口桩；
     /// 形参 `timeout`：条码 join 上限；
-    /// 形参 `actor`：识别日志审计人提供者，落库时调用。
+    /// 形参 `actor`：识别日志审计人提供者，落库时调用；
+    /// 形参 `tz`：时区偏移提供者，每次模板匹配调用。
     #[allow(clippy::too_many_arguments)]
-    fn harness_with_actor(
+    fn harness_with_providers(
         config: FakeConfig,
         templates: Vec<OcrLabelTpl>,
         router: Arc<FakeRouter>,
@@ -1851,6 +1855,7 @@ mod tests {
         sink: Arc<RecordingSink>,
         timeout: Duration,
         actor: Arc<dyn Fn() -> String + Send + Sync>,
+        tz: Arc<dyn Fn() -> JavaTz + Send + Sync>,
     ) -> Harness {
         let catalog = Arc::new(FakeCatalog { templates });
         let mtrl = Arc::new(FakeMtrl::new(vec![sample_mtrl()]));
@@ -1863,9 +1868,7 @@ mod tests {
             barcode: barcode.clone(),
             events: sink.clone(),
             clock: fixed_clock(),
-            tz: JavaTz {
-                offset_seconds: 8 * 3600,
-            },
+            tz,
             actor,
             barcode_join_timeout: timeout,
         });
@@ -1881,6 +1884,13 @@ mod tests {
     fn fixed_clock() -> Arc<dyn Fn() -> NaiveDateTime + Send + Sync> {
         Arc::new(|| {
             NaiveDateTime::parse_from_str("2026-12-21 10:30:00", "%Y-%m-%d %H:%M:%S").unwrap()
+        })
+    }
+
+    /// 构造固定东八区的时区偏移提供者。
+    fn fixed_tz() -> Arc<dyn Fn() -> JavaTz + Send + Sync> {
+        Arc::new(|| JavaTz {
+            offset_seconds: 8 * 3600,
         })
     }
 
@@ -2263,9 +2273,7 @@ mod tests {
             barcode: Arc::new(FakeBarcode::new(Vec::new())),
             events: sink.clone(),
             clock: fixed_clock(),
-            tz: JavaTz {
-                offset_seconds: 8 * 3600,
-            },
+            tz: fixed_tz(),
             actor: Arc::new(|| "tester".to_owned()),
             barcode_join_timeout: Duration::from_secs(5),
         });
@@ -2713,7 +2721,7 @@ mod tests {
                     .unwrap_or_else(|_| SYSTEM_ACTOR.to_owned())
             })
         };
-        let harness = harness_with_actor(
+        let harness = harness_with_providers(
             FakeConfig::paddle(),
             vec![sample_template()],
             Arc::new(FakeRouter::new(RouterOutcome::Blocks(vec![line(
@@ -2728,6 +2736,7 @@ mod tests {
             Arc::new(RecordingSink::new()),
             Duration::from_secs(5),
             provider,
+            fixed_tz(),
         );
 
         // 第一次识别落库时读取共享状态中的当前审计人。
@@ -2744,5 +2753,61 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[1].created_by, "bob");
         assert_eq!(logs[1].updated_by, "bob");
+    }
+
+    #[test]
+    fn should_use_current_timezone_provider() {
+        // 共享偏移状态：模拟两次识别之间系统时区（跨 DST）发生变化。
+        let offset = Arc::new(RwLock::new(8 * 3600));
+        let tz: Arc<dyn Fn() -> JavaTz + Send + Sync> = {
+            let state = Arc::clone(&offset);
+            Arc::new(move || JavaTz {
+                offset_seconds: *state.read().unwrap(),
+            })
+        };
+        // 日期指令模板：提取 10 位 epoch 秒后按识别时的时区偏移换算为本地时间。
+        let mut template = base_template("TPL-DATE");
+        template.ocr_match_rule = Some(r"批号[:：]\s*(\d+)".to_owned());
+        template.rules = vec![rule("batch_no", Some("$1"), None)];
+        template.rules[0].escape_expression = Some("@date:epoch=>yyyy-MM-dd HH:mm".to_owned());
+        let harness = harness_with_providers(
+            FakeConfig::paddle(),
+            vec![template],
+            Arc::new(FakeRouter::new(RouterOutcome::Blocks(vec![line(
+                "批号: 1700000000",
+                0,
+                0,
+                120,
+                20,
+            )]))),
+            Arc::new(FakeBarcode::new(Vec::new())),
+            Arc::new(FakeLogStore::new()),
+            Arc::new(RecordingSink::new()),
+            Duration::from_secs(5),
+            Arc::new(|| "tester".to_owned()),
+            tz,
+        );
+
+        // 东八区：1700000000（2023-11-14 22:13:20 UTC）换算为 2023-11-15 06:13。
+        let first = harness.pipeline.recognize_blocking(None);
+        assert_eq!(
+            first
+                .template
+                .as_ref()
+                .map(|template| template.code.as_str()),
+            Some("TPL-DATE")
+        );
+        assert_eq!(
+            first.field_extractions[0].ocr_value.as_deref(),
+            Some("2023-11-15 06:13")
+        );
+
+        // 识别之间切换偏移：第二次必须读取提供者当前值，而非装配时快照。
+        *offset.write().unwrap() = -5 * 3600;
+        let second = harness.pipeline.recognize_blocking(None);
+        assert_eq!(
+            second.field_extractions[0].ocr_value.as_deref(),
+            Some("2023-11-14 17:13")
+        );
     }
 }

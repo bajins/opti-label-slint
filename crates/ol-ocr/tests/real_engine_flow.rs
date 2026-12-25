@@ -562,9 +562,9 @@ fn run_real_pipeline(engine: OcrEngineType, tier: ModelTier, data_dir: &Path, im
         clock: Arc::new(|| {
             NaiveDateTime::parse_from_str("2026-12-21 10:30:00", "%Y-%m-%d %H:%M:%S").unwrap()
         }),
-        tz: JavaTz {
+        tz: Arc::new(|| JavaTz {
             offset_seconds: 8 * 3600,
-        },
+        }),
         actor: Arc::new(|| SYSTEM_ACTOR.to_owned()),
         barcode_join_timeout: DEFAULT_BARCODE_JOIN_TIMEOUT,
     });

@@ -463,9 +463,9 @@ fn build_pipeline(
         barcode,
         events: sink,
         clock: fixed_clock(),
-        tz: JavaTz {
+        tz: Arc::new(|| JavaTz {
             offset_seconds: 8 * 3600,
-        },
+        }),
         actor: Arc::new(|| "e2e".to_owned()),
         barcode_join_timeout: Duration::from_secs(5),
     })

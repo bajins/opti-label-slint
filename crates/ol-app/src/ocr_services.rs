@@ -448,9 +448,10 @@ pub fn build_ocr_services(
         barcode,
         events: event_sink,
         clock: Arc::new(|| chrono::Local::now().naive_local()),
-        tz: JavaTz {
+        // 每次识别读取系统当前偏移：跨夏令时或运行期修改系统时区后立即生效。
+        tz: Arc::new(|| JavaTz {
             offset_seconds: chrono::Local::now().offset().local_minus_utc(),
-        },
+        }),
         actor,
         barcode_join_timeout: DEFAULT_BARCODE_JOIN_TIMEOUT,
     });
