@@ -4,6 +4,8 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ol_core::javacompat::str::java_trim;
+
 use super::{PAGE_LOGIN, StartupController, developer, license};
 use crate::tasks::is_current_login_request;
 
@@ -39,6 +41,15 @@ pub enum MouseButton {
     Left,
     /// 右键。
     Right,
+}
+
+/// 按 Java `String.trim` 语义归一化登录用户名：去除首尾码点不大于 U+0020 的字符。
+///
+/// NBSP 等非 ASCII 空白保留原样；密码不参与归一化。
+///
+/// 形参 `raw`：界面输入的用户名原文。
+pub(crate) fn normalize_username(raw: &str) -> String {
+    java_trim(raw).to_owned()
 }
 
 /// 校验登录表单：用户名与密码都不能为空。
@@ -116,7 +127,7 @@ pub fn bind(controller: &Rc<StartupController>) {
     }
 }
 
-/// 进入登录页：递增请求令牌、复位忙碌标记，清空错误与密码，并按试用模式显示返回箭头。
+/// 进入登录页：递增请求令牌、复位忙碌标记，清空错误、用户名与密码，并按试用模式显示返回箭头。
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
@@ -129,6 +140,7 @@ pub fn show(controller: &Rc<StartupController>) {
         .set(controller.login_request.get().wrapping_add(1));
     controller.login_busy.set(false);
     window.set_login_error_text("".into());
+    window.set_login_username("".into());
     window.set_login_password("".into());
     window.set_trial_mode(controller.trial_mode.get());
     window.set_page(PAGE_LOGIN);
@@ -142,7 +154,7 @@ fn submit(controller: &Rc<StartupController>) {
         return;
     };
     let form = LoginForm {
-        username: window.get_login_username().to_string(),
+        username: normalize_username(&window.get_login_username()),
         password: window.get_login_password().to_string(),
     };
     if let Err(errors) = validate_login_form(&form) {
@@ -220,7 +232,7 @@ fn record_mouse_button(controller: &Rc<StartupController>, code: i32) {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{LoginForm, MouseButton, is_dev_gesture, validate_login_form};
+    use super::{LoginForm, MouseButton, is_dev_gesture, normalize_username, validate_login_form};
 
     /// 构造右右左右手势，各事件间隔由 `step` 决定。
     fn gesture(step: Duration) -> Vec<(MouseButton, Instant)> {
@@ -291,6 +303,19 @@ mod tests {
             "调试输出应包含脱敏标记：{output}"
         );
         assert!(!output.contains("secret"), "调试输出不得包含密码：{output}");
+    }
+
+    #[test]
+    fn should_trim_username_with_java_trim() {
+        assert_eq!(normalize_username(" alice \t"), "alice");
+        // Java trim 只去 <= U+0020，NBSP 保留。
+        assert_eq!(normalize_username("\u{00A0}alice"), "\u{00A0}alice");
+        // U+0020 以内的控制字符同样裁掉，全角空格等非 ASCII 空白保留。
+        assert_eq!(normalize_username("\u{001F}admin\u{0020}"), "admin");
+        assert_eq!(
+            normalize_username("\u{3000}admin\u{3000}"),
+            "\u{3000}admin\u{3000}"
+        );
     }
 
     #[test]

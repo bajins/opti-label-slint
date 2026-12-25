@@ -112,7 +112,7 @@ export component LoginPage inherits Rectangle {
                     horizontal-alignment: center;
                 }
 
-                Input {
+                username-input := Input {
                     text <=> root.username;
                     placeholder: "用户名";
                     label: "用户名";
@@ -121,7 +121,7 @@ export component LoginPage inherits Rectangle {
                     }
                 }
 
-                Input {
+                password-input := Input {
                     text <=> root.password;
                     placeholder: "密码";
                     label: "密码";
@@ -147,5 +147,10 @@ export component LoginPage inherits Rectangle {
                 }
             }
         }
+    }
+
+    // 打开登录页时初始焦点落在用户名输入框。
+    init => {
+        username-input.take-focus();
     }
 }

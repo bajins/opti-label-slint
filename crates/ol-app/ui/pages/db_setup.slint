@@ -62,7 +62,7 @@ export component DbSetupPage inherits Rectangle {
                         color: Theme.muted;
                         font-size: 13px;
                     }
-                    Input {
+                    db-name-input := Input {
                         text <=> root.db-name;
                         placeholder: "请输入数据库名称";
                         label: "数据库名称";
@@ -194,5 +194,10 @@ export component DbSetupPage inherits Rectangle {
                 }
             }
         }
+    }
+
+    // 打开数据库初始化页时初始焦点落在数据库名称输入框；busy 禁用不改变初始聚焦时机。
+    init => {
+        db-name-input.take-focus();
     }
 }
