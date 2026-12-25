@@ -651,3 +651,33 @@ fn should_reject_doctype_external_entity_and_broken_xml() {
         fs::read(xml_cases_dir().join("malformed.xml")).expect("malformed 夹具应可读取");
     assert!(decode_xml_bytes(&malformed).is_none());
 }
+
+#[test]
+fn should_decode_table_layout_flags_from_instruction_fixtures() {
+    // 四语言表头/分页夹具以 camelCase 声明表头固定、首页隐藏与不打印高度。
+    // 用例根是 `{ panel, datas }` 包装，取 `panel` 子节点经 `decode_json` 解码；
+    // 字段若未被识别（如误写蛇形键），解码结果回落默认值，本测试即失败。
+    for language in ["zpl", "tspl", "epl", "escpos"] {
+        let dir = fixture_root()
+            .join("cases")
+            .join("instruction")
+            .join(language);
+
+        let head_case = read_json(&dir.join("table_head_fix_hidden.json"));
+        let head_panel = decode_json(&head_case["panel"].to_string()).expect("表头夹具应可解码");
+        assert_eq!(head_panel.table_head_fix, 1, "{language} tableHeadFix");
+        assert_eq!(
+            head_panel.first_page_table_head_hidden, 1,
+            "{language} firstPageTableHeadHidden"
+        );
+
+        let paging_case = read_json(&dir.join("table_paging.json"));
+        let paging_panel =
+            decode_json(&paging_case["panel"].to_string()).expect("分页夹具应可解码");
+        assert_eq!(
+            paging_panel.table_not_print_height,
+            Some(4),
+            "{language} tableNotPrintHeight"
+        );
+    }
+}

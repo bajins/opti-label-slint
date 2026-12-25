@@ -69,8 +69,8 @@
       }
     ],
     "modelParameterList": [],
-    "table_head_fix": 1,
-    "first_page_table_head_hidden": 1
+    "tableHeadFix": 1,
+    "firstPageTableHeadHidden": 1
   },
   "datas": [
     {
