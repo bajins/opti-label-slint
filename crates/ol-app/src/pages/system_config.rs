@@ -1310,12 +1310,16 @@ fn execute_watch_toggle(controller: &Rc<StartupController>, page: &SystemConfigP
             complete_watch_op(controller, page);
             return;
         };
+        // 在界面线程捕获发起操作时的审计人，后台写库沿用当前登录用户身份。
+        let actor = controller.audit_actor();
         let token = next_request_token();
         page.watch_token.set(token);
         controller.spawn_task(
             move || {
-                port.stop();
-                service.set_watch_enabled(false)
+                audit::with_actor(&actor, || {
+                    port.stop();
+                    service.set_watch_enabled(false)
+                })
             },
             move |controller, result| deliver_watch_stop(controller, token, result),
         );
@@ -1328,10 +1332,16 @@ fn execute_watch_toggle(controller: &Rc<StartupController>, page: &SystemConfigP
     let tpl = Arc::clone(&services.tpl);
     let sup = Arc::clone(&services.sup);
     let dir = page.watch_dir.borrow().clone();
+    // 在界面线程捕获发起操作时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     let token = next_request_token();
     page.watch_token.set(token);
     controller.spawn_task(
-        move || start_watch_task(&service, &tpl, &sup, port.as_ref(), &dir),
+        move || {
+            audit::with_actor(&actor, || {
+                start_watch_task(&service, &tpl, &sup, port.as_ref(), &dir)
+            })
+        },
         move |controller, result| deliver_watch_start(controller, token, result),
     );
 }
@@ -1450,23 +1460,27 @@ fn start_watch_apply(controller: &Rc<StartupController>, page: &SystemConfigPage
     let port = Arc::clone(&controller.context.watch_port);
     let last_watch_dir = page.last_watch_dir.borrow().clone();
     let watching = page.watching.get();
+    // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     let token = next_request_token();
     page.watch_token.set(token);
     controller.spawn_task(
         move || {
-            apply_watch_config(
-                &service,
-                &tpl,
-                &sup,
-                port.as_ref(),
-                WatchApplyInput {
-                    watch_dir,
-                    archive_dir,
-                    archive_enabled,
-                    last_watch_dir,
-                    watching,
-                },
-            )
+            audit::with_actor(&actor, || {
+                apply_watch_config(
+                    &service,
+                    &tpl,
+                    &sup,
+                    port.as_ref(),
+                    WatchApplyInput {
+                        watch_dir,
+                        archive_dir,
+                        archive_enabled,
+                        last_watch_dir,
+                        watching,
+                    },
+                )
+            })
         },
         move |controller, result| deliver_watch_apply(controller, token, result),
     );
@@ -1773,23 +1787,27 @@ fn engine_save(controller: &Rc<StartupController>) {
         return;
     };
     let data_dir = controller.context.data_dir.clone();
+    // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     controller.spawn_task(
-        move || -> Result<EngineSaveOutcome, AppError> {
-            // OneOCR 可能仅通过 Appx 安装：复用带 Appx 回退的目录发现；Paddle 只校验支持集。
-            let available = match engine {
-                OcrEngineType::OneOcr => oneocr::is_available(&data_dir, tier),
-                OcrEngineType::RustPaddleOcr => {
-                    service.is_ocr_engine_available(engine, tier, &data_dir)
+        move || {
+            audit::with_actor(&actor, || -> Result<EngineSaveOutcome, AppError> {
+                // OneOCR 可能仅通过 Appx 安装：复用带 Appx 回退的目录发现；Paddle 只校验支持集。
+                let available = match engine {
+                    OcrEngineType::OneOcr => oneocr::is_available(&data_dir, tier),
+                    OcrEngineType::RustPaddleOcr => {
+                        service.is_ocr_engine_available(engine, tier, &data_dir)
+                    }
+                };
+                if !available {
+                    return Ok(EngineSaveOutcome::Unavailable(engine_unavailable_text(
+                        engine, tier,
+                    )));
                 }
-            };
-            if !available {
-                return Ok(EngineSaveOutcome::Unavailable(engine_unavailable_text(
-                    engine, tier,
-                )));
-            }
-            service.set_ocr_engine_type(engine)?;
-            service.set_ocr_model_tier(tier)?;
-            Ok(EngineSaveOutcome::Saved)
+                service.set_ocr_engine_type(engine)?;
+                service.set_ocr_model_tier(tier)?;
+                Ok(EngineSaveOutcome::Saved)
+            })
         },
         move |controller, result| deliver_engine_save(controller, token, result),
     );
@@ -1848,8 +1866,10 @@ fn qr_save(controller: &Rc<StartupController>) {
     if accepted != Some(true) {
         return;
     }
+    // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     controller.spawn_task(
-        move || service.set_qr_content_sanitize(sanitize),
+        move || audit::with_actor(&actor, || service.set_qr_content_sanitize(sanitize)),
         move |controller, result| deliver_qr_save(controller, token, result),
     );
 }
@@ -1902,17 +1922,21 @@ fn default_print_save(controller: &Rc<StartupController>) {
         return;
     };
     let pool = controller.context.db_pool.get().cloned();
+    // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     controller.spawn_task(
-        move || -> Result<(), AppError> {
-            service.set_default_printer_name(printer_name.as_deref())?;
-            // 源仅在选中模板并按名称命中时写入模板主键；未选模板保持原配置。
-            if let Some(template_name) = template_name {
-                let options = load_printer_template_options(pool.as_ref())?;
-                if let Some(id) = template_id_by_name(&options, &template_name) {
-                    service.set_default_template_id(Some(id))?;
+        move || {
+            audit::with_actor(&actor, || -> Result<(), AppError> {
+                service.set_default_printer_name(printer_name.as_deref())?;
+                // 源仅在选中模板并按名称命中时写入模板主键；未选模板保持原配置。
+                if let Some(template_name) = template_name {
+                    let options = load_printer_template_options(pool.as_ref())?;
+                    if let Some(id) = template_id_by_name(&options, &template_name) {
+                        service.set_default_template_id(Some(id))?;
+                    }
                 }
-            }
-            Ok(())
+                Ok(())
+            })
         },
         move |controller, result| deliver_default_print_save(controller, token, result),
     );
@@ -1967,8 +1991,10 @@ fn close_action_save(controller: &Rc<StartupController>) {
     if accepted != Some(true) {
         return;
     }
+    // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
+    let actor = controller.audit_actor();
     controller.spawn_task(
-        move || service.set_close_action(action),
+        move || audit::with_actor(&actor, || service.set_close_action(action)),
         move |controller, result| deliver_close_action_save(controller, token, result),
     );
 }
@@ -2019,12 +2045,15 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use ol_core::db::{open_pool, run_migrations};
+    use ol_core::db::{DbPool, open_pool, run_migrations};
     use ol_core::error::AppError;
     use ol_core::model::{CloseAction, ModelTier, OcrEngineType, PrinterTplOption};
     use ol_core::service::ocr_label_sup::OcrLabelSupService;
     use ol_core::service::ocr_label_tpl::OcrLabelTplService;
-    use ol_core::service::system_config::SystemConfigService;
+    use ol_core::service::system_config::{
+        SystemConfigService, WATCH_ARCHIVE_DIRECTORY_KEY, WATCH_ARCHIVE_ENABLED_KEY,
+        WATCH_DIRECTORY_KEY,
+    };
 
     use super::*;
 
@@ -2125,6 +2154,8 @@ mod tests {
     struct TestServices {
         /// 独占临时目录，测试结束清理。
         dir: PathBuf,
+        /// 测试数据库连接池，供断言审计字段。
+        pool: DbPool,
         /// 系统配置服务。
         service: Arc<SystemConfigService>,
         /// 标签模板服务。
@@ -2148,10 +2179,25 @@ mod tests {
         let sup = OcrLabelSupService::new(pool.clone());
         TestServices {
             dir,
+            pool,
             service,
             tpl,
             sup,
         }
+    }
+
+    /// 读取指定配置键的创建人与更新人审计字段。
+    ///
+    /// 形参 `pool`：测试数据库连接池；
+    /// 形参 `key`：配置键名。
+    fn audit_columns(pool: &DbPool, key: &str) -> (String, String) {
+        let conn = pool.get().unwrap();
+        conn.query_row(
+            "SELECT created_by, updated_by FROM system_config WHERE config_key = ?1",
+            [key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
     }
 
     /// 构造最小页面控制器实例，用于验证页面状态层守卫。
@@ -2782,6 +2828,53 @@ mod tests {
         assert!(!fixture.service.is_archive_enabled());
         assert_eq!(port.start_calls.load(Ordering::SeqCst), 0);
         assert_eq!(port.stop_calls.load(Ordering::SeqCst), 0);
+
+        let fixture_dir = fixture.dir.clone();
+        drop(fixture);
+        remove_temp_dir(&fixture_dir);
+        remove_temp_dir(&target);
+    }
+
+    #[test]
+    fn should_record_current_actor_for_watch_config_writes() {
+        let fixture = setup_services("watch-apply-actor");
+        let target = temp_dir("watch-apply-actor-target");
+        let new_dir = target.join("new");
+        fs::create_dir_all(&new_dir).unwrap();
+        let new_text = new_dir.display().to_string();
+        let port = FakeWatchPort::ok();
+
+        // 模拟后台任务以捕获的登录用户上下文执行监控配置保存。
+        let output = audit::with_actor("alice", || {
+            apply_watch_config(
+                &fixture.service,
+                &fixture.tpl,
+                &fixture.sup,
+                &port,
+                WatchApplyInput {
+                    watch_dir: new_text,
+                    archive_dir: String::new(),
+                    archive_enabled: true,
+                    last_watch_dir: "C:\\old".to_owned(),
+                    watching: false,
+                },
+            )
+        })
+        .unwrap();
+        assert!(matches!(output.notice, WatchApplyNotice::Saved));
+
+        // 监控配置的三项写库均记录当前审计人，而非回落为 system。
+        for key in [
+            WATCH_ARCHIVE_ENABLED_KEY,
+            WATCH_ARCHIVE_DIRECTORY_KEY,
+            WATCH_DIRECTORY_KEY,
+        ] {
+            assert_eq!(
+                audit_columns(&fixture.pool, key),
+                ("alice".to_owned(), "alice".to_owned()),
+                "配置键 {key} 的审计人应为当前用户"
+            );
+        }
 
         let fixture_dir = fixture.dir.clone();
         drop(fixture);
