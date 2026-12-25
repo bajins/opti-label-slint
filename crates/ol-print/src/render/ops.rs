@@ -1294,8 +1294,10 @@ fn emit_arrow(
     border: &BorderSpec,
     fill: Option<Rgba>,
 ) {
-    // 源要求 codeFormat.split("-") 至少两段，否则告警并跳过绘制。
-    let Some((direction, arrow_type)) = code_format.split_once('-') else {
+    // 源要求 codeFormat.split("-") 至少两段，否则告警并跳过绘制；多余段忽略。
+    let mut parts = code_format.split('-');
+    let direction = parts.next().unwrap_or("");
+    let Some(arrow_type) = parts.next() else {
         warn!("箭头组件 codeFormat 格式不合法，缺少方向描述：{code_format}");
         return;
     };

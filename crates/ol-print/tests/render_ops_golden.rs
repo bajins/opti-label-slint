@@ -457,7 +457,8 @@ fn should_emit_circle_ellipse_wave_and_arrow_geometry() {
     let ellipse = bordered(model("ellipse", 10, 40, 20, 10), 1);
     let wave = bordered(model("breakeLine", 10, 60, 20, 10), 1);
     let mut arrow = bordered(model("arrow", 10, 80, 20, 10), 1);
-    arrow.code_format = Some("l-right".to_owned());
+    // 源 `split("-")` 取前两段，多余段忽略。
+    arrow.code_format = Some("l-right-extra".to_owned());
     let panel = panel(vec![circle, ellipse, wave, arrow]);
     let datas = vec![PrintData::new()];
     let ctx = context();
