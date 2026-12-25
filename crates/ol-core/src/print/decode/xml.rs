@@ -291,9 +291,8 @@ fn set_value_in_model(model: &mut PrintModel, name: &str, value: &str) {
 ///
 /// 对齐源 `DecodeXMLDoc.pxToMm`：`Math.round(px * 2540.0 / 7200.0 / scale)`，全程 double
 /// 运算（不使用 f32），`paper_scale` 为 0 时按 1。`Math.round` 语义为 floor(x+0.5)
-///（负数半值向正无穷，与 Rust `f64::round` 的远离零不同），结果按 Java `(int) long`
-/// 窄化（取低 32 位）；Rust `as i32` 为饱和转换，仅在绝对值超出 i32 范围时与 Java
-/// 回绕不同（模板几何不可达该量级）。
+///（负数半值向正无穷，与 Rust `f64::round` 的远离零不同）；`java_round_double` 返回 `i64`，
+/// 再经 `as i32` 取低 32 位截断，与 Java `(int) long` 一致。
 ///
 /// 形参 `px`：XML 像素值（mm×2.8346×纸张缩放倍数，72dpi 基准）；
 /// 形参 `paper_scale`：纸张缩放倍数，0 视为 1。

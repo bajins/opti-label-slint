@@ -8,8 +8,9 @@
 //! 采用 YAML 1.2 核心模式，重复键、1.1 布尔、时间戳、合并键与非有限数等边缘语义存在
 //! 差异；这些差异登记于 `docs/parity/README.md`（P-59），Golden 只覆盖两者一致的形态。
 //! 资源约束：`serde_yaml` 在反序列化时展开别名且不限制别名数量，解析前先按 SnakeYAML
-//! 默认值预检码点上限与别名记号预算（近似扫描，差异登记于 P-80），防止小型别名炸弹
-//! 放大内存。
+//! 默认值预检码点上限与别名记号预算（近似扫描，差异登记于 P-80）。该预检只是尽力而为的
+//! DoS 缓解，不是安全保证：块标量等内容未精确建模可能漏计，普通/块标量中的 `*` 也可能
+//! 被多计而误拒合法模板；P3c 入口必须另行限制模板大小与别名数量。
 
 use serde_yaml::Value as YamlValue;
 use tracing::warn;
@@ -81,16 +82,43 @@ enum AliasScanState {
     SingleQuoted,
     /// 双引号标量内部，反斜杠转义下一字符。
     DoubleQuoted,
-    /// 行注释内部，直到换行。
+    /// 行注释内部，直到 YAML 行终止符（LF/CR/NEL/U+2028/U+2029）。
     Comment,
+}
+
+/// 判断字符是否为 YAML 行终止符：LF、CR、NEL（U+0085）、LS（U+2028）、PS（U+2029）。
+///
+/// 形参 `ch`：待判断字符。
+fn is_yaml_line_break(ch: char) -> bool {
+    matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}')
+}
+
+/// 判断字符是否为 YAML 分隔空白（空格、制表符或行终止符）。
+///
+/// 仅用于判定指示符分隔与空白边界；NBSP 等非 YAML 空白字符按普通标量字符处理。
+///
+/// 形参 `ch`：待判断字符。
+fn is_yaml_space(ch: char) -> bool {
+    ch == ' ' || ch == '\t' || is_yaml_line_break(ch)
+}
+
+/// 判断指示符之后是否为合法分隔（输入结束或 YAML 空白）。
+///
+/// 形参 `next`：前瞻到的下一字符，输入结束为 `None`。
+fn is_indicator_separator(next: Option<char>) -> bool {
+    next.is_none_or(is_yaml_space)
 }
 
 /// 估算别名记号（`*name`）数量；超过 `limit` 时提前返回。
 ///
 /// SnakeYAML 在解析阶段按别名事件计数并拒绝超限文档，而 `serde_yaml` 在反序列化时展开
-/// 别名、无数量限制，小型别名炸弹即可放大内存。扫描器只排除单/双引号标量与行注释中的
-/// `*`；块标量内容与紧凑流式映射写法按普通文本处理，可能把文本中的 `*` 多计为别名——
-/// 多计只会更早拒绝、不会放过攻击输入（近似性登记于 parity）。
+/// 别名、无数量限制，小型别名炸弹即可放大内存。扫描器仅在其确认的节点起始位置开启
+/// 单/双引号标量并排除行注释，普通标量内部的引号按普通字符处理，避免括号/撇号吞掉后续
+/// 别名计数；行注释在 LF/CR/NEL/U+2028/U+2029 处结束。
+///
+/// 该预检只是尽力而为的 DoS 缓解，不是安全保证：块标量内容、多行普通标量续行、紧凑流式
+/// 写法（如 `{"a":"*b"}`）与锚点/标签后的引号未精确建模，可能漏计；块标量/普通标量中的
+/// `*` 也可能被多计而误拒合法模板。P3c 入口必须另行限制模板大小与别名数量（P-80）。
 ///
 /// 形参 `text`：UTF-8 YAML 文本；
 /// 形参 `limit`：别名预算，计数超过该值即提前返回。
@@ -98,25 +126,64 @@ fn count_alias_tokens(text: &str, limit: usize) -> usize {
     let mut state = AliasScanState::Plain;
     let mut escaped = false;
     let mut previous: Option<char> = None;
+    // 仅当处于节点起始位置时才允许开启引号标量；普通标量内的引号不改变状态。
+    let mut node_start = true;
+    // 当前行到目前为止仅含缩进空白，用于识别行首 `- `/`? ` 节点指示符。
+    let mut line_start = true;
+    // 流式集合嵌套深度：仅在流式上下文内 `,`/`[`/`{` 才引导新节点。
+    let mut flow_depth = 0usize;
     let mut count = 0usize;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match state {
-            AliasScanState::Plain => match ch {
-                '\'' => state = AliasScanState::SingleQuoted,
-                '"' => state = AliasScanState::DoubleQuoted,
-                // `#` 仅在行首或空白之后才开始注释（`a#b` 中的 `#` 属于普通标量）。
-                '#' if previous.is_none_or(char::is_whitespace) => {
+            AliasScanState::Plain => {
+                if is_yaml_line_break(ch) {
+                    node_start = true;
+                    line_start = true;
+                } else if ch == ' ' || ch == '\t' {
+                    // 空白保持节点起始与行首缩进状态。
+                } else if ch == '\'' && node_start {
+                    state = AliasScanState::SingleQuoted;
+                    node_start = false;
+                    line_start = false;
+                } else if ch == '"' && node_start {
+                    state = AliasScanState::DoubleQuoted;
+                    escaped = false;
+                    node_start = false;
+                    line_start = false;
+                } else if ch == '#' && previous.is_none_or(is_yaml_space) {
                     state = AliasScanState::Comment;
-                }
-                '*' if at_node_start(previous) => {
+                    node_start = false;
+                    line_start = false;
+                } else if ch == '*' && at_node_start(previous) {
                     count += 1;
                     if count > limit {
                         return count;
                     }
+                    node_start = false;
+                    line_start = false;
+                } else if matches!(ch, '[' | '{') && (node_start || flow_depth > 0) {
+                    flow_depth += 1;
+                    node_start = true;
+                    line_start = false;
+                } else if flow_depth > 0 && matches!(ch, ']' | '}') {
+                    flow_depth -= 1;
+                    node_start = false;
+                    line_start = false;
+                } else if flow_depth > 0 && ch == ',' {
+                    node_start = true;
+                    line_start = false;
+                } else if (ch == ':' || (line_start && matches!(ch, '-' | '?')))
+                    && is_indicator_separator(chars.peek().copied())
+                {
+                    // `:` 映射值指示符与行首 `- `/`? ` 指示符之后是节点起点。
+                    node_start = true;
+                    line_start = false;
+                } else {
+                    node_start = false;
+                    line_start = false;
                 }
-                _ => {}
-            },
+            }
             AliasScanState::SingleQuoted => {
                 if ch == '\'' {
                     // `''` 是标量内的转义单引号，仍处于单引号状态。
@@ -124,6 +191,8 @@ fn count_alias_tokens(text: &str, limit: usize) -> usize {
                         let _ = chars.next();
                     } else {
                         state = AliasScanState::Plain;
+                        node_start = false;
+                        line_start = false;
                     }
                 }
             }
@@ -134,11 +203,15 @@ fn count_alias_tokens(text: &str, limit: usize) -> usize {
                     escaped = true;
                 } else if ch == '"' {
                     state = AliasScanState::Plain;
+                    node_start = false;
+                    line_start = false;
                 }
             }
             AliasScanState::Comment => {
-                if ch == '\n' {
+                if is_yaml_line_break(ch) {
                     state = AliasScanState::Plain;
+                    node_start = true;
+                    line_start = true;
                 }
             }
         }
@@ -147,16 +220,16 @@ fn count_alias_tokens(text: &str, limit: usize) -> usize {
     count
 }
 
-/// 判断 `*` 是否处于节点起始位置：文本开头、空白之后或流式集合起始符之后。
+/// 判断 `*` 是否处于节点起始位置：文本开头、YAML 空白之后或流式/映射指示符之后。
 ///
-/// 普通标量内部的 `*`（如 `a*b`、URL 路径）不计入别名；`:` 之后计入以覆盖紧凑流式
-/// 映射写法，可能对 `b:*c` 之类的普通标量多计（保守方向，偏安全）。
+/// 普通标量内部的 `*`（如 `a*b`、URL 路径）不计入别名；`:` 或 `,` 之后计入以覆盖紧凑
+/// 流式映射/序列写法，可能对 `b:*c` 之类的普通标量多计（仅影响预检精度）。
 ///
 /// 形参 `previous`：当前字符之前的字符，文本开头为 `None`。
 fn at_node_start(previous: Option<char>) -> bool {
     match previous {
         None => true,
-        Some(prev) => prev.is_whitespace() || matches!(prev, '[' | '{' | ',' | ':'),
+        Some(prev) => is_yaml_space(prev) || matches!(prev, '[' | '{' | ',' | ':'),
     }
 }
 
@@ -225,6 +298,45 @@ mod tests {
         assert_eq!(count_alias_tokens("k: *a\n", MAX_ALIASES), 1);
         assert_eq!(count_alias_tokens("[*a, *b]", MAX_ALIASES), 2);
         assert_eq!(count_alias_tokens("- *a\n- \"x\"\n- *b\n", MAX_ALIASES), 2);
+        // 普通标量内的引号按普通字符处理，不得开启引号状态吞掉后续别名。
+        assert_eq!(count_alias_tokens("t: it's nice\nk: *a\n", MAX_ALIASES), 1);
+        assert_eq!(count_alias_tokens("t: a\"b\nk: *a\n", MAX_ALIASES), 1);
+        assert_eq!(count_alias_tokens("t: a[b] 'c\nk: *a\n", MAX_ALIASES), 1);
+        // 流式上下文中的逗号后仍可开启引号标量。
+        assert_eq!(count_alias_tokens("[\"*a\", '*b', *c]", MAX_ALIASES), 1);
+        // 行注释在 CR、NEL、LS、PS 处同样结束。
+        for separator in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            assert_eq!(
+                count_alias_tokens(&format!("# comment{separator}k: *a\n"), MAX_ALIASES),
+                1,
+                "注释终止符 {separator:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_reject_quote_and_comment_precheck_bypasses() {
+        // 普通标量内的撇号若被误当作标量起始，会吞掉后续全部别名计数。
+        let apostrophe = format!(
+            "t: it's nice\nbase: &a x\nl: [{}]\n",
+            "*a, ".repeat(MAX_ALIASES) + "*a"
+        );
+        assert_eq!(
+            count_alias_tokens(&apostrophe, MAX_ALIASES),
+            MAX_ALIASES + 1
+        );
+        assert!(decode_yaml(&apostrophe).is_none());
+
+        // 行注释只在 CR 处结束；CR 之后的 51 个别名必须计入并拒绝。
+        let cr_comment = format!(
+            "base: &a x\n# comment\rl: [{}]\n",
+            "*a, ".repeat(MAX_ALIASES) + "*a"
+        );
+        assert_eq!(
+            count_alias_tokens(&cr_comment, MAX_ALIASES),
+            MAX_ALIASES + 1
+        );
+        assert!(decode_yaml(&cr_comment).is_none());
     }
 
     #[test]
