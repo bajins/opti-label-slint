@@ -7,6 +7,11 @@
 //! 实现一次性分组引用扫描，等价于 token 正则 `\$\$|\$(?:(\d+)|([A-Za-z][A-Za-z0-9]*))`。
 //! 设计意图：不启用 UCP 以保持 `\d \w \s \b` 为 ASCII 语义，且不加
 //! `PCRE2_DOLLAR_ENDONLY` 以使 `$` 可匹配末尾换行之前，与 Java 默认行为对齐。
+//!
+//! 行终止符：编译前统一在模式最前拼上 `(*ANY)` newline 约定，使 `.`、`$` 与
+//! MULTILINE 锚点按 Java 的终止符集合（`\n`、`\r\n`、`\r`、U+0085、U+2028、U+2029）
+//! 识别行边界。PCRE2 ANY 与 Java 的唯一残差是 VT/FF：PCRE2 也把它们视为终止符，
+//! 因此 `.` 不匹配 VT/FF 而 `$` 可匹配末尾 VT/FF 之前；该残差按已知差异登记。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -121,11 +126,17 @@ fn lock_pattern_cache() -> MutexGuard<'static, PatternCache> {
 
 /// 不经缓存地编译正则（缓存未命中与测试专用）。
 ///
-/// 形参 `pattern`：PCRE2 语法的正则表达式字符串。
+/// 编译前把 `(*ANY)` 行终止符约定拼到模式最前：Java 的 `.`、`$` 与 MULTILINE 锚点
+/// 以 `\n`、`\r\n`、`\r`、U+0085、U+2028、U+2029 为终止符，PCRE2 ANY 覆盖同一集合，
+/// 但额外把 VT/FF 当作终止符，与 Java 的残差仅限这两个字符。
+///
+/// 形参 `pattern`：PCRE2 语法的正则表达式字符串（原始模式，不含终止符前缀）。
 fn compile_uncached(pattern: &str) -> Result<JavaRegex, RegexCompileError> {
+    // `(*ANY)` 必须位于模式最前，且与后续的 `(?i)` 等内联选项互不影响。
+    let prefixed = format!("(*ANY){pattern}");
     let inner = RegexBuilder::new()
         .utf(true)
-        .build(pattern)
+        .build(&prefixed)
         .map_err(|err| RegexCompileError(err.to_string()))?;
     let mut named_groups = HashMap::new();
     for (idx, name) in inner.capture_names().iter().enumerate() {
@@ -196,11 +207,12 @@ pub struct JavaRegex {
 impl JavaRegex {
     /// 编译正则表达式：先查进程级缓存，未命中才真正编译并写回缓存。
     ///
-    /// 开启 UTF 模式但不启用 UCP，使字符类保持 ASCII 语义；`$` 保持默认的
-    /// “可匹配末尾换行之前”行为，与 Java 默认一致。非法正则不写入缓存；缓存锁
-    /// 中毒时按内部状态恢复，不 panic。
+    /// 开启 UTF 模式但不启用 UCP，使字符类保持 ASCII 语义；编译前统一加 `(*ANY)`
+    /// 行终止符约定，使 `.`、`$` 与 MULTILINE 锚点按 Java 终止符集合工作，并保持
+    /// `$` 可匹配末尾终止符之前。缓存键始终是原始模式（不含前缀），避免同一模式
+    /// 因前缀重复缓存；非法正则不写入缓存；缓存锁中毒时按内部状态恢复，不 panic。
     ///
-    /// 形参 `pattern`：PCRE2 语法的正则表达式字符串。
+    /// 形参 `pattern`：PCRE2 语法的正则表达式字符串（原始模式）。
     pub fn compile(pattern: &str) -> Result<Self, RegexCompileError> {
         if let Some(regex) = lock_pattern_cache().get(pattern) {
             return Ok(regex);
@@ -688,6 +700,26 @@ mod tests {
     fn should_match_dollar_before_trailing_newline() {
         let re = JavaRegex::compile("abc$").expect("pattern compiles");
         assert!(re.is_match("abc\n"));
+    }
+
+    #[test]
+    fn should_match_java_line_terminators_for_dot_and_dollar() {
+        let dot = JavaRegex::compile("a.b").unwrap();
+        for text in [
+            "a\rb",
+            "a\r\nb",
+            "a\u{85}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "a\nb",
+        ] {
+            assert!(!dot.is_match(text), "Java 点号不应匹配行终止符: {text:?}");
+        }
+
+        let dollar = JavaRegex::compile("a$").unwrap();
+        for text in ["a\r", "a\r\n", "a\u{85}", "a\u{2028}", "a\u{2029}", "a\n"] {
+            assert!(dollar.is_match(text), "Java $ 应匹配末尾终止符前: {text:?}");
+        }
     }
 
     #[test]
