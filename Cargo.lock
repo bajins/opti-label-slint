@@ -4828,7 +4828,11 @@ dependencies = [
 name = "ol-print"
 version = "1.0.0"
 dependencies = [
+ "ol-core",
+ "serde_json",
  "sha2",
+ "tracing",
+ "ttf-parser",
 ]
 
 [[package]]

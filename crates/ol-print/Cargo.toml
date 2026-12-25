@@ -3,7 +3,13 @@ name = "ol-print"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+ol-core = { path = "../ol-core" }
+tracing = { workspace = true }
+ttf-parser = { workspace = true }
+
 [dev-dependencies]
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 
 [lints]
