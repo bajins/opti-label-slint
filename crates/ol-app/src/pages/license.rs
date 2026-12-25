@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Timer};
 
-use super::{PAGE_LICENSE, StartupController};
+use super::{PAGE_LICENSE, StartupController, refresh_startup_countdown};
 
 /// 绑定许可证激活页的全部界面回调。
 ///
@@ -72,6 +72,9 @@ pub fn show(controller: &Rc<StartupController>) {
     window.set_license_trial_enabled(trial_active);
     window.set_license_error_text("".into());
     window.set_page(PAGE_LICENSE);
+    // 状态文案已按调用 is_trial_active 之前的状态写入，此时再刷新倒计时，
+    // 确保回拨标记不会反过来改变页面文案分支。
+    refresh_startup_countdown(controller);
 }
 
 /// 复制机器指纹到系统剪贴板，并在 1.5 秒内显示「已复制」。

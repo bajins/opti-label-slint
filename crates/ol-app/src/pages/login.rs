@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ol_core::javacompat::str::java_trim;
 
-use super::{PAGE_LOGIN, StartupController, developer, license};
+use super::{PAGE_LOGIN, StartupController, developer, license, refresh_startup_countdown};
 use crate::tasks::is_current_login_request;
 
 /// 开发者入口手势允许的最大时间跨度。
@@ -144,6 +144,8 @@ pub fn show(controller: &Rc<StartupController>) {
     window.set_login_password("".into());
     window.set_trial_mode(controller.trial_mode.get());
     window.set_page(PAGE_LOGIN);
+    // 每次进入登录页立即刷新倒计时，覆盖首次进入以及从开发者验证页返回的场景。
+    refresh_startup_countdown(controller);
 }
 
 /// 校验表单并在后台线程执行认证；成功后写入会话并进入主界面。

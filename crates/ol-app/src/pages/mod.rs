@@ -178,8 +178,6 @@ impl StartupController {
         developer::bind(self);
         shell::bind(self);
         shell::bind_dialogs(self);
-        // 绑定后立即刷新一次，避免启动页首秒空白。
-        refresh_startup_countdown(self);
     }
 
     /// 投递后台启动判定任务并立即返回；加载页保持显示，结果回到界面线程后由
@@ -411,8 +409,11 @@ impl StartupController {
 
 /// 刷新启动期标题栏倒计时文案、颜色级别与可见性。
 ///
+/// 由许可证页与登录页在写入自身状态文案后调用，避免 `header_countdown` 内部的
+/// 试用状态判定早于页面文案计算执行。
+///
 /// 形参 `controller`：启动流控制器，提供窗口弱引用与授权校验器。
-fn refresh_startup_countdown(controller: &Rc<StartupController>) {
+pub(crate) fn refresh_startup_countdown(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };

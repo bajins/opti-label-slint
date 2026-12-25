@@ -446,10 +446,11 @@ export component AppWindow inherits Window {
         }
     }
 
-    // 启动期倒计时刷新：主界面由 Shell 自己的计时器负责，启动页由此处驱动。
+    // 启动期倒计时刷新：仅在源显示倒计时的许可证页与登录页运行，
+    // 避免加载页/数据库配置页触发授权状态读取；主界面由 Shell 自己的计时器负责。
     Timer {
         interval: 1000ms;
-        running: root.page != 10;
+        running: root.page == 1 || root.page == 3;
         triggered => {
             root.startup-countdown-tick();
         }
@@ -462,8 +463,9 @@ export component AppWindow inherits Window {
             pinned: root.pinned;
             maximized: root.maximized;
 
-            // 启动期倒计时：颜色分级与主界面顶栏一致（预警黄色、危险红色）。
-            if root.startup-countdown-visible : Text {
+            // 启动期倒计时：仅许可证页与登录页显示，颜色分级与主界面顶栏一致
+            // （预警黄色、危险红色）。
+            if root.startup-countdown-visible && (root.page == 1 || root.page == 3) : Text {
                 text: root.startup-countdown-text;
                 color: root.startup-countdown-level == 2 ? Theme.danger : (root.startup-countdown-level == 1 ? Theme.warning : Theme.muted);
                 font-size: Theme.font-size-md;
