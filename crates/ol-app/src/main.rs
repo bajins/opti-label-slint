@@ -1,5 +1,6 @@
 //! Opti-Label 桌面端入口：初始化日志与单实例守卫，创建无边框主窗口，
-//! 执行启动判定（许可证 → 数据库 → 登录），安装系统托盘后进入事件循环。
+//! 先显示加载页再在后台执行启动判定（许可证 → 数据库 → 管理员 → 服务装配），
+//! 安装系统托盘后进入事件循环。
 
 mod about;
 mod app;
@@ -116,7 +117,7 @@ fn run() -> Result<(), String> {
     // 窗口句柄通常在首轮事件循环后才可用，安装失败时内部会自动重试。
     ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
 
-    // 先让加载页绘制一帧，再执行启动判定与页面切换。
+    // 先让加载页绘制一帧，再投递后台启动判定；页面切换由结果回到界面线程后完成。
     let weak_controller = Rc::downgrade(&controller);
     slint::Timer::single_shot(Duration::from_millis(50), move || {
         if let Some(controller) = weak_controller.upgrade() {

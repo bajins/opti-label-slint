@@ -2,7 +2,9 @@
 //! 主界面业务页（供应商管理、供应商物料、目标字段、用户管理、数据库查询等）以及跨页面复用的 Excel 导入任务编排。
 //!
 //! [`StartupController`] 持有应用上下文与窗口弱引用，负责启动判定、页面路由以及
-//! 登录会话写入。页面回调只通过控制器访问共享状态，避免各页重复持有上下文副本。
+//! 登录会话写入。启动判定与数据库/服务装配在后台任务中完成，结果回到界面线程后由
+//! [`StartupController::apply_startup_state`] 切换到目标页面，加载页在此之前保持显示。
+//! 页面回调只通过控制器访问共享状态，避免各页重复持有上下文副本。
 
 pub mod database_query;
 pub mod db_setup;
@@ -31,15 +33,15 @@ use ol_core::model::{Role, User};
 use ol_ocr::events::OcrDoneEvent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
-use crate::app::{AppState, AppWindow, AppWindowUi, PAGE_STARTUP_ERROR, ToastItem, ToastState};
+use crate::app::{AppState, AppWindow, AppWindowUi, ToastItem, ToastState};
 use crate::context::{self, AppContext};
-use crate::dialog::DialogUiState;
+use crate::dialog::{DialogUiState, MessageSpec};
 use crate::image_preview::PreviewState;
 use crate::nav::PageId;
 use crate::session::Session;
 use crate::shell::{self, ShellState};
 use crate::slint_ids::toast_id_to_slint;
-use crate::startup::{StartupDestination, admin_repair_required, resolve_startup_destination};
+use crate::startup::{StartupState, decide_startup_state};
 use crate::tasks::{PendingTasks, TaskHandler, deliver_task_outcome};
 use crate::theme::ThemePreferences;
 use crate::toast::{ToastKind, ToastQueue};
@@ -173,41 +175,67 @@ impl StartupController {
         shell::bind_dialogs(self);
     }
 
-    /// 执行启动判定并切换到目标页面。
-    ///
-    /// 授权无效时进入许可证激活页；授权有效但数据库不可用时进入数据库配置页；
-    /// 两者都就绪时准备服务，存在启用管理员则进入登录页，否则进入数据库修复页。
+    /// 投递后台启动判定任务并立即返回；加载页保持显示，结果回到界面线程后由
+    /// [`Self::apply_startup_state`] 切换到目标页面。
     pub fn start(self: &Rc<Self>) {
-        let license_valid = self.context.license.is_valid();
-        let db_ready = context::database_ready(&self.context);
-        match resolve_startup_destination(license_valid, db_ready) {
-            StartupDestination::LicenseActivation => license::show(self),
-            StartupDestination::DatabaseSetup => {
-                // 启动判定仅在授权有效时进入数据库配置页，因此这里不属于试用模式。
-                db_setup::show(self);
-            }
-            StartupDestination::Login => {
-                self.trial_mode.set(false);
-                self.enter_authenticated_startup();
-            }
-        }
+        let context = Arc::clone(&self.context);
+        self.spawn_task(
+            move || prepare_startup(&context),
+            |controller, result| controller.apply_startup_state(result),
+        );
     }
 
-    /// 授权激活成功或进入试用后继续启动：数据库就绪准备服务并选择落点，否则进入数据库配置页。
+    /// 授权激活成功或进入试用后继续启动：后台完成判定与服务装配，结果回到界面线程后落点。
     ///
     /// 形参 `trial`：本次是否通过试用进入（决定登录页是否显示返回箭头）。
     pub fn continue_after_license(self: &Rc<Self>, trial: bool) {
         self.trial_mode.set(trial);
-        if context::database_ready(&self.context) {
-            self.enter_authenticated_startup();
-        } else {
-            db_setup::show(self);
+        let context = Arc::clone(&self.context);
+        self.spawn_task(
+            move || prepare_startup_after_license(&context),
+            |controller, result| controller.apply_startup_state(result),
+        );
+    }
+
+    /// 应用后台启动判定的结果：在界面线程切换到目标页面。
+    ///
+    /// 形参 `result`：后台启动任务返回的目标状态或错误。
+    ///
+    /// 失败时弹出错误消息并回到许可证激活页：启动错误页没有任何恢复入口，
+    /// 用户会滞留在无法操作的页面；回许可证页仍可重新导入授权或重试。
+    pub fn apply_startup_state(self: &Rc<Self>, result: Result<StartupState, AppError>) {
+        match result {
+            Ok(StartupState::LicenseActivation) => license::show(self),
+            Ok(StartupState::DatabaseSetup) => db_setup::show(self),
+            Ok(StartupState::AdminRepair { db_name }) => {
+                db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE, &db_name);
+            }
+            Ok(StartupState::Login) => {
+                // 服务已在后台装配完成，这里只把持久化的关闭行为读入内存。
+                self.app_state.refresh_close_action();
+                login::show(self);
+            }
+            Err(error) => {
+                shell::open_message(
+                    self,
+                    MessageSpec::error(
+                        "启动失败",
+                        format!("启动过程中发生异常，请重试或联系技术支持。\n{error}"),
+                    ),
+                    None,
+                );
+                license::show(self);
+            }
         }
     }
 
     /// 数据库初始化完成后准备连接池与服务，并补写首装时间与启动时间。
     ///
     /// 返回错误表示数据库可打开但服务初始化失败，由调用方决定提示方式。
+    ///
+    /// 启动判定改为后台任务后，生产路径统一走 [`prepare_services`]；本方法暂时没有
+    /// 调用方，保留供数据库初始化流程与测试复用同步装配入口。
+    #[expect(dead_code, reason = "暂时没有调用方，保留供数据库初始化流程与测试复用")]
     pub fn activate_services_after_database(&self) -> Result<(), AppError> {
         prepare_services(&self.context)?;
         // 服务就绪后把持久化的关闭行为读入内存。
@@ -361,60 +389,50 @@ impl StartupController {
         self.pending_tasks.borrow_mut().reset(new_generation);
         new_generation
     }
+}
 
-    /// 显示启动错误页；该页属于启动期页面，关闭窗口直接退出。
-    ///
-    /// 形参 `title`：错误标题；
-    /// 形参 `message`：错误内容。
-    pub fn show_startup_error(&self, title: &str, message: &str) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        window.set_startup_error_title(title.into());
-        window.set_startup_error_text(message.into());
-        window.set_page(PAGE_STARTUP_ERROR);
-    }
+/// 后台启动判定：冷启动时重新校验授权，再依次检查数据库、启用管理员与服务装配。
+///
+/// 形参 `context`：应用运行期上下文。
+pub fn prepare_startup(context: &AppContext) -> Result<StartupState, AppError> {
+    prepare_startup_inner(context, false)
+}
 
-    /// 数据库就绪后的落点：先检查启用管理员，再决定是否初始化服务。
-    ///
-    /// 检查必须先于 `ensure_services`：缺少启用管理员时进入修复页，修复页提交后会
-    /// 重写 `.dbpass`；若提前绑定服务，登录仍会使用旧库并导致认证失败。存在启用
-    /// 管理员时才准备服务并进入登录页。
-    fn enter_authenticated_startup(self: &Rc<Self>) {
-        let Some(config) = context::db_pass_config(&self.context) else {
-            self.show_startup_error(
-                "启动失败",
-                "数据库配置缺失或无法解密，请重新初始化数据库或联系技术支持。",
-            );
-            return;
-        };
-        match context::has_enabled_admin_in_configured_db(&self.context.data_dir, &config) {
-            Ok(has_admin) if !admin_repair_required(has_admin) => {
-                if self.prepare_services() {
-                    login::show(self);
-                }
-            }
-            Ok(_) => db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE, &config.db_name),
-            Err(error) => self.show_startup_error(
-                "启动失败",
-                &format!("检查管理员账户失败，请重试或联系技术支持。\n{error}"),
-            ),
-        }
-    }
+/// 授权激活成功或进入试用后的后台启动判定：授权门槛已由调用方确认，不再校验授权文件。
+///
+/// 形参 `context`：应用运行期上下文。
+fn prepare_startup_after_license(context: &AppContext) -> Result<StartupState, AppError> {
+    prepare_startup_inner(context, true)
+}
 
-    /// 准备数据库服务；失败时切换到启动错误页并返回 `false`。
-    fn prepare_services(self: &Rc<Self>) -> bool {
-        match self.activate_services_after_database() {
-            Ok(()) => true,
-            Err(error) => {
-                self.show_startup_error(
-                    "启动失败",
-                    &format!("启动过程中发生异常，请重试或联系技术支持。\n{error}"),
-                );
-                false
-            }
-        }
+/// 后台启动判定的公共流程：授权 → 数据库就绪 → 启用管理员；仅登录分支装配服务。
+///
+/// 形参 `context`：应用运行期上下文；
+/// 形参 `license_gate_passed`：调用方是否已确认授权门槛（激活成功或试用中）。为真时
+/// 跳过授权文件校验：试用用户没有授权文件，重新校验会把其判定回许可证激活页。
+///
+/// 数据库配置页与管理员修复页提交后都会重写 `.dbpass`：提前装配服务会让登录仍连接
+/// 旧库，因此只有登录分支执行 [`prepare_services`]。
+fn prepare_startup_inner(
+    context: &AppContext,
+    license_gate_passed: bool,
+) -> Result<StartupState, AppError> {
+    let license_valid = license_gate_passed || context.license.is_valid();
+    if !license_valid {
+        return Ok(StartupState::LicenseActivation);
     }
+    let db_ready = context::database_ready(context);
+    if !db_ready {
+        return Ok(StartupState::DatabaseSetup);
+    }
+    let config = context::db_pass_config(context)
+        .ok_or_else(|| AppError::internal("数据库配置缺失或无法解密，无法初始化服务"))?;
+    let has_admin = context::has_enabled_admin_in_configured_db(&context.data_dir, &config)?;
+    let state = decide_startup_state(license_valid, db_ready, has_admin, &config.db_name);
+    if state == StartupState::Login {
+        prepare_services(context)?;
+    }
+    Ok(state)
 }
 
 /// 数据库可用后准备连接池与服务，并补写首装时间与本次启动时间。
@@ -436,9 +454,12 @@ mod tests {
     use ol_core::config;
 
     use super::db_setup::{DbSetupForm, initialize_database};
-    use super::{prepare_services, reconcile_toast_model};
+    use super::{
+        prepare_services, prepare_startup, prepare_startup_after_license, reconcile_toast_model,
+    };
     use crate::context::build_context;
     use crate::ports::FolderWatchPort;
+    use crate::startup::StartupState;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -462,14 +483,9 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn should_prepare_services_after_database_initialization() {
-        let dir = temp_dir();
-        // 测试使用内核分配端口，避免监听固定 8080 与并行测试或本机进程冲突。
-        let mut config = config::defaults();
-        config.server.port = 0;
-        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
-        let form = DbSetupForm {
+    /// 构造合法的数据库初始化表单输入。
+    fn sample_form() -> DbSetupForm {
+        DbSetupForm {
             db_name: "optilabel".to_owned(),
             db_user: "sa".to_owned(),
             db_password: "db-pass".to_owned(),
@@ -479,7 +495,17 @@ mod tests {
             admin_username: "admin".to_owned(),
             admin_password: "admin-pass".to_owned(),
             confirm_admin_password: "admin-pass".to_owned(),
-        };
+        }
+    }
+
+    #[test]
+    fn should_prepare_services_after_database_initialization() {
+        let dir = temp_dir();
+        // 测试使用内核分配端口，避免监听固定 8080 与并行测试或本机进程冲突。
+        let mut config = config::defaults();
+        config.server.port = 0;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        let form = sample_form();
         initialize_database(&context.data_dir, &form).unwrap();
 
         assert!(context.auth.get().is_none());
@@ -515,6 +541,34 @@ mod tests {
 
         // 幂等：再次调用保持就绪且不报错。
         prepare_services(&context).unwrap();
+        assert!(context.auth.get().is_some());
+        assert!(context.config_services.get().is_some());
+
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_resolve_startup_state_without_rechecking_license_after_gate() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        config.server.port = 0;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &sample_form()).unwrap();
+
+        // 冷启动没有授权文件：先回到许可证激活页，不打开数据库也不装配服务。
+        assert_eq!(
+            prepare_startup(&context).unwrap(),
+            StartupState::LicenseActivation
+        );
+        assert!(context.auth.get().is_none());
+
+        // 激活成功或进入试用后继续启动：授权门槛已通过，不再校验授权文件；
+        // 数据库就绪且存在启用管理员时装配服务并进入登录页。
+        assert_eq!(
+            prepare_startup_after_license(&context).unwrap(),
+            StartupState::Login
+        );
         assert!(context.auth.get().is_some());
         assert!(context.config_services.get().is_some());
 
