@@ -7,6 +7,9 @@ edition.workspace = true
 ol-core = { path = "../ol-core" }
 tracing = { workspace = true }
 ttf-parser = { workspace = true }
+image = { workspace = true }
+rxing = { workspace = true }
+barcoders = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
