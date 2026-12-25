@@ -1,16 +1,17 @@
-//! 数据库结构迁移：版本表、版本 1 建表与目标字段种子。
+//! 数据库结构迁移：版本表、版本 1 建表、版本 2 文本长度触发器与目标字段种子。
 //!
 //! 核心逻辑：以 `schema_migrations.version` 为唯一版本源，逐版本在事务内执行 DDL，
-//! 成功后记录版本与应用时间。当前仅版本 1：按数据契约创建 11 张业务表（统一
-//! BaseEntity 审计列、唯一约束、外键级联）；每次启动都会在事务内按编码补齐
-//! 缺失的 6 条目标字段种子，不覆盖已有字段的名称与启用状态。
+//! 成功后记录版本与应用时间。版本 1 按数据契约创建 11 张业务表（统一
+//! BaseEntity 审计列、唯一约束、外键级联）；版本 2 为各表受限文本列安装
+//! INSERT/UPDATE 触发器，超长写入以 `TEXT_TOO_LONG:<表>.<列>` 中止；每次启动都会
+//! 在事务内按编码补齐缺失的 6 条目标字段种子，不覆盖已有字段的名称与启用状态。
 
 use rusqlite::{Connection, Transaction, params};
 
 use super::{DbError, classify_sqlite, now_timestamp};
 
 /// 当前支持的最高迁移版本。
-const LATEST_VERSION: i64 = 1;
+const LATEST_VERSION: i64 = 2;
 
 /// 迁移版本表 DDL，先于业务版本创建以支持幂等检查。
 const CREATE_MIGRATIONS_TABLE: &str = "
@@ -194,10 +195,71 @@ const FIELD_SEEDS: [(&str, &str); 6] = [
     ("sku_code", "SKU编码"),
 ];
 
+/// 各表文本列的长度上限，与数据契约中的 VARCHAR 定义一致。
+///
+/// 每项为 `(表名, 列名, 最大字符数)`；表名与列名均为编译期常量，
+/// 仅用于拼接迁移触发器 DDL，不接收任何用户输入。
+pub(crate) const TEXT_LIMITS: &[(&str, &str, usize)] = &[
+    ("users", "username", 50),
+    ("users", "remark", 500),
+    ("users", "created_by", 50),
+    ("users", "updated_by", 50),
+    ("ocr_label_tpl", "code", 50),
+    ("ocr_label_tpl", "name", 200),
+    ("ocr_label_tpl", "image_path", 500),
+    ("ocr_label_tpl", "remark", 500),
+    ("ocr_label_tpl", "created_by", 50),
+    ("ocr_label_tpl", "updated_by", 50),
+    ("ocr_label_sup", "code", 50),
+    ("ocr_label_sup", "name", 200),
+    ("ocr_label_sup", "remark", 500),
+    ("ocr_label_sup", "created_by", 50),
+    ("ocr_label_sup", "updated_by", 50),
+    ("ocr_label_tpl_rule", "target_field", 100),
+    ("ocr_label_tpl_rule", "remark", 500),
+    ("ocr_label_tpl_rule", "created_by", 50),
+    ("ocr_label_tpl_rule", "updated_by", 50),
+    ("ocr_label_tpl_sup", "identifier", 200),
+    ("ocr_label_tpl_sup", "remark", 500),
+    ("ocr_label_tpl_sup", "created_by", 50),
+    ("ocr_label_tpl_sup", "updated_by", 50),
+    ("ocr_label_sup_mtrl", "sup_mtrl_code", 100),
+    ("ocr_label_sup_mtrl", "mtrl_code", 100),
+    ("ocr_label_sup_mtrl", "remark", 500),
+    ("ocr_label_sup_mtrl", "created_by", 50),
+    ("ocr_label_sup_mtrl", "updated_by", 50),
+    ("ocr_label_field", "field_code", 50),
+    ("ocr_label_field", "field_name", 100),
+    ("ocr_label_field", "remark", 500),
+    ("ocr_label_field", "created_by", 50),
+    ("ocr_label_field", "updated_by", 50),
+    ("ocr_log", "ocr_no", 32),
+    ("ocr_log", "image_path", 500),
+    ("ocr_log", "status", 10),
+    ("ocr_log", "remark", 500),
+    ("ocr_log", "created_by", 50),
+    ("ocr_log", "updated_by", 50),
+    ("printer_tpl", "name", 100),
+    ("printer_tpl", "engine_type", 20),
+    ("printer_tpl", "remark", 500),
+    ("printer_tpl", "created_by", 50),
+    ("printer_tpl", "updated_by", 50),
+    ("system_config", "config_key", 100),
+    ("system_config", "remark", 500),
+    ("system_config", "created_by", 50),
+    ("system_config", "updated_by", 50),
+    ("license_info", "machine_fingerprint", 1024),
+    ("license_info", "status", 10),
+    ("license_info", "remark", 500),
+    ("license_info", "created_by", 50),
+    ("license_info", "updated_by", 50),
+];
+
 /// 执行所有未应用的迁移，并按编码补齐缺失的内置目标字段种子。
 ///
 /// 形参 `conn`：已解锁 SQLCipher 的连接；迁移在单个事务内完成，失败自动回滚。
-/// 即使迁移已是最新版本，也会在独立事务内幂等补齐种子字段。
+/// 版本推进按已应用的最大版本分段执行，每个版本独立记录；种子字段每次启动
+/// 都会幂等补齐，不覆盖已有字段的名称与启用状态。
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
     conn.execute_batch(CREATE_MIGRATIONS_TABLE)
         .map_err(classify_sqlite)?;
@@ -209,23 +271,48 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
         )
         .map_err(classify_sqlite)?;
     let now = now_timestamp();
-    if applied >= LATEST_VERSION {
-        // 迁移已是最新：仍按编码补齐被删除的内置字段，保持每次启动的修复语义。
-        let tx = conn.transaction().map_err(classify_sqlite)?;
-        seed_fields(&tx, &now)?;
-        tx.commit().map_err(classify_sqlite)?;
-        return Ok(());
-    }
-
     let tx = conn.transaction().map_err(classify_sqlite)?;
-    tx.execute_batch(MIGRATION_V1).map_err(classify_sqlite)?;
+    if applied < LATEST_VERSION {
+        if applied < 1 {
+            tx.execute_batch(MIGRATION_V1).map_err(classify_sqlite)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![1_i64, &now],
+            )
+            .map_err(classify_sqlite)?;
+        }
+        if applied < 2 {
+            enforce_text_limits(&tx)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![2_i64, &now],
+            )
+            .map_err(classify_sqlite)?;
+        }
+    }
+    // 迁移已是最新或刚完成时都补齐被删除的内置字段，保持每次启动的修复语义。
     seed_fields(&tx, &now)?;
-    tx.execute(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-        params![LATEST_VERSION, now],
-    )
-    .map_err(classify_sqlite)?;
     tx.commit().map_err(classify_sqlite)?;
+    Ok(())
+}
+
+/// 为每个受限文本列安装 INSERT/UPDATE 触发器，拦截超长写入。
+///
+/// 形参 `tx`：迁移事务；触发器使用 `IF NOT EXISTS` 保证幂等，仅在写入时校验
+/// `NEW` 值，不扫描或回填校验既有数据行；表名、列名与上限均来自编译期常量，
+/// 不拼接任何用户输入。
+fn enforce_text_limits(tx: &Transaction<'_>) -> Result<(), DbError> {
+    for (table, column, max_len) in TEXT_LIMITS {
+        for (suffix, event) in [("insert", "INSERT"), ("update", "UPDATE")] {
+            let ddl = format!(
+                "CREATE TRIGGER IF NOT EXISTS trg_text_len_{table}_{column}_{suffix} \
+                 BEFORE {event} ON {table} \
+                 WHEN length(NEW.{column}) > {max_len} \
+                 BEGIN SELECT RAISE(ABORT, 'TEXT_TOO_LONG:{table}.{column}'); END;"
+            );
+            tx.execute_batch(&ddl).map_err(classify_sqlite)?;
+        }
+    }
     Ok(())
 }
 

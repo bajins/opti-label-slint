@@ -3,7 +3,8 @@
 //! 核心逻辑：所有池连接在取得时先执行 `PRAGMA key` 解锁 SQLCipher，再启用外键、
 //! 忙等待与 `synchronous=NORMAL`；打开数据库前用临时直连做一次解密校验，
 //! 以区分「密钥错误/文件损坏」与普通 IO/SQLite 故障；迁移按 `schema_migrations`
-//! 版本号幂等推进，版本 1 建 11 张业务表，每次启动按编码补齐 6 条目标字段种子。
+//! 版本号幂等推进，版本 1 建 11 张业务表，版本 2 安装文本长度触发器，每次启动
+//! 按编码补齐 6 条目标字段种子。
 
 mod migrations;
 
@@ -333,6 +334,7 @@ mod tests {
 
     use rusqlite::{Connection, params};
 
+    use super::migrations::TEXT_LIMITS;
     use super::{
         DbError, DbName, apply_key, has_enabled_admin, open_pool, run_migrations, validate_db_open,
     };
@@ -529,8 +531,58 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(applied, 1);
+        assert_eq!(applied, 2);
 
+        drop(conn);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_reject_text_over_spec_length() {
+        let dir = temp_dir();
+        let path = dir.join("optilabel.db");
+        let mut conn = direct_connection(&path, "file-pass");
+        run_migrations(&mut conn).unwrap();
+
+        let too_long = "x".repeat(51);
+        let insert = conn.execute(
+            "INSERT INTO users (username, password_hash, role, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, 'hash', 'OPERATOR', 1, 'system', '2026-01-01 00:00:00', 'system', '2026-01-01 00:00:00')",
+            params![too_long],
+        );
+        assert!(insert.is_err());
+        assert!(
+            insert
+                .unwrap_err()
+                .to_string()
+                .contains("TEXT_TOO_LONG:users.username")
+        );
+
+        // 恰好 50 字符允许。
+        conn.execute(
+            "INSERT INTO users (username, password_hash, role, enabled, created_by, created_at, updated_by, updated_at) \
+             VALUES (?1, 'hash', 'OPERATOR', 1, 'system', '2026-01-01 00:00:00', 'system', '2026-01-01 00:00:00')",
+            params!["y".repeat(50)],
+        )
+        .unwrap();
+
+        drop(conn);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_register_all_text_limit_triggers() {
+        let dir = temp_dir();
+        let mut conn = direct_connection(&dir.join("optilabel.db"), "file-pass");
+        run_migrations(&mut conn).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_text_len_%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, (TEXT_LIMITS.len() * 2) as i64);
         drop(conn);
         remove_temp_dir(&dir);
     }
