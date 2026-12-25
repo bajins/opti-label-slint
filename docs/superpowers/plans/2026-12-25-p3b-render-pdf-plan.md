@@ -1,6 +1,8 @@
 # P3b 渲染与 PDF Implementation Plan (R1)
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [ ]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
+> 状态：Task 1–13 全部完成（2026-12-26，提交见 git 历史）；验收与门控记录见 `docs/build-notes.md` §3.11，差异台账见 `docs/parity/README.md` P-101～P-123。
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [x]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
 
 **Goal:** 在 P3a 打印指令域之上交付标签渲染与 PDF 导出：`ol-print` crate 的字体发现与 hmtx 度量、文本排版、JS 表达式、条码生成（含缺失码制）、`CoordinateMode::{LegacyPdf, Graphics}` 布局 plan、tiny-skia 光栅后端、printpdf PDF 后端、pdfium/resvg 光源与预览渲染；验收为渲染像素 Golden、PDF 结构 Golden 与两坐标模式测试通过。
 
@@ -68,9 +70,9 @@
 **Tests:**
 - `render_golden_manifest.rs`：校验 `MANIFEST.sha256`；统计并断言最低覆盖（barcode_text≥20、js_expr≥20、font_metrics≥30、barcode_matrix≥10）；每个 cases 有对应 golden；不联网、不调用 Java。
 - 脚本两次运行输出树 SHA256 一致；`-Verify` 不改写 fixtures；源项目前后 `git status` 一致。
-- [ ] Step 1: 写 `RenderGoldenGen` 的 `barcode_text`/`js_expr` 组与脚本骨架，跑通最小冒烟并核对一个 EAN_13 校验位结果。
-- [ ] Step 2: 补 `font_metrics`/`barcode_matrix` 组，生成 Golden（只写 `%TEMP%` 后拷入 fixtures），写 manifest 测试（先失败后转绿）。
-- [ ] Step 3: 提交 `test(render): add p3b java golden harness and fixtures`。
+- [x] Step 1: 写 `RenderGoldenGen` 的 `barcode_text`/`js_expr` 组与脚本骨架，跑通最小冒烟并核对一个 EAN_13 校验位结果。
+- [x] Step 2: 补 `font_metrics`/`barcode_matrix` 组，生成 Golden（只写 `%TEMP%` 后拷入 fixtures），写 manifest 测试（先失败后转绿）。
+- [x] Step 3: 提交 `test(render): add p3b java golden harness and fixtures`。
 
 **审查门：** Golden 确由源 Java 生成而非手写；字体路径/SHA256/PDFBox 版本记录完整；源项目只读；`.gitattributes` 防换行；脚本 5.1 兼容；manifest 完整。
 
@@ -104,9 +106,9 @@
 - `should_fallback_name_default_any_system_in_order`：原名命中、default、任意（字典序）、系统回退；`resolve("不存在")` 返回 None。
 - `should_handle_ttc_face_index`：`simsun.ttc` face 0 可加载并度量；不存在的 face index 返回 Err/None 不 panic。
 - `should_not_panic_on_truncated_font`：截断字节 → `discover` 跳过该文件，其他字体仍可用。
-- [ ] Step 1: 写失败测试（Golden 读取 helper）。
-- [ ] Step 2: 实现 `FontRegistry`/`FontFace`/名称映射/系统回退。
-- [ ] Step 3: 提交 `feat(print): add font registry and hmtx metrics`。
+- [x] Step 1: 写失败测试（Golden 读取 helper）。
+- [x] Step 2: 实现 `FontRegistry`/`FontFace`/名称映射/系统回退。
+- [x] Step 3: 提交 `feat(print): add font registry and hmtx metrics`。
 
 **审查门：** 名称映射与源 `ReadFontsUtils` 逐项对照；优先级与确定性；TTC face；无 panic；Java 度量逐条相等；系统回退登记 parity。
 
@@ -138,9 +140,9 @@
     - 对齐：`calculateXStartByAlign`（center=(w-lineW)/2、right=w-lineW、left=0）；`lineW = measure*font_size`（hmtx）。
     - 字体回退：主字体缺字时按 `fonts_optional` 逐字符找可用 face，连续同 face 分组成 `GlyphRun`；无可用则用主字体 glyph 0 并 `warn!` 一次。
     - 代理对：按 UTF-16 码元切片，孤立代理替换 U+FFFD（parity P-63）。
-- [ ] Step 1: 写失败测试（prepare/断行/对齐/vAlign/旋转/回退/代理对）。
-- [ ] Step 2: 实现 `text` 模块（不依赖 tiny-skia/printpdf）。
-- [ ] Step 3: 提交 `feat(print): add text layout with hmtx glyph runs`。
+- [x] Step 1: 写失败测试（prepare/断行/对齐/vAlign/旋转/回退/代理对）。
+- [x] Step 2: 实现 `text` 模块（不依赖 tiny-skia/printpdf）。
+- [x] Step 3: 提交 `feat(print): add text layout with hmtx glyph runs`。
 
 **Tests:**
 - `should_prepare_text_literally_like_java`：`"\\u00A0"` 字面、`--\n--` 分段、尾部空串、CR/LF、空字符串。
@@ -149,7 +151,7 @@
 - `should_fallback_glyphs_by_optional_fonts`：主字体缺中文 → optional 宋体；连续分组正确；全缺时 glyph 0 + 一次 warn。
 - `should_not_loop_on_zero_width_or_empty`：box_w=0、空文本、只有空段。
 - Golden：`text_layout_golden.rs` 对固定用例输出行文本/行宽/行 y 的 JSON 快照（人工审查基线）。
-- [ ] Step 4: 提交（与 Step 3 同一提交或拆分）。
+- [x] Step 4: 提交（与 Step 3 同一提交或拆分）。
 
 **审查门：** 预处理字面量与 Java 源码一致；断行 UTF-16 索引；断行宽度：整段模式不含 letterSpacing、逐字符回退含 letterSpacing；vAlign/xAlign 公式；回退分组；无 panic/无死循环。
 
@@ -198,9 +200,9 @@
 - Golden：`barcode_text_golden.rs` 逐条比对 Java `barcode_text` 组（文本 + 分段比例 + 对齐）。
 - 移植 `BarcodeTextLayoutTest` 8 个用例；补 EAN_13 长度 12→13 重算末位、UPC_A 11→12、EAN_8 7→8、UPC_E 7→8。
 - `should_fallback_unknown_format_to_code128`（`from_name` None → Code128）；`should_normalize_rotation`。
-- [ ] Step 1: 写失败测试（Golden）。
-- [ ] Step 2: 实现格式/校验位/分段。
-- [ ] Step 3: 提交 `feat(print): add barcode formats check digits and text layout`。
+- [x] Step 1: 写失败测试（Golden）。
+- [x] Step 2: 实现格式/校验位/分段。
+- [x] Step 3: 提交 `feat(print): add barcode formats check digits and text layout`。
 
 **审查门：** 校验位权重/方向；EAN/UPC 分段常量与源逐字一致；padding 映射；长度不足回退；未知格式回退；无 panic。
 
@@ -227,9 +229,9 @@
   - 文字带仅当 `text_size>0`；字体的选择与缺字回退同 Task 3。
 - 自实现码制：Code11（barcoders 有则用）、MSI/Plessey（mod 10/mod 11/mod 1010 校验）、Standard 2 of 5（barcoders）、POSTNET（5/9/11 位、校验位）、Royal Mail CBC（4 态、校验）、USPS Intelligent Mail（65 位/31 位、CRC）、UCC/EAN-128（Code128 C 模式 + FNC1）、GS1-128（AI 分段）、Code39/93 Extended（ASCII 映射表）、BOOKLAND（EAN-13 前缀 978/979 + 校验）；每项带编码表与测试向量。
 - 测试：`barcode_image_golden.rs` 对 QR/Code128/EAN13/Code39/DataMatrix/POSTNET/MSI 的 PNG 快照（记录字体/库版本）；`should_roundtrip_with_rxing_decoder`（生成位图用 rxing 解码回原文，矩阵码与一维码各≥5 格式）；移植 `BarcodeRenderToImageTest`/`BarcodeToImageWriterTest` 断言；`should_reject_empty_text`；`should_normalize_unknown_rotation`。
-- [ ] Step 1: 写失败测试（编码/解码回读/PNG Golden）。
-- [ ] Step 2: 实现 rxing/barcoders 路由与自实现码制、矩阵渲染。
-- [ ] Step 3: 提交 `feat(print): add barcode encoders and matrix rendering`。
+- [x] Step 1: 写失败测试（编码/解码回读/PNG Golden）。
+- [x] Step 2: 实现 rxing/barcoders 路由与自实现码制、矩阵渲染。
+- [x] Step 3: 提交 `feat(print): add barcode encoders and matrix rendering`。
 
 **审查门：** 码制覆盖清单逐项有测试；校验位/去白边/缩放/旋转/文字带与源一致；未知格式回退；空内容错误；位图确定性；无 panic。
 
@@ -256,9 +258,9 @@
   - 组件分组：`pub struct GraphicsGroups { pub table: Option<usize>, pub header: Vec<usize>, pub detail: Vec<usize>, pub other: Vec<usize> }`；`pub fn group_graphics(panel: &PrintPanel) -> GraphicsGroups`（移植 `collectTableHeaderComponents`/`collectTableDetailComponents`/`collectOtherComponents`）。
   - 坐标：Graphics 一律 `to_point(mm) = mm * 2.8346457 * dpi_scale`，`dpi_scale = ctx.dpi>0 ? ctx.dpi/72 : 1`；字号 `font_size * dpi_scale`；plan 输出 pt（`pt = mm*K`），光栅后端再乘 `dpi/72`（见 Task 10）。为保持单一坐标，`build_plan_graphics` 只乘 K，不乘 dpi_scale；dpi_scale 由光栅后端处理。**注意**：源 Graphics 的 `dpiScale` 同时缩放坐标与字号，等价于光栅后端 `dpi/72` 整体缩放；PDF 路径用 `ctx.dpi=0`（dpi_scale=1）。
 - 测试：移植 `PrintPanelGraphicsRendererTest` 的分页/多数据/表格溢出/表头固定/首页隐藏断言；`render_plan_graphics_golden.rs` 对多联（row=2,col=2,margin 非0）、表格溢出、首隐、表头固定、空数据输出 plan JSON 快照（坐标 4 位小数）。
-- [ ] Step 1: 写失败测试（plan JSON + 源断言）。
-- [ ] Step 2: 实现 `RenderPlan`/Graphics 分页/分组。
-- [ ] Step 3: 提交 `feat(print): add render plan and graphics pagination`。
+- [x] Step 1: 写失败测试（plan JSON + 源断言）。
+- [x] Step 2: 实现 `RenderPlan`/Graphics 分页/分组。
+- [x] Step 3: 提交 `feat(print): add render plan and graphics pagination`。
 
 **审查门：** 页槽公式与源一致（row→X、col→Y、边距配对）；溢出独占新页；首段共页；表头策略；空数据/兜底页；坐标单位；plan 确定性。
 
@@ -287,9 +289,9 @@
   - `Page X of Y`/`totalPage` 预计算（`isNeedTotalPageByMpu` 遍历 modelParameterList，null 守卫按源；Rust 用 Option 安全遍历）。
   - `applyPageRotation`：`Integer.parseInt(print_orientation)` 成功即原样透传（不限 0/90/180/270，如 `360`），失败→0；全部页面同一角度。
 - 测试：移植 `CreatePdfUtilTest` 14 个用例（空模板、缺 printAttribute、单 box、多数据分页、table、Golden Master 快照、旋转、表头固定/隐藏、totalPage、确定性）的布局断言（页面数/页面尺寸/坐标）；覆盖横向（row=2,col=1）与纵向（row=1,col=2）表格溢出复用槽位；`render_plan_legacy_golden.rs` 对多联（row=2,col=2,margin 非0）、表格溢出复用槽位、footer 分页、首页隐藏、旋转输出 4 位小数 plan JSON。
-- [ ] Step 1: 写失败测试（plan JSON + 源断言）。
-- [ ] Step 2: 实现 LegacyPdf 分页。
-- [ ] Step 3: 提交 `feat(print): add legacy pdf pagination plan`。
+- [x] Step 1: 写失败测试（plan JSON + 源断言）。
+- [x] Step 2: 实现 LegacyPdf 分页。
+- [x] Step 3: 提交 `feat(print): add legacy pdf pagination plan`。
 
 **审查门：** 多联公式（row/col 与边距配对）；组件坐标不乘 K；表格溢出复用页槽（横向与纵向）；footer/总页数；orientation parseInt 透传；与源逐行差异说明；plan 确定性。
 
@@ -320,9 +322,9 @@
   - 背景/边框：背景非空且≠`#FFFFFF` 时对 arrow/breakeLine/circle/circleRectangle/ellipse 只设填充色，其余填充矩形；边框 `border==true` 时 `border=max(borderWidth/s,0.2)`，仅 line/arrow/breakeLine/circle/circleRectangle/ellipse/table/box 设线宽；非实线→虚线 `[border*2]`、phase 2（plan 中 `dash=Some([border*2, border*2])`，后端实现 phase）。
   - 线/框/圆角/圆/椭圆/波浪线/箭头按源 `drawModelToPdf` 的几何（规格 §5 组件绘制）。
 - 测试：`render_ops_golden.rs` 覆盖每种组件 + 两种坐标模式的 `DrawItem` JSON（坐标/颜色/线宽/虚线/条码文字段）；移植 `PrintPanelGraphicsRendererTest` 的 needPrint=N 整组跳过、varText 替换、fontVAlign、表格边框断言；`should_parse_colors_like_source`；`should_skip_bad_images_and_barcodes`；断言含可绘制组件的模板下两种模式 `PagePlan.items` 非空、多页时逐页归属正确、`fixed_overlays` 落在第 1 页。
-- [ ] Step 1: 写失败测试（ops JSON + 源断言）。
-- [ ] Step 2: 实现 ops/颜色/图片/条码转换。
-- [ ] Step 3: 提交 `feat(print): emit component draw ops with data binding`。
+- [x] Step 1: 写失败测试（ops JSON + 源断言）。
+- [x] Step 2: 实现 ops/颜色/图片/条码转换。
+- [x] Step 3: 提交 `feat(print): emit component draw ops with data binding`。
 
 **审查门：** 组件顺序；needPrint 跳过位置（背景/边框也跳过）；`$P/$T` 复用 P3a 语义；JS 仅 LegacyPdf 且系统变量组件不求值；LegacyPdf 表格内 `text` 前缀截断/实体清理（Graphics 保持原样）；static 组件不绑定；图片/条码失败不中断；颜色解析；无 panic。
 
@@ -346,9 +348,9 @@
   - `text`：字体资产随 `TextLayout.fonts` 提供（Task 3 扩展，`render_plan` 不接收注册表）；用 `FontSystem::db_mut().load_font_source(Source::Binary(bytes))` 加载并按 `face_index` 取 `fontdb::ID`（按 `FontId` 缓存），`SwashCache::get_image` 按 `CacheKey { font_id, glyph_id, font_size_bits, x_bin, y_bin, font_weight, flags }` 栅格化；按 `GlyphRun` 的 x/y 合成 alpha；粗体=描边+填充（先填充 mask，再按 `font_size/20` 描边轮廓，宽度与 PDF `FILL_STROKE` 一致）；斜体=shear 0.25 变换；下划线=线；旋转=围绕基线/盒子变换（rot 0/90/180/270，按 `TextLayout.style` 的组件盒原点反推）。
   - 字体缺失时使用系统 `arial.ttf`（ASCII）；仍缺则跳过文本并 `warn!` 一次；不 panic。
 - 测试：`raster_golden.rs` 对固定小画布（如 200×100）的每种图元/文本/条码输出 PNG 像素哈希（逐像素 0 容差）；移植 `PrintPipelineGoldenImageTest` 的语义断言（needPrint=N 与移除组件一致、`preValue=null` 不抛异常且两次一致、确定性）；`should_render_blank_page`；`should_scale_with_dpi`（96/203 页面像素尺寸）。
-- [ ] Step 1: 写失败测试（PNG Golden + 语义断言）。
-- [ ] Step 2: 实现画布/图元/文本栅格化。
-- [ ] Step 3: 提交 `feat(print): add tiny-skia raster backend`。
+- [x] Step 1: 写失败测试（PNG Golden + 语义断言）。
+- [x] Step 2: 实现画布/图元/文本栅格化。
+- [x] Step 3: 提交 `feat(print): add tiny-skia raster backend`。
 
 **审查门：** 像素确定性；坐标/缩放；dash/虚线；alpha；文本基线/旋转；粗斜体模拟与 plan 一致；缺失字体降级；无 panic；内存（大 DPI 页缓冲）。
 
@@ -374,9 +376,9 @@
   - 形状：`DrawRectangle`（填充/描边/圆角用 `Line` + 贝塞尔或 `DrawPolygon`）、`DrawLine`、`DrawPolygon`、`SetLineDashPattern`、`SetOutlineThickness`、`SetFillColor`/`SetOutlineColor`；椭圆/波浪线用贝塞尔近似（固定分段数 64，Golden 固化）。
   - `pub struct PdfSummary { pub pages: usize, pub page_sizes: Vec<(f32,f32)>, pub rotation: Vec<i32>, pub ops: Vec<usize>, pub images: usize, pub fonts: Vec<String>, pub text_runs: usize }`；`pub fn summarize(bytes: &[u8]) -> Result<PdfSummary, AppError>`：用 printpdf `PdfDocument::parse` 回读（或构建时记录）生成摘要；测试用。
 - 测试：`pdf_golden.rs` 对固定用例断言页面数/页面尺寸/旋转/ops 数/图片数/字体名/文本 run 数并比对 JSON Golden；移植 `CreatePdfUtilTest` 的 Golden Master 语义（空模板单页、box/line/circle/ellipse/arrow/breakeLine/circleRectangle、旋转 90/180/270、表格多行分页、表头固定/隐藏、totalPage、确定性）；`should_fallback_to_courier_when_font_missing`；`should_embed_ttf_and_draw_glyph_runs`；`should_render_images_and_barcodes_as_xobjects`；`should_not_panic_on_empty_plan`。
-- [ ] Step 1: 写失败测试（先验证 printpdf 0.13.4 的字体/TextItem/XObject API 可编译，必要时用 `spikes/office-smoke` 做探针）。
-- [ ] Step 2: 实现 PDF 后端与摘要。
-- [ ] Step 3: 提交 `feat(print): add printpdf backend`。
+- [x] Step 1: 写失败测试（先验证 printpdf 0.13.4 的字体/TextItem/XObject API 可编译，必要时用 `spikes/office-smoke` 做探针）。
+- [x] Step 2: 实现 PDF 后端与摘要。
+- [x] Step 3: 提交 `feat(print): add printpdf backend`。
 
 **审查门：** printpdf API 用法（`ParsedFont`/`TextItem::GlyphIds(Codepoint)`/`XObjectTransform`/`RawImageData::U8`）；页面坐标/旋转；字体嵌入与子集（保存自动）；粗斜体矩阵；虚线；图片 DPI/缩放；PDF 结构确定（元数据/时间不进入摘要）；无 panic。
 
@@ -396,9 +398,9 @@
 - `pub fn rasterize_svg(svg: &[u8], width_px: u32, height_px: u32) -> Result<image::RgbaImage, AppError>`：`usvg::Tree::from_data`（字体数据库可选：`usvg::Options { fontdb, .. }`）；`resvg::render` 到 `tiny_skia::Pixmap`；错误文案 `SVG 解析失败: {msg}`/`SVG 渲染失败`；尺寸上限 10000×10000。
 - `pub fn rasterize_pdf(pdf: &[u8], dpi: f32, pdfium_dir: Option<&Path>) -> Result<Vec<image::RgbaImage>, AppError>`：`pdfium-render` 动态绑定（`Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(dir))`）；页数上限 100；按 `dpi` 渲染每页为 RGBA（`PdfRenderConfig::new().set_target_width`/`set_target_height`）；错误文案 `PDF 渲染失败: {msg}`/`pdfium 动态库未找到: {path}`；未绑定/缺库返回 `AppError::internal`，不 panic。
 - 测试：`source_golden.rs`：SVG 小样例（矩形+文字）像素 Golden；无效 SVG 错误；超大尺寸错误；PDF 用 Task 11 生成的 PDF 回读（`pdfium.dll` 存在时渲染并断言页面数/尺寸；缺失时 `#[ignore]`/skip 并记录原因，不伪造通过）；绑定错误路径。
-- [ ] Step 1: 写失败测试（先验证 pdfium-render 动态绑定与 resvg API）。
-- [ ] Step 2: 实现光源与错误。
-- [ ] Step 3: 提交 `feat(print): add pdfium and resvg raster sources`。
+- [x] Step 1: 写失败测试（先验证 pdfium-render 动态绑定与 resvg API）。
+- [x] Step 2: 实现光源与错误。
+- [x] Step 3: 提交 `feat(print): add pdfium and resvg raster sources`。
 
 **审查门：** pdfium 动态库路径/绑定生命周期；资源释放（PdfDocument 生命周期）；错误文案；尺寸/页数上限；SVG 字体处理；无 panic。
 
@@ -435,9 +437,9 @@
   cargo build --workspace
   git diff --exit-code -- crates/ol-print/tests/fixtures/render
   ```
-- [ ] Step 1: 实现预览接口与端到端测试。
-- [ ] Step 2: 全量验证并记录输出/耗时/跳过原因。
-- [ ] Step 3: 提交 `docs(print): record p3b parity golden provenance and verification`（可拆 `test(render)`/`docs(render)`）。
+- [x] Step 1: 实现预览接口与端到端测试。
+- [x] Step 2: 全量验证并记录输出/耗时/跳过原因。
+- [x] Step 3: 提交 `docs(print): record p3b parity golden provenance and verification`（可拆 `test(render)`/`docs(render)`）。
 
 **审查门：** 全阶段终审；无 Must-Fix 遗留；Golden 可复现；parity 无漏记；源项目只读；无 `unwrap/expect/panic`；无 `Co-Authored-By`；字体/工具链版本记录完整。
 

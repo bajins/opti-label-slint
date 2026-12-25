@@ -466,7 +466,9 @@ fn render_linear(
 /// 形参 `fonts`：字体注册表（码文字度量与缺字回退）；
 /// 形参 `text_font`：码文字体名（空/null/undefined 使用注册表默认/任意字体）。
 ///
-/// 目标尺寸非有限或非正时返回 `Ok(None)`（不绘制，不 panic）。
+/// 目标尺寸为 ±Infinity 或超过安全上限时返回 `Ok(None)`（不绘制，不 panic）；
+/// 0/负数/NaN 按源 `Math.max(1, Math.round(value))` 钳到 1 像素（负无穷在源同样钳到
+/// 1 像素，这里按安全上限拒绝并登记差异）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_barcode(
     format: &str,

@@ -318,6 +318,7 @@ fn should_match_rust_png_baselines() {
             fs::write(fixture.join(format!("{}.png", case.name)), &bytes).expect("写入 PNG 基线");
             lines.push(format!("{}  {}.png", sha256_hex(&bytes), case.name));
         }
+        // 清单按整行字符串（SHA256 在前）排序，与 README 记录的排序口径一致。
         lines.sort();
         fs::write(
             fixture.join("MANIFEST.sha256"),

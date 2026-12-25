@@ -300,6 +300,101 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 - 红绿：新增 `should_use_current_timezone_provider` 先以 E0425（`harness_with_providers` 装配辅助缺失）失败；实现后同一管线先后以 `+8h`、`-5h` 提供者值换算 epoch 秒 `1700000000`，分别得到 `2023-11-15 06:13`、`2023-11-14 17:13` 并通过。
 - 验证命令与结果（构建环境同 §2）：`cargo test -p ol-ocr should_use_current_timezone_provider` 1 passed；`cargo fmt --all` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过（exit 0）；`cargo test --workspace` **783 passed / 0 failed / 9 ignored**。
 
+### 3.11 P3b 渲染/PDF/预览 Golden 与验收（2026-12-25）
+
+> 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-25-p3b-render-pdf-plan.md` Task 1–13；
+> 差异台账见 `docs/parity/README.md` P-101～P-123，夹具说明见
+> `crates/ol-print/tests/fixtures/render/README.md`。
+
+**预览接口（Task 13）**
+
+- `ol_print::preview::render_preview(panel, datas, ctx, fonts, content_to_pdf, dpi)`：
+  `content_to_pdf=true` 走 LegacyPdf 分页（页面取归一化打印属性纸尺寸），false 走
+  Graphics 分页（页面固定 A4 595×842pt）；只光栅化首页，空计划返回白底单页；
+  `dpi<=0` 或非有限值回退 96（源 `PdfPreviewRenderer.DEFAULT_DPI`）。
+- 预览不生成 PDF、不经过 PDFBox，直接复用与打印/PDF 后端相同的 `RenderPlan` 与
+  tiny-skia 光栅后端；页面像素按 `round(pt×dpi/72)`，源 PDFBox 按 `floor`
+  （60×40mm@96dpi：源 226×151，Rust 227×151），差异登记 P-121/P-122。
+- `crates/ol-print/tests/render_acceptance.rs`（5 项）：Legacy 页面取打印属性尺寸、
+  Graphics A4、首页选择与 plan 首页逐像素一致、确定性、`dpi<=0` 兜底、空数据占位、
+  文本用例（缺 Arial 时打印 `SKIP` 跳过）；`preview.rs` 单测 2 项覆盖空计划白页与
+  NaN DPI 回退。
+
+**Java Golden（137 个，源项目只读）**
+
+| 项目 | 取值 |
+| --- | --- |
+| JDK | `javac 25.0.5.1` / `java 25.0.5.1`（LTS） |
+| 源应用类 | 源项目 `target\classes`（695 个文件）；树哈希 `5a13567c52e60415c64baa9985749987a1335def7928f873aa81edf9ae666e9f` |
+| 源 fat jar | `opti-label-1.0.0-shaded.jar`（220,500,004 B）；SHA256 `aef88bef77b9699b1f84b5be62acc3d9621cf02f29420cb738eaa98149225bcf` |
+| 脚本 | `scripts/gen-p3b-goldens.ps1`（Windows PowerShell 5.1 兼容，UTF-8 BOM） |
+| 生成器 | `tools/java-golden/RenderGoldenGen.java`（默认包，UTF-8 无 BOM） |
+| 组计数 | `barcode_text=35 js_expr=49 font_metrics=32 barcode_matrix=12 graphics_plan=9` |
+
+`-Verify` 在 `%TEMP%\ol-p3b-golden-<pid>` 复制 cases 后运行两次 Java 生成器并比较输出树
+SHA256（确定性），再与仓库 `golden/`、`cases/`、`MANIFEST.sha256` 逐文件比对；脚本前后
+各执行一次源项目 `git status --porcelain` 并断言一致。本机命令与结果（3.7s）：
+
+```powershell
+powershell -NoProfile -File scripts\gen-p3b-goldens.ps1 -Verify
+# 生成 golden 文件数: 137
+# VERIFY PASS: golden、cases、MANIFEST 全部一致（未改写仓库文件）
+# 源项目 git status 前后一致（只读校验通过）
+```
+
+源项目工作区前后均为既有 ` M pom.xml` 与未跟踪 `.agents/`；`.agents/` 为源项目自身
+未跟踪目录，本次未读取或修改，只按「前后一致」作为只读证据。
+
+**Rust 自建基线（像素/结构）**
+
+| 基线 | 夹具 | 重新生成 |
+| --- | --- | --- |
+| 光栅像素 | `crates/ol-print/tests/fixtures/raster/golden.json` | `UPDATE_RASTER_GOLDEN=1 cargo test -p ol-print --test raster_golden` |
+| PDF 结构摘要 | `crates/ol-print/tests/fixtures/pdf/golden.json` | `UPDATE_PDF_GOLDEN=1 cargo test -p ol-print --test pdf_golden` |
+| pdfium/resvg 光源 | `crates/ol-print/tests/fixtures/source/golden.json` | `UPDATE_SOURCE_GOLDEN=1 cargo test -p ol-print --test source_golden` |
+| 条码 PNG | `crates/ol-print/tests/fixtures/barcode_image/*.png` | `OL_PRINT_UPDATE_BARCODE_GOLDEN=1 cargo test -p ol-print --test barcode_image_golden` |
+| 文本排版 | `crates/ol-print/tests/fixtures/text/layout_golden.json` | 由 `text_layout_golden` 维护 |
+
+基线绑定依赖版本与字体 SHA256：光栅 tiny-skia 0.12.0 / cosmic-text 0.19.0 / fontdb 0.23.0 /
+swash 0.2.11；PDF printpdf 0.13.4 / lopdf 0.47.0；光源 resvg 0.51.0 / usvg 0.51.0 /
+tiny-skia 0.12.0；条码 rxing 0.9.4 / barcoders 2.0.0 / image 0.25.10。依赖版本不符直接失败；
+字体 SHA 不符时文本/像素用例打印原因并跳过（更新模式可绕过字体闸门重建）。
+
+| 字体 | 路径 | 字节数 | SHA256 |
+| --- | --- | --- | --- |
+| Arial | `C:\Windows\Fonts\arial.ttf` | 1,045,956 | `edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404` |
+| 宋体（TTC face 0） | `C:\Windows\Fonts\simsun.ttc` | 18,316,748 | `1526ac24375f51f6eb73bc2d3f8072dbe4a80a3a65217677c9d9a84f67dab2ab` |
+
+**pdfium 动态库**
+
+- 计划分发：`scripts/fetch-pdfium.ps1` 从 `bblanchon/pdfium-binaries` 下载
+  `chromium/8179` 的 `pdfium-win-x64.tgz` 到 `data/pdfium/`（gitignore，不提交）；
+  URL 未在仓库自动化验证，首次使用需确认网络与版本。
+- 本机验收：使用 pypdfium2 5.11.0 附带动态库（7,216,128 B，按前序任务口径为 7920），
+  只读通过 `OL_PDFIUM_DIR=%LOCALAPPDATA%\Python\pythoncore-3.14-64\Lib\site-packages\pypdfium2_raw`
+  注入；`source_golden` 的 PDF 用例（首页光栅、页数上限）实际执行，无跳过。计划分发的
+  8179 未在本机下载验证；缺库时 PDF 用例打印 `SKIP` 原因并跳过，不伪造通过。
+
+**验收命令与结果**
+
+构建环境同 §2；本轮 `OL_PDFIUM_DIR` 如上注入。仓库 `target` 因磁盘满曾清理
+`target/debug/build/ol-print` 与 `target/debug/incremental`（均为构建缓存，非源码）。
+
+| 命令 | 结果 | 耗时（热缓存） |
+| --- | --- | --- |
+| `powershell -NoProfile -File scripts\gen-p3b-goldens.ps1 -Verify` | PASS（137 Golden） | 3.7s |
+| `cargo fmt --all -- --check` | 通过 | 0.8s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0.6s（增量） |
+| `cargo test -p ol-print` | **282 passed / 0 failed / 0 ignored** | 2.1s |
+| `cargo test --workspace` | **1066 passed / 0 failed / 9 ignored** | 38.6s |
+| `cargo build --workspace` | 通过 | 53.3s |
+| `git status --porcelain`（源项目，前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
+
+`ol-print` 分组：库单测 196；barcode PNG 10；`barcode_text` 1（35 用例）；`font` 1（32）；
+`js_expr` 1（49）；PDF 11；光栅 13；`render_acceptance` 5；manifest 3；ops 23；
+graphics plan 1（9）；legacy plan 7；source 8；pdfium 绑定失败 1；text layout 1。
+工作区 9 ignored 为此前既有的真实 OCR/引擎/打印机/文档用例，与 P3b 无关。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |

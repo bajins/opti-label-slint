@@ -133,6 +133,8 @@
 
 **Graphics 路径**（contentToPdf=false）：buildPlan 同分页规则；默认字体 SansSerif 10pt×dpiScale；尺寸 mm→pt 乘 K；PdfPreviewRenderer.renderFirstPage(panel, datas, 96) 供预览。
 
+**预览实测偏差（Task 13）**：Rust `render_preview` 不生成 PDF、不经过 PDFBox，而是按 `contentToPdf` 构建 LegacyPdf/Graphics plan 并复用 tiny-skia 光栅后端首页；Graphics 页面固定 A4 595×842pt，LegacyPdf 页面取归一化打印属性纸尺寸；`dpi<=0` 或非有限值回退 96，空计划返回白底单页，多页计划只返回首页。页面像素按 `round(pt×dpi/72)`，源 PDFBox `renderImage` 按 `floor`（60×40mm@96dpi：源 226×151，Rust 227×151），且源预览通过 `pushSysParams` 覆盖系统参数、`textToOutlines` 字段无调用；差异登记 parity P-121/P-122/P-123。预览与打印共用同一 plan 与字体注册表，「所见即所得」的几何口径不变。
+
 ## 6. 条码
 
 **格式集合**：ZXing：QR_CODE, CODE_128, CODE_93, ITF, PDF_417, CODE_39, CODABAR, DATA_MATRIX, AZTEC；JBarcode：POSTNET, UPC_A, UPC_E, EAN_13, EAN_8, CODE_11, MSI/Plessey, Standard 2 of 5, CODE_39 Extended, CODE_93 Extended；Barcode4J：Royal Mail Customer Barcode, USPS Intelligent Mail；Barbecue：CODE_128A, CODE_128B, CODE_128C, UCC_128, GS1_128, BOOKLAND。矩阵码=QR_CODE, DATA_MATRIX, AZTEC, PDF_417。未注册格式回退 CODE_128。旋转仅 0/90/180/270（其它→0）。

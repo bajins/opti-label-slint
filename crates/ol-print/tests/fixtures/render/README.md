@@ -113,3 +113,15 @@ cargo test -p ol-print --test render_golden_manifest
   `[1e400]`/`[2^1024]` 输出 `Infinity`，`[sqrt(-1)]` 输出 `NaN`，`[log(0)]` 输出 `-Infinity`；
   超大整数字面量经 `(long)` 转换饱和为 `9223372036854775807`。
 - 同一 Golden 只绑定上述字体文件版本；跨机器字体不同则相关断言必须跳过并记录原因。
+
+## 预览验收（Task 13）
+
+- `tests/render_acceptance.rs` 用图形组件端到端验证 `preview::render_preview`：LegacyPdf
+  页面取打印属性纸尺寸、Graphics 页面固定 A4 595×842pt、只返回首页、`dpi<=0` 回退 96、
+  同一输入两次逐像素一致；文本用例在本机缺少 Arial 时打印 `SKIP` 并跳过。
+- 预览像素为 Rust 自建基线（plan + tiny-skia 光栅，页面像素按四舍五入），与源
+  PDFBox 预览的页面像素取整（floor）及「不生成 PDF」链路差异登记
+  `docs/parity/README.md` 的 P-121/P-122/P-123。
+- 其余像素/结构基线不在本目录：光栅见 `../raster/golden.json`，PDF 结构见
+  `../pdf/golden.json`，pdfium/resvg 光源见 `../source/golden.json`，条码 PNG 见
+  `../barcode_image/`；生成方法记录在 `docs/build-notes.md`。

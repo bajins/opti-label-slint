@@ -11,7 +11,7 @@
 | 路径 | 内容 |
 | --- | --- |
 | `*.png` | 15 个渲染用例的 RGBA PNG 基线（白底、黑条、文字带为白色） |
-| `MANIFEST.sha256` | 每个 PNG 文件字节的 SHA256（小写十六进制），行格式 `<sha256>  <name>.png`，按文件名排序、LF 换行 |
+| `MANIFEST.sha256` | 每个 PNG 文件字节的 SHA256（小写十六进制），行格式 `<sha256>  <name>.png`，按整行字符串（SHA256 在前）排序、LF 换行 |
 
 仓库根 `.gitattributes` 将本目录标记为 `-text`，防止 Git 换行转换破坏字节基线。
 

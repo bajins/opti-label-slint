@@ -1039,7 +1039,7 @@ fn barcode_text_size(code_text_size: i32, context: &ComponentContext<'_>) -> f32
 /// 把码文字段转换为绝对坐标的文本排版段（含 0/90/180/270 旋转）。
 ///
 /// 形参 `segments`：条码渲染产出的文字段（未旋转位图坐标）；
-/// 形参 `rect`：条码图像目标矩形（旋转后尺寸；左下布局基准为 `rect.x/rect.y`）；
+/// 形参 `rect`：条码图像目标矩形（旋转后尺寸；左上布局基准为 `rect.x/rect.y`）；
 /// 形参 `context`：绘制上下文；
 /// 形参 `model`：条码组件（提供 `qrCodeTextFont` 与 `rotate`）；
 /// 形参 `text_size`：码文字号（pt）；
