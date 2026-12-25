@@ -1,6 +1,6 @@
 # OCR 识别管线与规则引擎行为规格（源自源项目源码分析）
 
-> **审核修订（2026-12-21，优先于下文）**
+> **审核修订（2026-12-21，2026-12-25 补充，优先于下文）**
 > - **Java 语义兼容**：正则统一经 `ol-core::javacompat`（PCRE2 + Java `replaceAll`/分组引用语义、ASCII 字符类）；字符串 `trim/isBlank/isWhitespace`、n-gram 的 UTF-16 码元、java.time 模式解析全部见 `05-javacompat.md`。本规格中所有「trim / isBlank / Pattern / replaceAll / java.time」均指该兼容层语义。
 > - **并发模型**：识别信号量 3（`RECOGNIZE_CONCURRENCY=3`）+ 独立 blocking 线程池（`spawn_blocking` 或专用线程，绝不阻塞 tokio worker）+ 块精识别 3 线程；引擎池 3 实例严格借用/归还；取消/超时语义按 30s join。
 > - **引擎**：Paddle 每实例需传方向分类模型 `PP-LCNet_x1_0_doc_ori.mnn` 及对应阈值配置（`RustPaddleOcr.java:68/335/805/817`）；档位池为「单 volatile pool + tier 字段，切档重建」不是多档常驻。OneOCR 使用 workspace 内 vendored patched oneocr-rs：绝对路径加载三件套、SNIPPINGTOOL/PHOTOS 双变体、RGBA 内存图输入、`max_recognition_line_count=1000`。
@@ -9,7 +9,9 @@
 > - **目录监控补偿**（notify 事件映射）：递归注册目录树（跳过归档子树）；新建目录 → 注册 + 补扫；overflow/错误 → 全量重扫；重命名按目标路径处理；200ms 防抖 + size/mtime 二次快照；存量扫描按 image_path 查库去重。
 > - **ZBar 兜底（已裁决）**：不引入 zbar/BarLeader 原生依赖；二维兜底由 rxing 的 QR/DataMatrix 瓦片网格扫描覆盖，不补扫 SQ-Code 等专有格式；主扫/网格去重与结果点舍入差异见 P-35/P-47。
 > - **小修正**：`getLatestResult` 的 selectedQrcode 在 OcrResult 携带（OcrMessage 无此字段，OcrMessage 16 字段）；物料反查返回「首个非空结果列表」的 `MtrlMatch` 列表；`pickBestTemplate` 入参 barcodes 已是 matrix-only；pending 扫码内容在 detected 已有 matrix 码时一律丢弃（以代码为准，源码注释陈旧）；`/ws/ocr` 连接即推最新，其余 WS 不推；预热（64×64 白图 + WARMUP QR）纳入 P2；打印别名与物料回填流程见 02 规格（交叉引用）。
-> - **REST/WS 失败推送**：WS 订阅失败事件使用 `ApiResult.fail_with_data(OcrFailed=50003, errorMessage, OcrMessage)`，`data` 仍携带识别号/错误信息；HTTP `/api/ocr/recognize` 识别失败仍返回 200 + `ApiResult.ok(OcrMessage)`（`errorMessage` 承载原因）。
+> - **REST/WS 失败推送**：WS 订阅失败事件使用 `ApiResult.fail_with_data(OcrFailed=50003, errorMessage, OcrMessage)`，`data` 仍携带识别号/错误信息；HTTP `/api/ocr/recognize` 的普通识别失败仍返回 200 + `ApiResult.ok(OcrMessage)`（`errorMessage` 承载原因）。
+> - **内部异常契约（2026-12-25）**：模板匹配阶段的模板/数据库异常经 REST 返回 HTTP 500 + `code 50000` + 通用文案「服务器内部错误」，响应不泄露内部详情；异常仍先按原逻辑发布失败事件并尽力落 FAILED 日志（失败事件/FAILED 日志可携带内部错误文案）。引擎识别失败、条码等待、落库失败、信号量中断等普通识别失败仍返回 HTTP 200；手工扫码入口（`recognizeQrcode` 对应的 UI 内部路径）仍把模板匹配异常折算为失败结果，未改返回类型。见 P-48。
+> - **OneOCR Appx 负缓存（2026-12-25）**：`findNativeDir` 的 Appx 查询结果（含空结果）缓存到进程结束（对齐源 `computeIfAbsent`）；未安装时不会每次识别重跑 PowerShell（首次最长 10s），运行期安装 OneOCR 后需重启应用才能探测到；WindowsApps 枚举兜底不缓存。见 P-46。
 > - **配置端口 Appx 感知**：P2 管线 `SystemConfigPort::one_ocr_available` 与系统配置页卡片 2 使用 `ol_ocr::engine::oneocr::is_available`（自带 Appx 查询与逐变体目录复制）；`SystemConfigService::is_ocr_engine_available` 保持 P1 只读语义（见 P-23/P-46）。
 > - **归档移动语义**：同卷 `fs::rename`；跨卷复制后删除；目标已存在拒绝覆盖；Windows 路径比较大小写敏感（见 P-45）。
 > - **识别日志排序**：P2 分页表仅 `printed_at` 可排序，源状态与审计列可排序（见 P-42，02 规格 B3）。
@@ -209,7 +211,7 @@
 - **resolveBytes**：先原路径 Files.readAllBytes（非 regular/异常→null）；再 resolveArchiveDir().resolve(fileName) 同名回退；否则 null。
 - **mediaTypeOf**：png→image/png, jpg/jpeg→image/jpeg, gif→image/gif, bmp→image/bmp, webp→image/webp, tif/tiff→image/tiff；否则 application/octet-stream。
 - **REST**：
-  - `POST /api/ocr/recognize`：body `{"imagePath":...}` → archiveIfEnabled → recognize → findByOcrNo(result.ocrNo) → ApiResult.ok(OcrMessage.from(log,result))。
+  - `POST /api/ocr/recognize`：body `{"imagePath":...}` → archiveIfEnabled → recognize → findByOcrNo(result.ocrNo) → ApiResult.ok(OcrMessage.from(log,result))。普通识别失败（引擎/条码/落库等）仍 200；模板匹配阶段的模板/数据库异常 → HTTP 500 + `code 50000` + 「服务器内部错误」，详情仅写日志，失败事件/FAILED 日志仍按原逻辑发布（P-48）。
   - `GET /api/ocr/latest`：findFirstByOrderByIdDesc → OcrMessage.from(log)；无记录 ApiResult.ok(null)。
   - `GET /api/ocr/images/{ocrNo}?type=`：ImageFormat.from(type)（null/blank→base64；别名 base64/blob/arraybuffer/array-buffer/arraybufferview/array-buffer-view/uint8array，非法→BAD_REQUEST 400）；二进制 → 200 原始字节，Content-Type: mediaType，Content-Disposition: inline; filename="<ocrNo><ext>"（jpeg→.jpg，octet-stream→.bin，其余取子类型）；base64 → ApiResult.ok(ImagePayload{ocrNo, format:"base64", mediaType, imageBase64})。
 - **WS `/ws/ocr`**：订阅 OcrDoneEvent 广播：`OcrMessage.toApiResult`：result.isFailed() → `ApiResult.fail_with_data(OCR_FAILED, errorMessage, message)`；否则 `ApiResult.ok(message)`。推送经单虚拟线程执行器，队列 128，DiscardOldestPolicy。连接即发最新：sendLatestToSession；客户端文本帧 `{"action":"latest"}` → 单发最新；`{"action":"image","ocrNo":"...","type":"..."}` → loadByOcrNo，二进制发原始字节二进制帧，base64 发文本帧 ApiResult.ok(ImagePayload)；错误一律文本帧 ApiResult.fail；其他异常 INTERNAL_ERROR。非 JSON/无 action/未知 action 静默忽略。
@@ -231,7 +233,7 @@
 - **OneOcrEngine**：
   - 常量：MODEL_KEY=`kj)TGtrK>f]b[Piow.gU+nC@s""""""4`；MAX_RECOGNITION_LINE_COUNT=1000；REQUIRED_FILES=[oneocr.dll, oneocr.onemodel, onnxruntime.dll]；POOL_SIZE=3。
   - Variant：SNIPPING_TOOL("SnippingTool","*ScreenSketch*")，installCandidates=[install/SnippingTool, install]；PHOTOS("Photos","*Microsoft.Windows.Photos*")，installCandidates=[install, install/Photos]。
-  - findNativeDir(variant)：非 Windows→empty；顺序 data/oneocr/<variantDir> → Appx 安装目录（PowerShell `(Get-AppxPackage <pattern>).InstallLocation`，10s 超时）→ C:\Program Files\WindowsApps 枚举（名称倒序）；三件套齐全才算命中；WindowsApps 来源复制到 data/oneocr/<runtimeName>（大小一致跳过）后加载。
+  - findNativeDir(variant)：非 Windows→empty；顺序 data/oneocr/<variantDir> → Appx 安装目录（PowerShell `(Get-AppxPackage <pattern>).InstallLocation`，10s 超时）→ C:\Program Files\WindowsApps 枚举（名称倒序）；三件套齐全才算命中；WindowsApps 来源复制到 data/oneocr/<runtimeName>（大小一致跳过）后加载。Appx 查询结果（含空结果）缓存到进程结束，运行期安装组件后需重启应用；WindowsApps 枚举兜底不缓存（P-46）。
   - 池：POOLS Map<Variant, EnginePool>，每变体 3 实例；poolFor/borrow 重试一次；destroyPools；warmUpPool；poolSize=3；recognizeFile(Path,variant)、recognizeImage(BufferedImage,variant)。结果 OcrResult(text, textAngle, lines)；Line(text, boundingBox, words)；Word(text, confidence, boundingBox)；BoundingBox 四边形（axisAlignedBounds() 压平轴对齐矩形）；Rectangle(x,y,width,height)。
 
 ## 12. 条码扫描

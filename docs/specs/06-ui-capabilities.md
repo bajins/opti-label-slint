@@ -14,9 +14,9 @@
 - **置顶**：`set_always_on_top(bool)`。
 - 系统属性 `server.port` 无对应：Rust 用环境变量 `OPTILABEL_SERVER_PORT` / CLI `--server-port` > `data/optilabel.yml` > 内置默认 8080。
 
-## 2. 托盘（tray-icon + muda）
+## 2. 托盘（tray-icon，菜单经其 `menu` 模块）
 
-- `tray-icon 0.28`（独立事件处理器）+ `muda` 右键圆角菜单（显示主界面 / 退出）。
+- `tray-icon 0.28`（独立事件处理器，含 `tray-icon::menu` 右键圆角菜单：显示主界面 / 退出）；workspace 不再直接依赖 `muda`（`muda` 仍作为 slint/tray-icon 的传递依赖保留）。
 - 左键单击：`slint::invoke_from_event_loop` 显示并聚焦主窗口（`set_minimized(false)` + `show()` + `set_focus()`）。
 - 退出：执行统一 shutdown（停监控/队列/服务）后退出。
 - 不支持托盘时静默跳过。启动即安装；隐藏到托盘 = `hide()`（不退出事件循环）。
@@ -78,7 +78,7 @@
 | 打开 URL/目录 | `open` |
 | 拼音搜索（全拼+首字母） | `pinyin`（导航搜索：名称/类名/关键词/拼音） |
 | 截图保存（Ctrl+W） | Slint `Window::take_snapshot()` → `image` 编码 PNG → `rfd` 另存（初始目录 `user.home`，默认名 `snapshot.png`） |
-| 托盘 | `tray-icon` + `muda` |
+| 托盘 | `tray-icon` + menu（`muda` 传递依赖） |
 | 系统字体枚举 | `fontdb`（打印字体回退与 UI 字体） |
 
 ## 7. 快捷键与隐藏入口
@@ -105,7 +105,7 @@
 
 ## 9. 会话域与页面缓存
 
-- 采用单窗口会话模型：登出/授权到期（`enforce_license_expiry`）时在现有窗口内一次性清空全部会话态：页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`，并调用 `watch_port.stop()`；不销毁重建窗口。导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
+- 采用单窗口会话模型：登出/授权到期（`enforce_license_expiry`）时在现有窗口内一次性清空全部会话态：页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`，并调用 `watch_port.stop_async()`（登出即异步停止监控；源仅授权到期停止，连续性差异见 parity P-88）；不销毁重建窗口。导航树按当前角色重建（系统配置所有角色可见；用户管理/数据库查询仅 ADMIN）。
 - `cacheable` 页面（识别中心、标签模板、打印模板）仅在当前会话内常驻；会话结束即释放；缓存页 `activate()` 首次加载后幂等，重复进入不重复初始化。
 - 登出流程：清空 `UserSession` → 清空全部会话态（同上）→ 显示登录页（试用模式保留返回箭头）。
 

@@ -7,7 +7,7 @@ Task 18（重依赖构建冒烟）已于 2026-12-21 完成，各 spike 的 PASS/
 
 | 项目 | 现状 | 说明 |
 | --- | --- | --- |
-| Rust / Cargo | 1.100.1（MSVC 工具链，edition 2024） | `rustc 1.100.1`、`cargo 1.100.1` |
+| Rust / Cargo | 1.101.0（MSVC 工具链，edition 2024） | `rustc 1.101.0`、`cargo 1.101.0`（2026-12-25 复核） |
 | MSVC | VS 18 Enterprise 工具链可用 | 链接器与 Windows SDK 就绪；`cl.exe` 可供 cc/cmake 使用 |
 | Perl | **系统 Perl 不适用** | 需便携版 Strawberry Perl 5.42.3.2（`%TEMP%/optilabel-tools/strawberry`），通过 `PERL` 环境变量指定；Git for Windows Perl 缺模块、MSYS2 Perl 不产出 Windows 路径 |
 | CMake | **系统未安装** | 使用便携版 `%TEMP%/optilabel-tools/cmake`（3.31.6） |
@@ -91,6 +91,7 @@ Git Bash 下 `$TEMP` 为 Windows 反斜杠路径，需改用 POSIX 形式（脚�
 
 - 依赖：`windows = "0.62"`、`webview2-com = "0.39"`、`tray-icon = "0.28"`、`muda = "0.22"`、`rfd = "0.18"`。
 - `cargo check` 通过（约 11 秒）；解析版本：windows 0.62.2、webview2-com 0.39.1、webview2-com-sys 0.39.1、tray-icon 0.28.0、muda 0.22.3、rfd 0.18.0。
+- 注：本 spike 记录为 2026-12-21 时点；2026-12-25 起 workspace 已删除 `muda` 直接依赖，`muda` 仅作为 slint/tray-icon 的传递依赖保留（见 3.8）。
 - `cargo tree -d --target all`（跨全部目标平台解析）：共 5 组重复——`libloading 0.8.9/0.9.1`、`miniz_oxide 0.8.9/0.9.1`、`syn 2.0.119/3.0.10`、`windows-link 0.2.1/0.101.0`、`windows-sys 0.61.2/0.101.0`。这些重复只在跨全部目标解析时出现：`libloading` 与 `miniz_oxide` 的两个版本均来自非 Windows 平台依赖（rfd/tray-icon 的 Wayland/GTK 链路），Windows 下不编译；`windows-link`/`windows-sys` 在 Windows 下分别只用 0.2.1/0.61.2，另一版本（0.101.0）仅由非 Windows 依赖引入。`syn` 两组来自 proc-macro 生态（webview2-com-macros 与 thiserror-impl），各自编译、无 ABI 冲突。
 - 默认 `cargo tree -d`（仅当前 Windows 目标）只显示 `syn` 两组，因为其余重复项在 Windows 目标下不可达；这不改变 PASS 结论。
 - `windows`、`webview2-com`、`windows-core` 在 Cargo.lock 中各只有 1 个版本（windows 0.62.2、webview2-com 0.39.1），**无多版本冲突**。
@@ -242,6 +243,46 @@ export LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native"
   `跳过真实打印机发送：未设置 OL_TEST_PRINTER（本机无实体打印机）`，测试按跳过逻辑返回
   （1 passed / 0 ignored）；设置 `OL_TEST_PRINTER` 后即可执行 `^XA^XZ` 真机发送。
 - 枚举命中门控：设置 `OL_WINSPOOL_EXPECT_PRINTER` 时断言枚举结果包含指定名称；本机未设置。
+
+### 3.8 功能对齐修复（parity remediation，2026-12-25）
+
+> 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-25-parity-remediation-plan.md` Task 1–16；修复项与残差见 `docs/parity/README.md`。
+
+**命令与结果（Task 16 复核）**
+
+构建环境同 §2（`PATH`/`PERL`/`LIBCLANG_PATH`）；Rust 1.101.0 / cargo 1.101.0。
+
+| 命令 | 结果 | 备注 |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 通过（exit 0） | |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（exit 0） | |
+| `cargo test --workspace --no-fail-fast` | **780 passed / 0 failed / 9 ignored** | 24 个测试目标全部 ok；ignored 为真实 OCR/指纹/打印机/文档测试 |
+| `cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture` | **4 passed / 0 failed**（34.09s） | Paddle 识别 9 行、OneOCR 30 行；真实管线 + SQLCipher 落库 |
+
+真实引擎命令与环境变量：
+
+```bash
+OL_PADDLE_MODEL_DIR="E:/projects/opti-label/data/paddleocr/models" \
+OL_ONEOCR_DIR="E:/projects/opti-label/data" \
+OL_OCR_TEST_IMAGE="E:/projects/opti-label/src/test/resources/images/1.jpg" \
+cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
+```
+
+源项目资源仅只读（模型/图片/OneOCR 三件套）；真实打印机无硬件，仍按 §3.7 门控跳过。OCR 尚无独立 Java 差分夹具（P-90），真实引擎测试只断言非空行/落库，不能据此宣称逐字段对齐。
+
+**GUI 冒烟（本轮各任务实测，截图在 `%TEMP%`）**
+
+- 启动异步与失败弹窗：加载页先显示、窗口响应；无 `.dbpass` 进入数据库配置页；构造迁移失败夹具后「启动失败」弹窗覆盖许可证页，关闭后回许可证页（Task 4）。
+- 统一退出：启动页 `WM_CLOSE` 退出后无残留 `ol-app`，同目录再次启动正常（Task 5）。托盘「退出」与关闭确认「退出」共用同一 `exit_process` 入口，但受登录态/托盘点击限制未做自动化，建议人工验收时各执行一次。
+- 登录/启动页：数据库名称与用户名输入框打开即聚焦；带前后空格用户名可登录；登出后用户名清空（Task 9）。
+- 关闭/许可证弹窗：关闭行为三段说明；退出确认「退出」在左、「取消」在右，焦点在「取消」，焦点在「退出」时 Enter 仍取消；许可证错误提示在按钮之后（Task 10）。
+- 启动页倒计时：许可证/登录页标题栏显示倒计时并每秒刷新，主界面 HeaderBar 不受影响；回拨场景先显示「试用期已过期」再判定回拨；数据库配置页无倒计时（Task 11）。
+
+**依赖收敛与文档**
+
+- 直接依赖删除 `muda`、`fs2`、`hex`、`uuid`；`fs2` 由标准库 `File::try_lock` 替代，`uuid`/`hex` 由本地小工具替代；`arboard` 关闭 `image-data`，`windows` 裁剪未使用特性。
+- 传递依赖残留：`muda` 仍经 slint/tray-icon 引入；`uuid` 仍经 accesskit/r2d2_sqlite（Windows）引入；`hex` 仍存在于非 Windows 的 zbus 路径。规格 06 的托盘表述已同步为「tray-icon + menu（`muda` 传递依赖）」。
+- parity 台账新增 P-83～P-91，修订 P-04/P-08/P-09/P-10/P-11/P-24/P-46/P-48/P-54/P-55/P-56/P-61/P-68/P-69/P-72；审计报告追加处置状态（见 `docs/reviews/2026-12-25-parity-audit.md`）。
 
 ## 4. 环境变量与 PATH 汇总
 

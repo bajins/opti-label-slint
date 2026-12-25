@@ -6,9 +6,11 @@
 
 - 选用 `pcre2` crate（8-bit，UTF 模式），**不启用 UCP**（保持 `\d \w \s \b` 为 ASCII 语义，与 Java 默认一致）。
 - 支持 Java 语法：lookaround（含命名组前瞻 `(?=(?<name>...))`，规则生成器产物）、命名组 `(?<name>...)`、反向引用 `\1`、原子组、占有量词、`\Q...\E`、内联 flags `(?i)` 等（PCRE2 超集覆盖）。
-- 不支持的语法（PCRE2 也不支持或语义不同）：`\R` 与 Java 一致（PCRE2 newline 语义需核对，默认 LF/CRLF/CR 等）；任何编译失败视为「未命中」（与 Java `PatternSyntaxException` → miss 一致），**保存时**（RuleExpressionValidator）显式报错不允许静默降级。
+- 不支持的语法（PCRE2 也不支持或语义不同）：`\R` 与 Java 一致（newline 语义由下述 `(*ANY)` 固定为 ANY）；任何编译失败视为「未命中」（与 Java `PatternSyntaxException` → miss 一致），**保存时**（RuleExpressionValidator）显式报错不允许静默降级。
+- **行终止符（2026-12-25）**：编译前统一加 `(*ANY)` 起始项，缓存键仍为原始 pattern。PCRE2 `ANY` 把 LF、CR、CRLF、VT（U+000B）、FF（U+000C）、NEL（U+0085）、U+2028、U+2029 视为换行；Java `Pattern` 默认把 `\n`、`\r\n`、`\r`、NEL、U+2028、U+2029 视为行终止符，`.` 不匹配它们，`$` 可在末尾终止符前匹配。CR/CRLF/LF/NEL/U+2028/U+2029 已对齐（JDK 25 用例）；VT/FF 残差登记 P-83（PCRE2 视为终止符而 Java 不视为，仅影响 `.`/`$` 对这两个字符的行为）。
+- 编译错误描述中的 `at offset N` 因 6 字节 `(*ANY)` 前缀整体后移 6（PCRE2 按字节计）；仅影响诊断数值，不影响合法/非法判定，不做补偿。
 - `find()` = PCRE2 `pcre2_match` 从 start_offset 搜索（可循环）；`matches()` = 锚定整串（PCRE2_ANCHORED + PCRE2_ENDANCHORED，或 `\A(?:...)\z` 包裹）。
-- `$` 末尾锚点：PCRE2 默认允许匹配末尾换行前（与 Java 默认一致，不加 `PCRE2_DOLLAR_ENDONLY`）。
+- `$` 末尾锚点：PCRE2 在 `(*ANY)` 下允许匹配末尾任一终止符前（与 Java 默认一致，不加 `PCRE2_DOLLAR_ENDONLY`）；VT/FF 差异见 P-83。
 - 命名组：PCRE2 名称表；`group(name)` 未知名称 → 调用方按 Java 语义处理（`replaceGroupRefs` 中未知名称返回空串，而不是抛错）。
 - 数字组 `group(n)`：越界或未参与 → 空串（`replaceGroupRefs` 语义）或错误（`replaceAll` 语义）按各自函数定义。
 - 缓存：编译结果按 (pattern, flags) 缓存；非法正则不缓存（与源 `PATTERN_CACHE` 一致），上限 16384（LRU 即可）。
@@ -82,7 +84,7 @@
   - 特殊值：`NaN`、`Infinity`、`-Infinity`、`-0.0`；整数值补 `.0`（如 `1.0`、`1000000.0`）。
   - 十进制选取：最短有效数字；当最短长度为 1 时按 Java 规范把候选扩大到「长度 1–2 且可往返」的最接近十进制（如 f32 最小次正规数 `1.4E-45`、f64 最小次正规数 `4.9E-324`），等距时取有效数字为偶数者。
   - 排版：科学指数 `e ∈ [-3, 7)` 用普通小数（`0.001`、`9999999.0`），否则 `d.dddE±n`（小数部分至少一位，如 `1.0E7`、`1.0E-4`、`3.4028235E38`）。
-- `add/sub/mul`：两侧先 `Float.toString` → `BigDecimal` 精确十进制运算 → 按 `BigDecimal.floatValue()` 的正确舍入回 `f32`（禁止裸 f32 运算）。非有限值没有十进制表示（源抛 `NumberFormatException`），回退为 IEEE 运算结果，不 panic。
+- `add/sub/mul`：两侧先 `Float.toString` → `BigDecimal` 精确十进制运算 → 按 `BigDecimal.floatValue()` 的正确舍入回 `f32`（禁止裸 f32 运算）。非有限值没有十进制表示（源抛 `NumberFormatException`），回退为 IEEE 运算结果，不 panic。非有限值可由模板 `preValue` 等文本解析产生（`NaN`/`Infinity`/`1e39`，解析口径见 P-68）；源在 `BigDecimalUtil` 处抛异常中止指令生成，Rust 继续输出异常坐标（P-55/P-68）。
 - `div(dividend, divisor, scale)`：除数 `0`（含 `-0.0`）返回 `FloatDecError::DivideByZero`（Display 为 `除数不能为0`，对应源 `IllegalArgumentException`）；`BigDecimal` 商按 HALF_UP 保留 `scale` 位小数，默认 `DEFAULT_DIV_SCALE = 10`。调用方分母恒为 `effective_scale() >= 1`，出现该错误视为内部缺陷并转 `AppError::internal`。
 - `round_half_up(v, scale)`：等价 `new BigDecimal(Float.toString(v)).setScale(scale, HALF_UP).floatValue()`；负数按远离零进位（`-1.25` 保留一位为 `-1.3`）。
 - `java_round(v)`：`Math.round(float)`——取最接近的 `int`，`.5` 向正无穷进位；`NaN → 0`；`+∞` 或超出 `i32::MAX → i32::MAX`；`-∞` 或低于 `i32::MIN → i32::MIN`。实现按 JDK 位运算路径（`ulp < 1` 时整数移位，其余按 `(int)` 截断/饱和），而非朴素 `floor(v + 0.5f)`：`|v| ≥ 2^23` 时 f32 已是整数，朴素写法会因就近取偶把奇整数抬高（如 `16777215.0` 得 16777216，Java 返回 16777215）。因此 `-0.5 → 0`、`-2.5 → -2`。
