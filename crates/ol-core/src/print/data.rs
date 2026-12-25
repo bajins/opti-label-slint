@@ -227,6 +227,17 @@ pub fn is_dynamic_classify(classify: &str) -> bool {
     matches!(classify, "barcode" | "qrcode" | "varText" | "dynImage")
 }
 
+/// 对 `text` 组件文本执行绘制前处理：截去 5 个 UTF-16 码元前缀并清理 HTML 实体。
+///
+/// 对齐源 `CreatePdfUtil.drawModelToPdf` 的 `text`/`varText` 分支对 `text` 的处理；该处理在
+/// 绘制阶段对表格内外的 `text` 一致生效（LegacyPdf 链）。指令生成与 Graphics 链的非表格
+/// `text` 在 [`resolve_text`] 中已应用；LegacyPdf 表格内 `text` 需由绘制项生成阶段调用本函数。
+///
+/// 形参 `text`：组件文本（通常为 `codeText` 或已完成 `$P/$T` 替换的文本）。
+pub fn prepare_text_for_draw(text: &str) -> String {
+    clean_text_entity(&truncate_text_prefix(text))
+}
+
 /// 解析组件最终输出文本：动态类型绑定数据，`text` 截取 5 码元前缀并清理实体。
 ///
 /// 对齐源 `AbstractInstructionGenerator.resolveCodeText` 与 `emitTableComponent`：
@@ -235,7 +246,8 @@ pub fn is_dynamic_classify(classify: &str) -> bool {
 ///   表格行 `None` 时不做 `$T`（保留占位符）；
 /// - `staticBarcode`/`staticQrcode` 及其他静态类型原样返回；
 /// - 非表格 `text` 在 UTF-16 码元长度 ≥5 时截去前 5 个码元（不足 5 仅告警不截），再清理实体；
-///   表格内 `text` 不截断、不清理（与源表格单元格路径一致）。
+///   表格内 `text` 不截断、不清理（Graphics 链表格单元格路径；LegacyPdf 绘制阶段另做
+///   [`prepare_text_for_draw`] 处理）。
 ///
 /// 形参 `panel`：模板面板（提供参数配置）；
 /// 形参 `model`：当前组件；
@@ -278,8 +290,7 @@ pub fn resolve_text(
         };
     }
     if !is_table && classify == "text" {
-        let truncated = truncate_text_prefix(code_text);
-        return clean_text_entity(&truncated);
+        return prepare_text_for_draw(code_text);
     }
     code_text.to_owned()
 }
@@ -545,8 +556,8 @@ mod tests {
 
     use super::{
         PrintData, clean_text_entity, fixed_env, format_date_for_param, is_dynamic_classify,
-        java_value_to_string, parse_auto_datetime, replace_datasource_parameters,
-        replace_table_parameters, resolve_text,
+        java_value_to_string, parse_auto_datetime, prepare_text_for_draw,
+        replace_datasource_parameters, replace_table_parameters, resolve_text,
     };
     use crate::print::context::InstructionEnv;
     use crate::print::model::ModelParameter;
@@ -776,6 +787,19 @@ mod tests {
         assert_eq!(clean_text_entity("a    b"), "a  b");
         assert_eq!(clean_text_entity("x<div>y</div>z"), "x--\n--yz");
         assert_eq!(clean_text_entity("&lt;tag<br/>"), "<tag");
+    }
+
+    #[test]
+    fn should_prepare_draw_text_with_prefix_and_entity_cleanup() {
+        // 与 resolve_text 的非表格 text 分支同口径，供 LegacyPdf 表格内 text 复用。
+        assert_eq!(prepare_text_for_draw("PAD12Hello&nbsp;x"), "Hello x");
+        assert_eq!(prepare_text_for_draw("12345"), "");
+        // 不足 5 个码元只告警不截断，实体仍清理。
+        assert_eq!(prepare_text_for_draw("a&b"), "a&b");
+        // 长度达到 5 码元时仍先截前缀，再清理截后文本中的实体。
+        assert_eq!(prepare_text_for_draw("a&nbsp;b"), "p;b");
+        // 代理对跨第 5 码元时回退到字符起点。
+        assert_eq!(prepare_text_for_draw("abcd😀e"), "😀e");
     }
 
     #[test]

@@ -19,6 +19,7 @@ use ol_core::javacompat::floatdec::DEFAULT_DIV_SCALE;
 use ol_core::print::context::InstructionEnv;
 use ol_core::print::data::PrintData;
 use ol_core::print::data::is_dynamic_classify;
+use ol_core::print::data::prepare_text_for_draw;
 use ol_core::print::data::resolve_text;
 use ol_core::print::defaults::DEFAULT_PAPER_HEIGHT;
 use ol_core::print::defaults::DEFAULT_PAPER_WIDTH;
@@ -106,6 +107,24 @@ struct BorderSpec {
     geometry: f32,
 }
 
+/// 组件数据绑定上下文（$P/$T 数据、页码/表格序号与 LegacyPdf JS 开关）。
+struct Binding<'a> {
+    /// `$P{}` 绑定数据行（不含 `printTableDatas`）。
+    data: Option<&'a PrintData>,
+    /// 是否表格上下文：`$T{}` 绑定；LegacyPdf 绘制阶段对 `text` 做前缀截断与实体清理。
+    is_table: bool,
+    /// 当前表格行（表头/详情组件）。
+    table_row: Option<&'a PrintData>,
+    /// 表格排序号。
+    table_sort: i32,
+    /// 当前页（1 基）。
+    current_page: i32,
+    /// 总页数。
+    total_page: i32,
+    /// 是否应用 LegacyPdf 动态类型的 JS 表达式求值（源系统变量组件不调用）。
+    apply_js: bool,
+}
+
 /// 生成 Graphics 标签分段的绘制项。
 ///
 /// 形参 `input`：渲染输入（模板、数据、上下文与页面尺寸）；
@@ -140,6 +159,16 @@ pub fn emit_label(
     let total_page = i32::try_from(mode.total_pages).unwrap_or(i32::MAX);
     let mut items = Vec::new();
     if label.draw_non_table {
+        // 非表格组件：$P{tableSort} 固定为 1，Graphics 不调用 JS。
+        let binding = Binding {
+            data: plain.as_ref(),
+            is_table: false,
+            table_row: None,
+            table_sort: 1,
+            current_page,
+            total_page,
+            apply_js: false,
+        };
         for &index in &groups.other {
             let Some(model) = models.get(index) else {
                 continue;
@@ -150,18 +179,7 @@ pub fn emit_label(
                 model,
                 context.scale,
             );
-            emit_model(
-                &mut items,
-                &context,
-                model,
-                frame,
-                plain.as_ref(),
-                false,
-                None,
-                1,
-                current_page,
-                total_page,
-            );
+            emit_model(&mut items, &context, model, frame, &binding);
         }
     }
     if let Some(table_index) = groups.table
@@ -243,6 +261,16 @@ pub fn emit_legacy_page(
                     } else {
                         None
                     };
+                    let binding = Binding {
+                        data: row,
+                        is_table,
+                        table_row,
+                        table_sort: component.table_sort,
+                        current_page: component.current_page,
+                        total_page: component.total_page,
+                        // 源 drawSysModelToPdf 只做 $P 替换，不调用 JS 表达式求值。
+                        apply_js: component.role != LegacyComponentRole::Sys,
+                    };
                     emit_model(
                         &mut items,
                         &context,
@@ -253,12 +281,7 @@ pub fn emit_legacy_page(
                             w: component.w,
                             h: component.h,
                         },
-                        row,
-                        is_table,
-                        table_row,
-                        component.table_sort,
-                        component.current_page,
-                        component.total_page,
+                        &binding,
                     );
                 }
                 LegacyEvent::TableRect(rect) => {
@@ -326,6 +349,15 @@ fn emit_legacy_overlay(
     overlay: &LegacyComponentLayout,
     data: Option<&PrintData>,
 ) {
+    let binding = Binding {
+        data,
+        is_table: false,
+        table_row: None,
+        table_sort: overlay.table_sort,
+        current_page: overlay.current_page,
+        total_page: overlay.total_page,
+        apply_js: true,
+    };
     emit_model(
         items,
         context,
@@ -336,12 +368,7 @@ fn emit_legacy_overlay(
             w: overlay.w,
             h: overlay.h,
         },
-        data,
-        false,
-        None,
-        overlay.table_sort,
-        overlay.current_page,
-        overlay.total_page,
+        &binding,
     );
 }
 
@@ -460,6 +487,15 @@ fn emit_graphics_table(
         // 表头组件绑定本段首行数据（无行时空 Map，$T 占位符按源清理为空）。
         let empty_row = PrintData::new();
         let header_row = rows.get(label.table_row_start).unwrap_or(&empty_row);
+        let binding = Binding {
+            data,
+            is_table: true,
+            table_row: Some(header_row),
+            table_sort: label.table_sort_base,
+            current_page,
+            total_page,
+            apply_js: false,
+        };
         for &index in &groups.header {
             let Some(model) = models.get(index) else {
                 continue;
@@ -473,18 +509,7 @@ fn emit_graphics_table(
                 header_h_mm,
                 true,
             );
-            emit_model(
-                items,
-                context,
-                model,
-                frame,
-                data,
-                true,
-                Some(header_row),
-                label.table_sort_base,
-                current_page,
-                total_page,
-            );
+            emit_model(items, context, model, frame, &binding);
         }
     }
 
@@ -514,6 +539,15 @@ fn emit_graphics_table(
             stroke: border.stroke.clone(),
         });
         let row_base_mm = first_row_top_mm + local_index as f32 * detail_h_mm;
+        let binding = Binding {
+            data,
+            is_table: true,
+            table_row: Some(row),
+            table_sort,
+            current_page,
+            total_page,
+            apply_js: false,
+        };
         for &index in &groups.detail {
             let Some(model) = models.get(index) else {
                 continue;
@@ -534,18 +568,7 @@ fn emit_graphics_table(
                 header_h_mm,
                 false,
             );
-            emit_model(
-                items,
-                context,
-                model,
-                frame,
-                data,
-                true,
-                Some(row),
-                table_sort,
-                current_page,
-                total_page,
-            );
+            emit_model(items, context, model, frame, &binding);
         }
         row_top_pt += detail_h_pt;
     }
@@ -646,24 +669,13 @@ fn graphics_frame(print_left_mm: f32, print_top_mm: f32, model: &PrintModel, sca
 /// 形参 `context`：绘制上下文；
 /// 形参 `model`：组件；
 /// 形参 `frame`：组件绝对矩形（左上原点、pt）；
-/// 形参 `data`：普通数据行（$P 绑定源）；
-/// 形参 `is_table`：是否表格上下文（$T 绑定与 text 不截断）；
-/// 形参 `table_row`：当前表格行（可为空 Map）；
-/// 形参 `table_sort`：表格排序号；
-/// 形参 `current_page`：当前页（1 基）；
-/// 形参 `total_page`：总页数。
-#[allow(clippy::too_many_arguments)]
+/// 形参 `binding`：数据绑定上下文（$P/$T、页码/表格序号与 JS 开关）。
 fn emit_model(
     items: &mut Vec<DrawItem>,
     context: &ComponentContext<'_>,
     model: &PrintModel,
     frame: RectPt,
-    data: Option<&PrintData>,
-    is_table: bool,
-    table_row: Option<&PrintData>,
-    table_sort: i32,
-    current_page: i32,
-    total_page: i32,
+    binding: &Binding<'_>,
 ) {
     // needPrint 非 Y：整组跳过（含背景与边框），与源三条绘制链的公共出口一致。
     if should_skip_print(model) {
@@ -689,24 +701,31 @@ fn emit_model(
         }
         None
     };
-    // 文本类组件按需做数据绑定（含 LegacyPdf 的 JS 表达式求值）。
+    // 文本类组件按需做数据绑定（含 LegacyPdf 的 JS 表达式求值与绘制阶段 text 处理）。
     let code_text = if needs_text_binding(classify) {
-        let text = resolve_text(
+        let mut text = resolve_text(
             context.panel,
             model,
-            data,
-            is_table,
-            table_row,
-            table_sort,
-            current_page,
-            total_page,
+            binding.data,
+            binding.is_table,
+            binding.table_row,
+            binding.table_sort,
+            binding.current_page,
+            binding.total_page,
             context.env,
         );
-        if context.mode == CoordinateMode::LegacyPdf && is_dynamic_classify(classify) {
-            transform_str(&text)
-        } else {
-            text
+        if context.mode == CoordinateMode::LegacyPdf {
+            // 源 drawSysModelToPdf 不调用 JS；其余 LegacyPdf 路径对动态类型求值表达式。
+            if binding.apply_js && is_dynamic_classify(classify) {
+                text = transform_str(&text);
+            }
+            // 源 drawModelToPdf 的 text 分支在绘制阶段统一截断 5 码元前缀并清理实体，
+            // 表格内 text 同样处理（Graphics 表格文本按源保持原样）。
+            if binding.is_table && classify == "text" {
+                text = prepare_text_for_draw(&text);
+            }
         }
+        text
     } else {
         String::new()
     };
@@ -1452,14 +1471,18 @@ fn text_valign(valign: Option<&str>) -> TextVAlign {
     }
 }
 
-/// 复制数据行并移除表格数组（源 `extractPrintData`/`devidePrintDatesAndTableSourceDates`
-/// 的普通数据口径）。
+/// 构造普通数据行（源 `extractPrintData`/`devidePrintDatesAndTableSourceDates` 的口径）：
+/// 复制除 `printTableDatas` 外的键值，避免把大表格数组一并深拷贝。
 ///
 /// 形参 `data`：原始数据行。
 fn plain_data(data: Option<&PrintData>) -> Option<PrintData> {
     data.map(|row| {
-        let mut plain = row.clone();
-        plain.remove("printTableDatas");
+        let mut plain = PrintData::new();
+        for (key, value) in row {
+            if key != "printTableDatas" {
+                plain.insert(key.clone(), value.clone());
+            }
+        }
         plain
     })
 }

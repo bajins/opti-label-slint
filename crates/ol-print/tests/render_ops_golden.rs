@@ -1115,6 +1115,52 @@ fn should_emit_legacy_shapes_images_and_barcodes() {
 }
 
 #[test]
+fn should_truncate_legacy_table_text_but_keep_graphics_raw() {
+    let mut table = bordered(model("table", 10, 10, 180, 200), 1);
+    table.pre_value = Some("30".to_owned());
+    // 表头区域 text：首页按普通组件绘制，续页按 TableHeader 组件重绘。
+    let mut header_text = model("text", 12, 12, 60, 8);
+    header_text.code_text = Some("PAD12Hello&nbsp;x".to_owned());
+    // 表格详情 text：每行按 TableCell 组件绘制。
+    let mut detail_text = model("text", 12, 25, 60, 8);
+    detail_text.in_table = true;
+    detail_text.code_text = Some("PAD12Hello&nbsp;x".to_owned());
+    let mut panel = panel(vec![table, header_text, detail_text]);
+    panel.table_head_fix = 1;
+    let datas = vec![table_data(2)];
+    let ctx = context();
+    let fonts = empty_fonts();
+    let input = render_input(&panel, &datas, &ctx);
+
+    // LegacyPdf：drawModelToPdf 的 text 分支对表格内外 text 一律截断 5 码元并清理实体，
+    // 首页普通组件与续页 TableHeader 单元格结果一致。
+    let legacy = build_plan_legacy(&input, &fonts).expect("Legacy plan 应成功");
+    assert_eq!(legacy.pages.len(), 2);
+    assert_eq!(
+        text_lines(&legacy.pages[0].items),
+        vec!["Hello x", "Hello x"],
+        "首页：表头区域普通组件与详情表格单元格"
+    );
+    assert_eq!(
+        text_lines(&legacy.pages[1].items),
+        vec!["Hello x", "Hello x"],
+        "续页：固定表头 TableHeader 与详情表格单元格"
+    );
+
+    // Graphics：表格内 text 保持原样（源 drawTableComponent 不做截断/清理），行为不变；
+    // 表头固定时续页同样重绘表头组件（原文）。
+    let graphics = build_plan_graphics(&input, &fonts).expect("Graphics plan 应成功");
+    assert_eq!(
+        text_lines(&graphics.pages[0].items),
+        vec!["PAD12Hello&nbsp;x", "PAD12Hello&nbsp;x"]
+    );
+    assert_eq!(
+        text_lines(&graphics.pages[1].items),
+        vec!["PAD12Hello&nbsp;x", "PAD12Hello&nbsp;x"]
+    );
+}
+
+#[test]
 fn should_group_graphics_components_consistently() {
     let mut table = bordered(model("table", 10, 10, 80, 50), 1);
     table.pre_value = Some("10".to_owned());
