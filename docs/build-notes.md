@@ -311,7 +311,8 @@ cargo test -p ol-ocr --test real_engine_flow -- --ignored --nocapture
 - `ol_print::preview::render_preview(panel, datas, ctx, fonts, content_to_pdf, dpi)`：
   `content_to_pdf=true` 走 LegacyPdf 分页（页面取归一化打印属性纸尺寸），false 走
   Graphics 分页（页面固定 A4 595×842pt）；只光栅化首页，空计划返回白底单页；
-  `dpi<=0` 或非有限值回退 96（源 `PdfPreviewRenderer.DEFAULT_DPI`）。
+  Rust 对 `dpi<=0` 或非有限值回退 96（默认值同源 `PdfPreviewRenderer.DEFAULT_DPI`；
+  源仅判断 `dpi>0`，+Infinity 会透传给 PDFBox，差异见 P-121③）。
 - 预览不生成 PDF、不经过 PDFBox，直接复用与打印/PDF 后端相同的 `RenderPlan` 与
   tiny-skia 光栅后端；页面像素按 `round(pt×dpi/72)`，源 PDFBox 按 `floor`
   （60×40mm@96dpi：源 226×151，Rust 227×151），差异登记 P-121/P-122。
@@ -380,15 +381,18 @@ tiny-skia 0.12.0；条码 rxing 0.9.4 / barcoders 2.0.0 / image 0.25.10。依赖
 构建环境同 §2；本轮 `OL_PDFIUM_DIR` 如上注入。仓库 `target` 因磁盘满曾清理
 `target/debug/build/ol-print` 与 `target/debug/incremental`（均为构建缓存，非源码）。
 
-| 命令 | 结果 | 耗时（热缓存） |
+| 命令 | 结果 | 耗时（实测） |
 | --- | --- | --- |
 | `powershell -NoProfile -File scripts\gen-p3b-goldens.ps1 -Verify` | PASS（137 Golden） | 3.7s |
 | `cargo fmt --all -- --check` | 通过 | 0.8s |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0.6s（增量） |
 | `cargo test -p ol-print` | **282 passed / 0 failed / 0 ignored** | 2.1s |
 | `cargo test --workspace` | **1066 passed / 0 failed / 9 ignored** | 38.6s |
-| `cargo build --workspace` | 通过 | 53.3s |
+| `cargo build --workspace` | 通过 | 首次 53.3s；热缓存 2.7s |
 | `git status --porcelain`（源项目，前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
+
+诊断日志保留在 `%TEMP%\ol-p3b-task13-*.log`（不进入仓库或发布包）；goldens 脚本与
+测试临时目录在退出时自动清理。
 
 `ol-print` 分组：库单测 196；barcode PNG 10；`barcode_text` 1（35 用例）；`font` 1（32）；
 `js_expr` 1（49）；PDF 11；光栅 13；`render_acceptance` 5；manifest 3；ops 23；

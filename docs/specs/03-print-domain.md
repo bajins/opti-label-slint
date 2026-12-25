@@ -133,7 +133,7 @@
 
 **Graphics 路径**（contentToPdf=false）：buildPlan 同分页规则；默认字体 SansSerif 10pt×dpiScale；尺寸 mm→pt 乘 K；PdfPreviewRenderer.renderFirstPage(panel, datas, 96) 供预览。
 
-**预览实测偏差（Task 13）**：Rust `render_preview` 不生成 PDF、不经过 PDFBox，而是按 `contentToPdf` 构建 LegacyPdf/Graphics plan 并复用 tiny-skia 光栅后端首页；Graphics 页面固定 A4 595×842pt，LegacyPdf 页面取归一化打印属性纸尺寸；`dpi<=0` 或非有限值回退 96，空计划返回白底单页，多页计划只返回首页。页面像素按 `round(pt×dpi/72)`，源 PDFBox `renderImage` 按 `floor`（60×40mm@96dpi：源 226×151，Rust 227×151），且源预览通过 `pushSysParams` 覆盖系统参数、`textToOutlines` 字段无调用；差异登记 parity P-121/P-122/P-123。预览与打印共用同一 plan 与字体注册表，「所见即所得」的几何口径不变。
+**预览实测偏差（Task 13）**：Rust `render_preview` 不生成 PDF、不经过 PDFBox，而是按 `contentToPdf` 构建 LegacyPdf/Graphics plan 并复用 tiny-skia 光栅后端首页；Graphics 页面固定 A4 595×842pt，LegacyPdf 页面取归一化打印属性纸尺寸；Rust 对 `dpi<=0` 或非有限值回退 96（源仅判断 `dpi>0`，+Infinity 会透传），空计划返回白底单页，多页计划只返回首页。页面像素按 `round(pt×dpi/72)`，源 PDFBox `renderImage` 按 `floor`（60×40mm@96dpi：源 226×151，Rust 227×151）；源预览 `pushSysParams` 固定 `currentPage=1`、`totalPage=1` 与 `Date`/`Time`/`Datetime`，Rust `$P{totalPage}` 取实际 plan 页数（多页表格首页预览源 1 vs Rust N），日期/时间取调用时墙钟；`textToOutlines` 字段无调用。差异登记 parity P-121/P-122/P-123。预览与打印共用同一 plan 与字体注册表，「所见即所得」的几何口径不变。
 
 ## 6. 条码
 

@@ -328,7 +328,7 @@
 
 **审查门：** 组件顺序；needPrint 跳过位置（背景/边框也跳过）；`$P/$T` 复用 P3a 语义；JS 仅 LegacyPdf 且系统变量组件不求值；LegacyPdf 表格内 `text` 前缀截断/实体清理（Graphics 保持原样）；static 组件不绑定；图片/条码失败不中断；颜色解析；无 panic。
 
-**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）；`DrawItem::Text` 本身无旋转/样式字段，Task 10 已通过 `TextLayout.fonts/style` 扩展承接旋转与样式（P-115/P-118），Task 11 PDF 后端需消费同一元数据。
+**风险：** `text` 前缀截断与实体清理的重复/顺序；表格内组件 y 偏移与 `$T` 表头取值；`textToOutlines` 未接入（规格，不实现）；`DrawItem::Text` 本身无旋转/样式字段，Task 10 已通过 `TextLayout.fonts/style` 扩展承接旋转与样式（P-115/P-118），Task 11 PDF 后端已消费同一元数据（P-119）。
 
 ---
 

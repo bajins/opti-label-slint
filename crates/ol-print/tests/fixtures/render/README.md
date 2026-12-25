@@ -119,8 +119,9 @@ cargo test -p ol-print --test render_golden_manifest
 - `tests/render_acceptance.rs` 用图形组件端到端验证 `preview::render_preview`：LegacyPdf
   页面取打印属性纸尺寸、Graphics 页面固定 A4 595×842pt、只返回首页、`dpi<=0` 回退 96、
   同一输入两次逐像素一致；文本用例在本机缺少 Arial 时打印 `SKIP` 并跳过。
-- 预览像素为 Rust 自建基线（plan + tiny-skia 光栅，页面像素按四舍五入），与源
-  PDFBox 预览的页面像素取整（floor）及「不生成 PDF」链路差异登记
+- 预览不单独保存像素 Golden：`render_acceptance` 只断言页面尺寸、白底/非白像素、与 plan
+  首页逐像素一致及两次一致；像素取自与光栅后端相同的 plan+tiny-skia 管线（页面像素
+  四舍五入），与源 PDFBox 预览的取整（floor）及「不生成 PDF」链路差异登记
   `docs/parity/README.md` 的 P-121/P-122/P-123。
 - 其余像素/结构基线不在本目录：光栅见 `../raster/golden.json`，PDF 结构见
   `../pdf/golden.json`，pdfium/resvg 光源见 `../source/golden.json`，条码 PNG 见
