@@ -1,0 +1,191 @@
+// 打印模板设计器五区布局：左侧「控件/图层」TabPane（固定 218px）、中央画布 + 底部状态栏、
+// 右侧「属性/数据」TabPane（固定 240px）；顶部工具栏由宿主页（打印模板详情）提供，
+// 设计器只负责画布与两侧面板。默认 1100×640，纸张默认 60×50mm。
+// 本组件继承 FocusScope：焦点位于设计器任意子控件时按键冒泡至此统一映射快捷键；
+// 画布按下会把焦点交还此处，文本输入控件拒绝的按键才会冒泡到设计器。
+
+import { Theme } from "../theme.slint";
+import { Tabs } from "../widgets/tabs.slint";
+import { DesignerPaneState } from "../widgets/designer_state.slint";
+import { DesignerToolboxPane, DesignerLayerPane } from "../widgets/designer_toolbox.slint";
+import { DesignerCanvasView, DesignerStatusBar } from "../widgets/designer_canvas.slint";
+
+export { DesignerPaneState }
+
+export component PrinterDesignerPane inherits FocusScope {
+    width: 100%;
+    height: 100%;
+    preferred-width: 1100px;
+    preferred-height: 640px;
+    accessible-role: region;
+    accessible-label: "打印模板设计器";
+
+    // 把键盘焦点移入设计器（宿主打开详情/切换模式后可调用）。
+    public function take-focus() {
+        root.focus();
+    }
+
+    // 首次创建（详情打开）即取得焦点，保证方向键/Delete/Ctrl+Z 等快捷键立即可用。
+    init => {
+        root.focus();
+    }
+
+    // 把 Slint 按键文本映射为 Rust `ShortcutKey` 编码：0 未映射、1 Z、2 Y、3 C、4 V、5 D、
+    // 6 Delete、7 Escape、8 左、9 右、10 上、11 下。
+    function shortcut-code(text: string) -> int {
+        if (text == "z" || text == "Z") {
+            return 1;
+        }
+        if (text == "y" || text == "Y") {
+            return 2;
+        }
+        if (text == "c" || text == "C") {
+            return 3;
+        }
+        if (text == "v" || text == "V") {
+            return 4;
+        }
+        if (text == "d" || text == "D") {
+            return 5;
+        }
+        if (text == Key.Delete) {
+            return 6;
+        }
+        if (text == Key.Escape) {
+            return 7;
+        }
+        if (text == Key.LeftArrow) {
+            return 8;
+        }
+        if (text == Key.RightArrow) {
+            return 9;
+        }
+        if (text == Key.UpArrow) {
+            return 10;
+        }
+        if (text == Key.DownArrow) {
+            return 11;
+        }
+        return 0;
+    }
+
+    // 快捷键映射：文本输入焦点时整体让位（map_shortcut 返回 None），未映射按键不消费，
+    // 让 F11/全局 Esc 等外壳快捷键继续冒泡。
+    key-pressed(event) => {
+        let code = shortcut-code(event.text);
+        if (code == 0) {
+            return reject;
+        }
+        let handled = DesignerPaneState.canvas-key(
+            code,
+            event.modifiers.control,
+            event.modifiers.shift,
+            event.modifiers.alt,
+            DesignerPaneState.text-input-focused,
+        );
+        return handled ? accept : reject;
+    }
+
+    // 设计器整体弱化：VIEW 模式（editable=false）由 Rust 拒绝全部编辑与快捷键。
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg;
+        opacity: DesignerPaneState.editable ? 1.0 : 0.65;
+
+        HorizontalLayout {
+            spacing: 0;
+
+            // 左侧固定 218px：控件库 / 图层。
+            Rectangle {
+                width: Theme.designer-left-pane-width;
+                height: 100%;
+                background: Theme.bg;
+
+                // 右侧 1px 分隔线。
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border;
+                }
+
+                VerticalLayout {
+                    spacing: 0;
+
+                    Tabs {
+                        width: 100%;
+                        tabs: ["控件", "图层"];
+                        current <=> DesignerPaneState.left-tab;
+                    }
+
+                    if DesignerPaneState.left-tab == 0 : DesignerToolboxPane {
+                        vertical-stretch: 1;
+                    }
+                    if DesignerPaneState.left-tab == 1 : DesignerLayerPane {
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            // 中央：画布 + 底部状态栏。
+            VerticalLayout {
+                horizontal-stretch: 1;
+                height: 100%;
+                spacing: 0;
+
+                DesignerCanvasView {
+                    vertical-stretch: 1;
+                    focus-requested => {
+                        root.focus();
+                    }
+                }
+
+                DesignerStatusBar { }
+            }
+
+            // 右侧固定 240px：属性 / 数据（面板内容由后续任务提供）。
+            Rectangle {
+                width: Theme.designer-right-pane-width;
+                height: 100%;
+                background: Theme.bg;
+
+                // 左侧 1px 分隔线。
+                Rectangle {
+                    x: 0;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border;
+                }
+
+                VerticalLayout {
+                    spacing: 0;
+
+                    Tabs {
+                        x: 1px;
+                        width: parent.width - 1px;
+                        tabs: ["属性", "数据"];
+                        current <=> DesignerPaneState.right-tab;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: DesignerPaneState.right-tab == 0 ? "属性面板将在后续任务提供" : "数据面板将在后续任务提供";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

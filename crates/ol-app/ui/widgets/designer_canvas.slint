@@ -1,0 +1,439 @@
+// 设计器画布：四条标尺 + 工作区（网格/纸张位图/叠层）+ 底部状态栏。
+// 所有几何由 Rust 视图模型按 zoom/滚动偏移计算为视口像素；本文件只渲染与转发指针/滚轮事件。
+// 画布内容不使用 Slint ScrollView：滚轮与「已有选中时空白首击拖动」由 Rust 手动平移，
+// 与源 JavaFX ScrollPane 的可平移语义一致，避免嵌套 Flickable 抢占组件拖拽手势。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { DesignerPaneState, DesignerTick } from "designer_state.slint";
+
+// 水平标尺：10mm 大刻度（长线 + 标签）、5mm 中刻度、1mm 小刻度。
+component HorizontalRuler inherits Rectangle {
+    in property <[DesignerTick]> ticks;
+
+    background: Theme.designer-ruler-bg;
+    clip: true;
+
+    for tick in ticks : Rectangle {
+        x: tick.pos;
+        y: tick.major ? 8px : (tick.medium ? 12px : 16px);
+        width: 1px;
+        height: parent.height - self.y;
+        background: Theme.designer-ruler-text;
+    }
+
+    for tick in ticks : Rectangle {
+        width: 0;
+        height: 0;
+        background: transparent;
+
+        if tick.major : Text {
+            x: tick.pos + 1px;
+            y: -2px;
+            width: 24px;
+            height: 10px;
+            text: tick.label;
+            color: Theme.designer-ruler-text;
+            font-size: Theme.designer-ruler-font;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+    }
+}
+
+// 垂直标尺：刻度从条纹右缘向左延伸，大刻度带水平标签（源绘制口径）。
+component VerticalRuler inherits Rectangle {
+    in property <[DesignerTick]> ticks;
+
+    background: Theme.designer-ruler-bg;
+    clip: true;
+
+    for tick in ticks : Rectangle {
+        y: tick.pos;
+        x: tick.major ? 8px : (tick.medium ? 12px : 16px);
+        width: parent.width - self.x;
+        height: 1px;
+        background: Theme.designer-ruler-text;
+    }
+
+    for tick in ticks : Rectangle {
+        width: 0;
+        height: 0;
+        background: transparent;
+
+        if tick.major : Text {
+            x: 1px;
+            y: tick.pos;
+            width: 18px;
+            height: 12px;
+            text: tick.label;
+            color: Theme.designer-ruler-text;
+            font-size: Theme.designer-ruler-font;
+            vertical-alignment: top;
+            accessible-role: none;
+        }
+    }
+}
+
+// 画布工作区：标尺网格 + 视口（网格线、纸张位图、选中/框选/参考线/手柄）+ 指针事件。
+export component DesignerCanvasView inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+
+    // 画布按下时请求宿主把键盘焦点交给设计器根 FocusScope（快捷键生效）。
+    callback focus-requested();
+
+    VerticalLayout {
+        spacing: 0;
+
+        // 顶部标尺：左/右角块 + 水平刻度。
+        HorizontalLayout {
+            spacing: 0;
+            height: Theme.designer-ruler-size;
+
+            Rectangle {
+                width: Theme.designer-ruler-size;
+                height: Theme.designer-ruler-size;
+                background: Theme.designer-ruler-bg;
+            }
+            HorizontalRuler {
+                horizontal-stretch: 1;
+                height: Theme.designer-ruler-size;
+                ticks: DesignerPaneState.top-ticks;
+            }
+            Rectangle {
+                width: Theme.designer-ruler-size;
+                height: Theme.designer-ruler-size;
+                background: Theme.designer-ruler-bg;
+            }
+        }
+
+        // 中部：左标尺 + 视口 + 右标尺。
+        HorizontalLayout {
+            spacing: 0;
+            vertical-stretch: 1;
+
+            VerticalRuler {
+                width: Theme.designer-ruler-size;
+                height: 100%;
+                ticks: DesignerPaneState.left-ticks;
+            }
+
+            viewport := Rectangle {
+                horizontal-stretch: 1;
+                height: 100%;
+                clip: true;
+                background: Theme.designer-canvas-bg;
+                accessible-role: region;
+                accessible-label: DesignerPaneState.canvas-accessible-label;
+
+                // 网格线：视口像素位置，随滚动/缩放重算。
+                for line-x in DesignerPaneState.grid-x-lines : Rectangle {
+                    x: line-x;
+                    y: 0;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.designer-canvas-grid;
+                }
+                for line-y in DesignerPaneState.grid-y-lines : Rectangle {
+                    x: 0;
+                    y: line-y;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.designer-canvas-grid;
+                }
+
+                // 纸张：白底 + 阴影 + 后台渲染位图；选中时主色描边。
+                if DesignerPaneState.paper-width > 0.5px : Rectangle {
+                    x: DesignerPaneState.paper-x;
+                    y: DesignerPaneState.paper-y;
+                    width: DesignerPaneState.paper-width;
+                    height: DesignerPaneState.paper-height;
+                    background: Theme.bg;
+                    border-width: DesignerPaneState.paper-selected ? 2px : 1px;
+                    border-color: DesignerPaneState.paper-selected ? Theme.designer-selection : Theme.designer-paper-border;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-x: 2px;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-color: Theme.designer-paper-shadow;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: DesignerPaneState.canvas-image;
+                        image-fit: fill;
+                        accessible-role: none;
+                    }
+                }
+
+                // 选中框：焦点实线 2px，多选非焦点 1px 半透明（源虚线语义的视觉弱化）。
+                for frame in DesignerPaneState.frames : Rectangle {
+                    x: frame.x;
+                    y: frame.y;
+                    width: frame.width;
+                    height: frame.height;
+                    background: transparent;
+                    border-width: frame.focused ? 2px : 1px;
+                    border-color: Theme.designer-selection;
+                    opacity: frame.focused ? 1.0 : 0.6;
+                    accessible-role: none;
+                }
+
+                // 吸附参考线：垂直跨纸张全高、水平跨纸张全宽。
+                for line in DesignerPaneState.guide-lines : Rectangle {
+                    x: line.x;
+                    y: line.y;
+                    width: line.width;
+                    height: line.height;
+                    background: Theme.designer-guide;
+                    accessible-role: none;
+                }
+
+                // 吸附游标十字：红色短线，随指针更新。
+                for line in DesignerPaneState.cursor-lines : Rectangle {
+                    x: line.x;
+                    y: line.y;
+                    width: line.width;
+                    height: line.height;
+                    background: Theme.designer-cursor;
+                    accessible-role: none;
+                }
+
+                // 橡皮筋框选：细边 + 极淡填充。
+                if DesignerPaneState.marquee-visible : Rectangle {
+                    x: DesignerPaneState.marquee-x;
+                    y: DesignerPaneState.marquee-y;
+                    width: DesignerPaneState.marquee-width;
+                    height: DesignerPaneState.marquee-height;
+                    background: Theme.designer-marquee.with-alpha(0.08);
+                    border-width: 1px;
+                    border-color: Theme.designer-marquee;
+                    accessible-role: none;
+                }
+
+                // 纸张右下缩放柄（纸张选中时可见）。
+                if DesignerPaneState.paper-handle-visible : Rectangle {
+                    x: DesignerPaneState.paper-handle-x;
+                    y: DesignerPaneState.paper-handle-y;
+                    width: DesignerPaneState.paper-handle-size;
+                    height: DesignerPaneState.paper-handle-size;
+                    background: Theme.designer-selection;
+                    border-width: 1px;
+                    border-color: Theme.on-primary;
+                    accessible-role: none;
+                }
+
+                // 单选焦点组件 8 向缩放手柄。
+                for handle in DesignerPaneState.handles : Rectangle {
+                    x: handle.x;
+                    y: handle.y;
+                    width: handle.size;
+                    height: handle.size;
+                    background: Theme.designer-selection;
+                    border-width: 1px;
+                    border-color: Theme.on-primary;
+                    accessible-role: none;
+                }
+
+                // 指针事件层：置顶透明，全部手势/坐标/滚轮转发给 Rust 状态机。
+                touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: DesignerPaneState.editable;
+                    accessible-role: none;
+
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            if (event.button == PointerEventButton.left) {
+                                root.focus-requested();
+                                DesignerPaneState.canvas-pressed(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, event.modifiers.shift);
+                            } else if (event.button == PointerEventButton.right) {
+                                DesignerPaneState.canvas-context-menu(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                            }
+                        } else if (event.kind == PointerEventKind.move) {
+                            DesignerPaneState.canvas-moved(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, touch.pressed);
+                        } else if (event.kind == PointerEventKind.up) {
+                            if (event.button == PointerEventButton.left) {
+                                DesignerPaneState.canvas-released(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                            }
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            DesignerPaneState.canvas-cancelled();
+                        }
+                    }
+
+                    scroll-event(event) => {
+                        DesignerPaneState.canvas-wheel(event.delta-y / 1px, event.modifiers.control, event.modifiers.shift);
+                        return accept;
+                    }
+
+                    double-clicked => {
+                        root.focus-requested();
+                        DesignerPaneState.canvas-double-clicked(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                    }
+
+                    changed has-hover => {
+                        if (!self.has-hover) {
+                            DesignerPaneState.canvas-left();
+                        }
+                    }
+                }
+
+                // 视口尺寸变化：通知 Rust 重算网格/标尺与滚动钳制。
+                changed width => {
+                    if (self.width > 0px && self.height > 0px) {
+                        DesignerPaneState.canvas-resized(self.width, self.height);
+                    }
+                }
+                changed height => {
+                    if (self.width > 0px && self.height > 0px) {
+                        DesignerPaneState.canvas-resized(self.width, self.height);
+                    }
+                }
+            }
+
+            VerticalRuler {
+                width: Theme.designer-ruler-size;
+                height: 100%;
+                ticks: DesignerPaneState.right-ticks;
+            }
+        }
+
+        // 底部标尺：左/右角块 + 水平刻度。
+        HorizontalLayout {
+            spacing: 0;
+            height: Theme.designer-ruler-size;
+
+            Rectangle {
+                width: Theme.designer-ruler-size;
+                height: Theme.designer-ruler-size;
+                background: Theme.designer-ruler-bg;
+            }
+            HorizontalRuler {
+                horizontal-stretch: 1;
+                height: Theme.designer-ruler-size;
+                ticks: DesignerPaneState.bottom-ticks;
+            }
+            Rectangle {
+                width: Theme.designer-ruler-size;
+                height: Theme.designer-ruler-size;
+                background: Theme.designer-ruler-bg;
+            }
+        }
+    }
+}
+
+// 底部状态栏：缩放百分比、光标纸张坐标、选中信息 + 缩放控件（缩小/放大/重置）。
+export component DesignerStatusBar inherits Rectangle {
+    width: 100%;
+    height: Theme.designer-status-height;
+    background: Theme.surface;
+    accessible-role: content-info;
+    accessible-label: "设计器状态栏";
+
+    // 上边框分隔画布与状态栏。
+    Rectangle {
+        y: 0;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        x: 8px;
+        y: 1px;
+        width: parent.width - 16px;
+        height: parent.height - 1px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: DesignerPaneState.zoom-label;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.zoom-text;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.separator;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.position-label;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.position-text;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            width: 96px;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.mm-unit;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.separator;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            accessible-role: none;
+        }
+        Text {
+            text: DesignerPaneState.selection-text;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            horizontal-stretch: 1;
+            min-width: 40px;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Button {
+            text: "−";
+            small: true;
+            variant: 2;
+            min-width: 26px;
+            preferred-width: 26px;
+            enabled: DesignerPaneState.editable;
+            accessible-label: DesignerPaneState.zoom-out-accessible;
+            clicked => {
+                DesignerPaneState.zoom-out-clicked();
+            }
+        }
+        Button {
+            text: "+";
+            small: true;
+            variant: 2;
+            min-width: 26px;
+            preferred-width: 26px;
+            enabled: DesignerPaneState.editable;
+            accessible-label: DesignerPaneState.zoom-in-accessible;
+            clicked => {
+                DesignerPaneState.zoom-in-clicked();
+            }
+        }
+        Button {
+            text: DesignerPaneState.zoom-reset-text;
+            small: true;
+            variant: 2;
+            min-width: 44px;
+            preferred-width: 44px;
+            enabled: DesignerPaneState.editable;
+            clicked => {
+                DesignerPaneState.zoom-reset-clicked();
+            }
+        }
+    }
+}

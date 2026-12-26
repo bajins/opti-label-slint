@@ -1,0 +1,163 @@
+// 设计器共享状态：工具箱、图层、画布位图、叠层几何、标尺刻度、状态栏文本与全部事件回调。
+// Slint 只渲染本 global 的几何与文本；命中测试、mm↔px 换算、滚动/缩放与编辑事务全部由
+// Rust 视图模型与设计器上下文计算后写入。多个设计器组件（工具箱/画布/状态栏/宿主页）
+// 通过本 global 通信，Rust 侧经 `DesignerPaneState` 全局绑定回调与属性。
+
+// 工具箱条目：显示名、打印引擎 classify 与单字图标。
+export struct DesignerToolItem {
+    // 打印引擎 classify。
+    classify: string,
+    // 界面显示名（源控件库文案）。
+    label: string,
+    // 简洁矢量图标（单字/符号）。
+    glyph: string,
+}
+
+// 图层行：纸张行 index=-1，组件行为模型下标。
+export struct DesignerLayerRow {
+    // 组件在文档 models 中的下标；纸张为 -1。
+    index: int,
+    // 行显示名。
+    label: string,
+    // 类型文案（纸张行为空串）。
+    kind: string,
+    // 是否选中。
+    selected: bool,
+    // 是否焦点（多选末位或纸张选中）。
+    focused: bool,
+}
+
+// 选中框/框选矩形（视口像素）。
+export struct DesignerFrame {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // 焦点组件实线强调；多选非焦点框弱化。
+    focused: bool,
+}
+
+// 缩放手柄（视口像素）。
+export struct DesignerHandle {
+    x: length,
+    y: length,
+    // 边长（8 × zoom）。
+    size: length,
+}
+
+// 叠层线段（视口像素，吸附参考线）。
+export struct DesignerLine {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+// 标尺刻度：pos 为水平标尺的 x 或垂直标尺的 y。
+export struct DesignerTick {
+    pos: length,
+    // 10mm 大刻度（最长，带标签）。
+    major: bool,
+    // 5mm 中刻度。
+    medium: bool,
+    // 整数毫米标签（仅大刻度展示）。
+    label: string,
+}
+
+export global DesignerPaneState {
+    // ==================== 静态文案（来源 Rust designer::status 常量） ====================
+    in-out property <string> zoom-label: "缩放";
+    in-out property <string> position-label: "坐标";
+    in-out property <string> mm-unit: "mm";
+    in-out property <string> separator: "·";
+    in-out property <string> zoom-out-accessible: "缩小";
+    in-out property <string> zoom-in-accessible: "放大";
+    in-out property <string> zoom-reset-text: "重置";
+    in-out property <string> canvas-accessible-label: "打印模板设计器画布";
+
+    // ==================== 工具箱 / 图层 TabPane ====================
+    in-out property <[DesignerToolItem]> tools;
+    in-out property <[DesignerLayerRow]> layers;
+    // 左侧 Tab：0 控件、1 图层。
+    in-out property <int> left-tab: 0;
+    // 右侧 Tab：0 属性、1 数据（面板内容由后续任务提供）。
+    in-out property <int> right-tab: 0;
+    // 是否可编辑（VIEW 模式禁用工具箱/画布/图层交互并弱化显示）。
+    in-out property <bool> editable: true;
+    // 当前焦点是否在文本输入控件：快捷键整体让位，保留控件原生编辑语义。
+    in-out property <bool> text-input-focused: false;
+
+    // ==================== 画布位图与布局 ====================
+    // 后台 render_preview 生成的纸张 RGBA 位图。
+    in-out property <image> canvas-image;
+    // 画布视口尺寸（逻辑像素，Rust 用于网格/标尺与滚动钳制）。
+    in-out property <length> viewport-width;
+    in-out property <length> viewport-height;
+    // 纸张屏幕矩形（视口像素，已含缩放与滚动）。
+    in-out property <length> paper-x;
+    in-out property <length> paper-y;
+    in-out property <length> paper-width;
+    in-out property <length> paper-height;
+    in-out property <bool> paper-selected: false;
+
+    // 纸张右下角缩放柄（纸张选中时可见）。
+    in-out property <bool> paper-handle-visible: false;
+    in-out property <length> paper-handle-x;
+    in-out property <length> paper-handle-y;
+    in-out property <length> paper-handle-size: 8px;
+
+    // ==================== 叠层 ====================
+    in-out property <[DesignerFrame]> frames;
+    in-out property <[DesignerHandle]> handles;
+    in-out property <[DesignerLine]> guide-lines;
+    // 吸附游标十字（红色短线，仅存在参考线且指针在纸张内时显示）。
+    in-out property <[DesignerLine]> cursor-lines;
+    in-out property <bool> marquee-visible: false;
+    in-out property <length> marquee-x;
+    in-out property <length> marquee-y;
+    in-out property <length> marquee-width;
+    in-out property <length> marquee-height;
+
+    // ==================== 网格与标尺 ====================
+    in-out property <[length]> grid-x-lines;
+    in-out property <[length]> grid-y-lines;
+    in-out property <[DesignerTick]> top-ticks;
+    in-out property <[DesignerTick]> bottom-ticks;
+    in-out property <[DesignerTick]> left-ticks;
+    in-out property <[DesignerTick]> right-ticks;
+
+    // ==================== 状态栏 ====================
+    in-out property <string> zoom-text: "100%";
+    in-out property <string> position-text: "--, --";
+    in-out property <string> selection-text: "未选中";
+
+    // ==================== 事件回调（Rust 绑定） ====================
+    // 点击工具箱条目（参数为 classify）。
+    callback tool-clicked(string);
+    // 点击图层行（参数为组件下标，纸张为 -1）。
+    callback layer-selected(int);
+    // 画布按下：视口 x/y、Ctrl、Shift。
+    callback canvas-pressed(float, float, bool, bool);
+    // 画布指针移动：视口 x/y、Ctrl、主键是否按下。
+    callback canvas-moved(float, float, bool, bool);
+    // 画布释放：视口 x/y。
+    callback canvas-released(float, float);
+    // 画布手势取消（指针取消/窗口失焦）。
+    callback canvas-cancelled();
+    // 指针离开画布视口：清除光标坐标。
+    callback canvas-left();
+    // 双击画布（源无绑定行为，保留事件入口）。
+    callback canvas-double-clicked(float, float);
+    // 右键画布（源无绑定行为，保留事件入口）。
+    callback canvas-context-menu(float, float);
+    // 滚轮：Slint delta-y（正=向下）、Ctrl、Shift。
+    callback canvas-wheel(float, bool, bool);
+    // 视口尺寸变化（逻辑像素）。
+    callback canvas-resized(length, length);
+    // 键盘事件：按键编码（0 未映射）、Ctrl、Shift、Alt、文本输入是否聚焦；返回是否消费。
+    callback canvas-key(int, bool, bool, bool, bool) -> bool;
+    // 状态栏缩放按钮。
+    callback zoom-in-clicked();
+    callback zoom-out-clicked();
+    callback zoom-reset-clicked();
+}

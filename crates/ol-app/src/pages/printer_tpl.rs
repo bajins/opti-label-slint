@@ -1,9 +1,10 @@
 //! 打印模板管理页：列表分页、引擎分流弹窗（新建/文件/测试打印）与纯逻辑视图模型。
 //!
 //! 核心逻辑：列表复用 [`PagedTableState`] 的服务端分页语义（首次进入与切回刷新、单列排序、
-//! 勾选联动工具栏）；行交互按引擎分流——OPTI_LABEL 的设计器详情页与打印预览弹窗在后续
-//! 版本提供，P3c 以占位通知提示；其他引擎打开文件弹窗（VIEW/EDIT/COPY），文件选择统一经
-//! [`copy_template_file`] 复制到数据目录下的 `templates` 并同名覆盖。
+//! 勾选联动工具栏）；行交互按引擎分流——OPTI_LABEL 进入设计器详情（列表页右侧由
+//! 设计器五区布局替换，模式/保存状态机在后续任务完善），其他引擎打开文件弹窗
+//! （VIEW/EDIT/COPY），文件选择统一经 [`copy_template_file`] 复制到数据目录下的
+//! `templates` 并同名覆盖。
 //!
 //! 纯函数负责：引擎下拉项与下标映射、行分流目标、表单预填/校验、文件标签、副本名称、
 //! 测试打印数据 JSON 解析与 [`PrintRequest`] 构造。列表查询、保存、删除与测试打印均经
@@ -34,6 +35,7 @@ use crate::dialog::{DialogLayer, MessageSpec};
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
+use crate::pages::printer_designer::{self, DesignerController, DesignerSession};
 use crate::print_services::map_print_error;
 use crate::shell::{close_top_dialog, open_layer, open_message, with_cached_page};
 use crate::slint_ids::{from_slint_id, to_slint_id};
@@ -42,8 +44,6 @@ use crate::toast::ToastKind;
 
 /// 模板保存成功通知文案。
 pub const TPL_SAVED_TOAST: &str = "模板保存成功";
-/// OPTI_LABEL 设计器详情页缺失时的占位提示。
-pub const TPL_DESIGNER_PLACEHOLDER: &str = "打印模板设计器将在后续版本提供";
 /// 模板文件复制失败提示前缀。
 pub const TPL_UPLOAD_ERROR_PREFIX: &str = "上传失败: ";
 /// 未选择模板文件时的展示文案。
@@ -81,8 +81,8 @@ enum RowAction {
 /// 行交互按引擎类型分流的目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowTarget {
-    /// OPTI_LABEL：设计器详情页（P3c 显示占位提示）。
-    DesignerPlaceholder,
+    /// OPTI_LABEL：设计器详情页。
+    Designer,
     /// 其他引擎：文件弹窗。
     FileDialog,
 }
@@ -351,7 +351,7 @@ fn engine_text(engine: Option<PrtToolType>) -> String {
 /// 形参 `engine`：行模板的引擎类型。
 fn row_target(engine: Option<PrtToolType>) -> RowTarget {
     if engine == Some(PrtToolType::OptiLabel) {
-        RowTarget::DesignerPlaceholder
+        RowTarget::Designer
     } else {
         RowTarget::FileDialog
     }
@@ -727,9 +727,67 @@ pub struct PrinterTplPage {
     file_session: RefCell<Option<FileSession>>,
     /// 测试打印弹窗会话；未打开时为 `None`。
     print_session: RefCell<Option<PrintSession>>,
+    /// 设计器控制器（首次打开详情时创建，页面重建时随页面释放）。
+    designer: RefCell<Option<Rc<DesignerController>>>,
+    /// 设计器详情会话：来源模板与只读标记（保存/放弃状态机在后续任务消费）。
+    designer_session: RefCell<Option<DesignerSession>>,
+    /// 设计器详情是否可见。
+    detail_visible: Cell<bool>,
 }
 
 impl PrinterTplPage {
+    /// 打开 OPTI_LABEL 设计器详情：解析模板内容、创建/复用控制器并切换详情视图。
+    ///
+    /// 形参 `controller`：启动流控制器；
+    /// 形参 `template`：来源模板（新建/复制场景由调用方预填名称与纸张）；
+    /// 形参 `readonly`：是否以 VIEW 只读模式打开。
+    fn open_designer(
+        &self,
+        controller: &Rc<StartupController>,
+        template: PrinterTpl,
+        readonly: bool,
+    ) {
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let doc = match printer_designer::load_designer_doc(&template) {
+            Ok(doc) => doc,
+            Err(error) => {
+                controller.toast(ToastKind::Error, error.to_string());
+                return;
+            }
+        };
+        // 先复制现有句柄再按需创建，避免 RefCell 借用重叠。
+        let existing = self.designer.borrow().clone();
+        let designer = existing.unwrap_or_else(|| {
+            let designer = DesignerController::create(Rc::downgrade(controller));
+            *self.designer.borrow_mut() = Some(Rc::clone(&designer));
+            designer
+        });
+        designer.open_doc(doc, readonly);
+        *self.designer_session.borrow_mut() = Some(DesignerSession { template, readonly });
+        self.detail_visible.set(true);
+        window
+            .global::<PrinterTplPageState>()
+            .set_detail_visible(true);
+    }
+
+    /// 关闭设计器详情：作废在途渲染并回到列表视图；设计器实例保留供再次打开复用。
+    fn close_designer(&self) {
+        self.detail_visible.set(false);
+        if let Some(designer) = self.designer.borrow().as_ref() {
+            designer.close();
+        }
+        *self.designer_session.borrow_mut() = None;
+        if let Some(controller) = self.controller.upgrade()
+            && let Some(window) = controller.window.upgrade()
+        {
+            window
+                .global::<PrinterTplPageState>()
+                .set_detail_visible(false);
+        }
+    }
+
     /// 发起一次分页查询：在后台线程调用服务，结果回界面线程路由。
     ///
     /// 形参 `controller`：启动流控制器，提供配置服务与后台任务入口。
@@ -937,9 +995,10 @@ impl PageController for PrinterTplPage {
         let Some(window) = controller.window.upgrade() else {
             return;
         };
-        window
-            .global::<PrinterTplPageState>()
-            .set_columns(ModelRc::new(VecModel::from(table_columns())));
+        let global = window.global::<PrinterTplPageState>();
+        global.set_columns(ModelRc::new(VecModel::from(table_columns())));
+        // 页面实例重建后同步详情可见态：旧会话残留的详情视图不跨会话保留。
+        global.set_detail_visible(self.detail_visible.get());
         if self.loaded.replace(true) {
             return;
         }
@@ -966,6 +1025,9 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<PrinterTplPage> {
         create_session: RefCell::new(None),
         file_session: RefCell::new(None),
         print_session: RefCell::new(None),
+        designer: RefCell::new(None),
+        designer_session: RefCell::new(None),
+        detail_visible: Cell::new(false),
     })
 }
 
@@ -1258,8 +1320,20 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, action: RowA
         return;
     };
     match row_target(template.engine_type) {
-        RowTarget::DesignerPlaceholder => {
-            controller.toast(ToastKind::Info, TPL_DESIGNER_PLACEHOLDER);
+        RowTarget::Designer => {
+            // VIEW 只读；EDIT 可编辑；COPY 按源名称加「（副本）」并清空主键后进入编辑。
+            let readonly = action == RowAction::View;
+            let template = if action == RowAction::Copy {
+                let mut copy = template;
+                copy.name = copy_name(&copy.name);
+                copy.id = 0;
+                copy
+            } else {
+                template
+            };
+            let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.open_designer(controller, template, readonly);
+            });
         }
         RowTarget::FileDialog => {
             let mode = FileMode::from_row_action(action);
@@ -1268,6 +1342,15 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, action: RowA
             });
         }
     }
+}
+
+/// 关闭设计器详情并回到列表视图。
+///
+/// 形参 `controller`：启动流控制器。
+fn close_designer(controller: &Rc<StartupController>) {
+    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.close_designer();
+    });
 }
 
 /// 清理新建模板弹窗会话。
@@ -1506,11 +1589,26 @@ fn confirm_create(controller: &Rc<StartupController>) {
         }
     };
     global.set_errors(empty_errors());
-    // OPTI_LABEL 由设计器接管（P4）：P3c 关闭弹窗并提示占位，不落库。
+    // OPTI_LABEL 由设计器接管：关闭弹窗并以表单预填打开空白设计器（保存由后续任务接线）。
     if parsed.engine == PrtToolType::OptiLabel {
+        let template = PrinterTpl {
+            id: 0,
+            name: parsed.name,
+            engine_type: Some(PrtToolType::OptiLabel),
+            paper_width: parsed.paper_width,
+            paper_height: parsed.paper_height,
+            template_content: None,
+            remark: Some(parsed.remark),
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+        };
         clear_create_session(controller);
         close_top_dialog(controller);
-        controller.toast(ToastKind::Info, TPL_DESIGNER_PLACEHOLDER);
+        let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+            page.open_designer(controller, template, false);
+        });
         return;
     }
     let Some(content) = copied else {
@@ -1789,6 +1887,11 @@ pub fn bind(controller: &Rc<StartupController>) {
         page.on_row_copy(move |row_id| open_row_action(&controller, row_id, RowAction::Copy));
     }
 
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_back(move || close_designer(&controller));
+    }
+
     let create = window.global::<PrinterTplCreateState>();
 
     {
@@ -1915,8 +2018,8 @@ mod tests {
 
     use super::{
         CreateForm, CreateParsed, FileForm, FileMode, FileParsed, FilePrefill, RowTarget,
-        TPL_DESIGNER_PLACEHOLDER, TPL_ENGINE_MISSING, TPL_FILE_UNSELECTED, TPL_JSON_ERROR_PREFIX,
-        TPL_PRINT_FAILED_PREFIX, TPL_PRINT_RESULT_PREFIX, TPL_SAVED_TOAST, TPL_UPLOAD_ERROR_PREFIX,
+        TPL_ENGINE_MISSING, TPL_FILE_UNSELECTED, TPL_JSON_ERROR_PREFIX, TPL_PRINT_FAILED_PREFIX,
+        TPL_PRINT_RESULT_PREFIX, TPL_SAVED_TOAST, TPL_UPLOAD_ERROR_PREFIX,
         build_test_print_request, can_test_print_entry, copy_name, copy_template_file,
         delete_confirm, engine_from_index, engine_names, file_label, file_prefill,
         parse_print_datas, print_dialog_title, row_target, rows_from_items, selected_test_printer,
@@ -2003,7 +2106,7 @@ mod tests {
     fn should_route_rows_by_engine() {
         assert_eq!(
             row_target(Some(PrtToolType::OptiLabel)),
-            RowTarget::DesignerPlaceholder
+            RowTarget::Designer
         );
         for engine in [
             PrtToolType::Bartender,
@@ -2402,7 +2505,6 @@ mod tests {
     #[test]
     fn should_keep_exact_ui_wording() {
         assert_eq!(TPL_SAVED_TOAST, "模板保存成功");
-        assert_eq!(TPL_DESIGNER_PLACEHOLDER, "打印模板设计器将在后续版本提供");
         assert_eq!(TPL_UPLOAD_ERROR_PREFIX, "上传失败: ");
         assert_eq!(TPL_FILE_UNSELECTED, "未选择文件");
         assert_eq!(TPL_JSON_ERROR_PREFIX, "打印数据 JSON 解析失败: ");

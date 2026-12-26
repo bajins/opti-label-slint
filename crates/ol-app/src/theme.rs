@@ -187,6 +187,15 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_on_primary(tokens.on_primary);
     theme.set_font_size_sm(tokens.font_size_sm);
     theme.set_row_height(tokens.row_height);
+    theme.set_designer_canvas_bg(tokens.designer_canvas_bg);
+    theme.set_designer_canvas_grid(tokens.designer_canvas_grid);
+    theme.set_designer_paper_border(tokens.designer_paper_border);
+    theme.set_designer_selection(tokens.designer_selection);
+    theme.set_designer_guide(tokens.designer_guide);
+    theme.set_designer_cursor(tokens.designer_cursor);
+    theme.set_designer_marquee(tokens.designer_marquee);
+    theme.set_designer_ruler_bg(tokens.designer_ruler_bg);
+    theme.set_designer_ruler_text(tokens.designer_ruler_text);
 }
 
 /// 主题令牌集合：颜色、圆角与基础字号。
@@ -222,6 +231,24 @@ pub struct ThemeTokens {
     pub font_size_sm: f32,
     /// 表格/列表行高（像素，不随 UI 缩放变化）。
     pub row_height: f32,
+    /// 设计器工作区底色。
+    pub designer_canvas_bg: Rgba,
+    /// 设计器网格线颜色。
+    pub designer_canvas_grid: Rgba,
+    /// 设计器纸张描边颜色。
+    pub designer_paper_border: Rgba,
+    /// 设计器选中框与手柄颜色。
+    pub designer_selection: Rgba,
+    /// 设计器吸附参考线颜色。
+    pub designer_guide: Rgba,
+    /// 设计器吸附游标十字颜色。
+    pub designer_cursor: Rgba,
+    /// 设计器框选矩形颜色。
+    pub designer_marquee: Rgba,
+    /// 设计器标尺底色。
+    pub designer_ruler_bg: Rgba,
+    /// 设计器标尺刻度与文字颜色。
+    pub designer_ruler_text: Rgba,
 }
 
 /// 一组不含强调色的基础配色，供浅色与深色主题复用。
@@ -339,6 +366,28 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         on_primary: ON_PRIMARY,
         font_size_sm: scale_metric(BASE_FONT_SIZE_SM, scale_percent),
         row_height: ROW_HEIGHT,
+        // 画布工作区/网格随浅深主题切换；选中/参考线/框选使用源设计器固定色。
+        designer_canvas_bg: if dark {
+            Color::from_rgb_u8(0x21, 0x26, 0x2d)
+        } else {
+            Color::from_rgb_u8(0xe0, 0xe0, 0xe0)
+        },
+        designer_canvas_grid: if dark {
+            Color::from_rgb_u8(0x3d, 0x44, 0x4d)
+        } else {
+            Color::from_rgb_u8(0xb0, 0xb0, 0xb0)
+        },
+        designer_paper_border: if dark {
+            Color::from_rgb_u8(0x6e, 0x76, 0x81)
+        } else {
+            Color::from_rgb_u8(0x80, 0x80, 0x80)
+        },
+        designer_selection: Color::from_rgb_u8(0x1e, 0x90, 0xff),
+        designer_guide: Color::from_rgb_u8(0x32, 0xc7, 0xae),
+        designer_cursor: Color::from_rgb_u8(0xe5, 0x48, 0x4d),
+        designer_marquee: Color::from_rgb_u8(0x1e, 0x90, 0xff),
+        designer_ruler_bg: palette.surface,
+        designer_ruler_text: palette.muted,
     }
 }
 

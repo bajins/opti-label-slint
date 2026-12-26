@@ -1,0 +1,249 @@
+// 设计器左侧栏：19 项控件工具箱与图层行列表。
+// 条目只负责渲染与发出选择意图；新增控件/选中同步由 Rust 视图模型执行。
+// 所有条目可键盘聚焦（Tab），Space/Enter 触发默认动作，并提供读屏标签与焦点环。
+
+import { Theme } from "../theme.slint";
+import {
+    DesignerLayerRow,
+    DesignerPaneState,
+    DesignerToolItem,
+} from "designer_state.slint";
+
+// 工具箱条目：图标方块 + 名称，悬停高亮、键盘可聚焦。
+component DesignerToolEntry inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> interactive: true;
+    callback clicked();
+
+    width: 100%;
+    height: 32px;
+    background: transparent;
+    opacity: root.interactive ? 1.0 : 0.5;
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-enabled: root.interactive;
+    accessible-action-default => {
+        if root.interactive {
+            root.clicked();
+        }
+    }
+    forward-focus: scope;
+
+    item := Rectangle {
+        x: 4px;
+        y: 2px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-radius: 5px;
+        background: touch.has-hover && root.interactive ? Theme.surface : transparent;
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.primary;
+
+        // 图标方块：主题化单字矢量图标。
+        Rectangle {
+            x: 6px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: 3px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            Text {
+                text: root.glyph;
+                width: 100%;
+                height: 100%;
+                color: Theme.text;
+                font-size: Theme.font-size-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+
+        Text {
+            x: 34px;
+            y: 0;
+            width: parent.width - 40px;
+            height: parent.height;
+            text: root.label;
+            color: Theme.text;
+            font-size: Theme.font-size-md;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        touch := TouchArea {
+            enabled: root.interactive;
+            mouse-cursor: pointer;
+            clicked => {
+                scope.focus();
+                root.clicked();
+            }
+        }
+    }
+
+    scope := FocusScope {
+        width: 0;
+        height: 0;
+        enabled: root.interactive;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// 图层行：显示名 + 类型；选中高亮、焦点加粗，点击选择对应组件/纸张。
+component DesignerLayerEntry inherits Rectangle {
+    in property <DesignerLayerRow> entry;
+    in property <bool> interactive: true;
+    callback clicked(int);
+
+    width: 100%;
+    height: 28px;
+    background: transparent;
+    opacity: root.interactive ? 1.0 : 0.5;
+    accessible-role: list-item;
+    accessible-label: root.entry.kind == "" ? root.entry.label : root.entry.label + " " + root.entry.kind;
+    accessible-enabled: root.interactive;
+    accessible-item-selected: root.entry.selected;
+    accessible-action-default => {
+        if root.interactive {
+            root.clicked(root.entry.index);
+        }
+    }
+    forward-focus: scope;
+
+    item := Rectangle {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: parent.height - 2px;
+        border-radius: 4px;
+        background: root.entry.selected ? Theme.primary.with-alpha(0.12) : (touch.has-hover && root.interactive ? Theme.surface : transparent);
+        border-width: scope.has-focus ? 2px : 0px;
+        border-color: Theme.primary;
+
+        Text {
+            x: 8px;
+            y: 0;
+            width: parent.width - 72px;
+            height: parent.height;
+            text: root.entry.label;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            font-weight: root.entry.focused ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Text {
+            x: parent.width - 64px;
+            y: 0;
+            width: 60px;
+            height: parent.height;
+            text: root.entry.kind;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        touch := TouchArea {
+            enabled: root.interactive;
+            mouse-cursor: pointer;
+            clicked => {
+                scope.focus();
+                root.clicked(root.entry.index);
+            }
+        }
+    }
+
+    scope := FocusScope {
+        width: 0;
+        height: 0;
+        enabled: root.interactive;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked(root.entry.index);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// 工具箱列表：单项平铺、滚轮/触摸板滚动（Flickable 无可见滚动条，对齐源隐藏滚动条）。
+export component DesignerToolboxPane inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+    accessible-role: list;
+    accessible-label: "控件工具箱";
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: Math.max(tool-rows.preferred-height, self.height);
+
+        tool-rows := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            padding: 6px;
+            spacing: 2px;
+
+            for item in DesignerPaneState.tools : DesignerToolEntry {
+                glyph: item.glyph;
+                label: item.label;
+                interactive: DesignerPaneState.editable;
+                clicked => {
+                    DesignerPaneState.tool-clicked(item.classify);
+                }
+            }
+        }
+    }
+}
+
+// 图层面板：纸张行在前，组件倒序（顶层在上）。
+export component DesignerLayerPane inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+    accessible-role: list;
+    accessible-label: "图层";
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: Math.max(layer-rows.preferred-height, self.height);
+
+        layer-rows := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            padding: 6px;
+            spacing: 1px;
+
+            for item in DesignerPaneState.layers : DesignerLayerEntry {
+                entry: item;
+                interactive: DesignerPaneState.editable;
+                clicked(index) => {
+                    DesignerPaneState.layer-selected(index);
+                }
+            }
+        }
+    }
+}

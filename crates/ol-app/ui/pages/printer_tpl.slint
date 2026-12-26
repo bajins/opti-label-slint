@@ -7,6 +7,7 @@ import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboItem } from "../widgets/types.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+import { PrinterDesignerPane } from "printer_designer.slint";
 
 // 打印模板分页表格全局状态：与 Rust PagedTableState 一一对应。
 export global PrinterTplPageState {
@@ -36,6 +37,8 @@ export global PrinterTplPageState {
     in-out property <bool> can-delete: false;
     // 测试打印按钮是否可用（仅选中一行时可用）。
     in-out property <bool> can-test-print: false;
+    // 是否显示 OPTI_LABEL 设计器详情（宿主详情占位已由设计器替换，状态机在后续任务完善）。
+    in-out property <bool> detail-visible: false;
 
     // 工具栏：新增。
     callback add-clicked();
@@ -61,6 +64,8 @@ export global PrinterTplPageState {
     callback row-edit(int);
     // 右键菜单复制。
     callback row-copy(int);
+    // 设计器详情：返回列表。
+    callback detail-back();
 }
 
 // 新建模板弹窗全局状态：引擎下拉、元信息、模板文件与错误列表。
@@ -145,7 +150,8 @@ export component PrinterTplPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    VerticalLayout {
+    // 列表视图：工具栏 + 分页表格。
+    if !PrinterTplPageState.detail-visible : VerticalLayout {
         padding: 12px;
         spacing: 8px;
 
@@ -234,6 +240,51 @@ export component PrinterTplPage inherits Rectangle {
             row-copy(id) => {
                 PrinterTplPageState.row-copy(id);
             }
+        }
+    }
+
+    // 详情视图：宿主工具栏（保存/放弃/模式切换由详情状态机补齐）+ 设计器五区布局。
+    if PrinterTplPageState.detail-visible : VerticalLayout {
+        spacing: 0;
+
+        // 细节工具栏：当前仅提供返回；保存/放弃/模式切换由后续任务补齐。
+        Rectangle {
+            width: 100%;
+            height: 36px;
+            background: Theme.surface;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                x: 12px;
+                y: 0;
+                width: parent.width - 24px;
+                height: parent.height - 1px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Button {
+                    text: "返回";
+                    small: true;
+                    variant: 2;
+                    clicked => {
+                        PrinterTplPageState.detail-back();
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        PrinterDesignerPane {
+            vertical-stretch: 1;
         }
     }
 }

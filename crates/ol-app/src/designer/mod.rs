@@ -22,3 +22,4 @@ pub mod shortcuts;
 pub mod snap;
 pub mod status;
 pub mod toolbox;
+pub mod view;
