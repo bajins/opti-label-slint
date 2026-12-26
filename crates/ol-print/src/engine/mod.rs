@@ -4,9 +4,11 @@
 //! Winspool 文档投递、打印机枚举）位于 `ol-app::winspool`，经 trait 端口注入。
 
 pub mod backend;
+pub mod callback;
 pub mod error;
 pub mod request;
 pub mod strategy;
+pub mod task;
 pub mod task_types;
 
 pub use backend::BitmapPrinterBackend;
@@ -16,6 +18,7 @@ pub use backend::PrintPage;
 pub use backend::PrinterCatalog;
 pub use backend::UNAVAILABLE_HTML_MESSAGE;
 pub use backend::UnavailableHtmlRenderer;
+pub use callback::PrintCallbackExecutor;
 pub use error::CODE_PARAM_REQUIRED;
 pub use error::CODE_UNKNOWN;
 pub use error::CODE_UNSUPPORTED_RENDER;
@@ -40,6 +43,9 @@ pub use strategy::RenderStrategy;
 pub use strategy::SvgRenderStrategy;
 pub use strategy::TextRenderStrategy;
 pub use strategy::resolve_strategy;
+pub use task::MAX_TASKS;
+pub use task::PrintTaskManager;
+pub use task::TASK_TTL_MS;
 pub use task_types::ConnectTestResult;
 pub use task_types::PrintTaskResult;
 pub use task_types::PrintTaskStatus;

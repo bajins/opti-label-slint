@@ -47,6 +47,9 @@ wmi = "0.18"
 network-interface = "2.0.5"
 rand = "0.10"
 rfd = "0.18"
+# 打印任务结果回调使用阻塞 HTTP 客户端（连接超时 5s、请求超时 10s）：
+# 关闭默认特性，仅启用 blocking 与 native-tls，避免引入多余压缩/HTTP2/系统代理依赖。
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 # 仅使用文本剪贴板，关闭图片数据默认特性以省去图像编解码依赖。
 arboard = { version = "3.7", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff", "webp"] }
