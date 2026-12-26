@@ -6,9 +6,12 @@
 //! Jackson 默认）；`byte[]` 字段以标准 Base64 字符串承载（反序列化同时兼容数字数组）；
 //! 内容字段统一经 [`ContentValue`] 复刻 `ContentCodec.decodeText` 的判定顺序。
 //! 入口校验 [`PrintRequest::validate_ingress`] 为 Rust 新增的 DoS 缓解：限制模板 10 MiB、
-//! 内容 50 MiB，并对 YAML 模板复用 `ol-core` 的别名预检（超过 50 拒绝）。
+//! 内容 50 MiB，并对 YAML 模板复用 `ol-core` 的别名预检（超过 50 拒绝）。该检查由
+//! [`crate::engine::dispatcher::PrintDispatcher::print`] 在路由前统一调用（REST/WS/桌面
+//! 一致生效）；`filePath`/`tempPath` 按目标文件元数据与扩展名套用相应上限，不读取文件。
 
 use std::fmt;
+use std::fs;
 
 use ol_core::crypto::b64_decode_java;
 use ol_core::crypto::b64_encode;
@@ -19,6 +22,7 @@ use ol_core::print::data::java_value_to_string;
 use ol_core::print::decode::MAX_ALIASES;
 use ol_core::print::decode::TemplateFormat;
 use ol_core::print::decode::count_alias_tokens;
+use ol_core::print::decode::is_registered_format;
 use ol_core::print::decode::sniff;
 use serde::Deserialize;
 use serde::Deserializer;
@@ -346,10 +350,12 @@ impl PrintRequest {
     ///
     /// 模板候选字段：`labelTempData`、`tempDataByte`、`jsonData`、`xmlData`（内容字段按
     /// `ContentCodec` 解码后的文本字节计）；内容字段：`pdfData`、`imageData`、`svgData`、
-    /// `htmlData`、`textData`。YAML 模板：显式 `templateFormat` 非空白且等于 `yaml` 时
-    /// 对全部模板候选检查别名；未显式指定（缺失或 Java 空白）时按 `sniff` 推断为 YAML
-    /// 的候选检查别名；超过 [`MAX_ALIASES`] 拒绝。超限返回 [`PrintError::System`] 并带
-    /// 明确中文文案（新行为，差异登记 parity）。
+    /// `htmlData`、`textData`。`filePath` 按扩展名（与 Provider 的扩展名嗅探一致）对目标
+    /// 文件元数据套用模板/内容上限；`tempPath` 按模板上限检查文件元数据，均不读取文件。
+    /// YAML 模板：显式 `templateFormat` 非空白且等于 `yaml` 时对全部模板候选检查别名；
+    /// 未显式指定（缺失或 Java 空白）时按 `sniff` 推断为 YAML 的候选检查别名；超过
+    /// [`MAX_ALIASES`] 拒绝。超限返回 [`PrintError::System`] 并带明确中文文案（新行为，
+    /// 差异登记 parity）。本方法由 `PrintDispatcher::print` 在路由前统一调用。
     pub fn validate_ingress(&self) -> Result<(), PrintError> {
         if let Some(bytes) = &self.label_temp_data {
             check_template_size("labelTempData", bytes.len())?;
@@ -378,7 +384,50 @@ impl PrintRequest {
         if let Some(value) = &self.text_data {
             check_content_size("textData", decoded_text_len(value))?;
         }
+        self.validate_file_sizes()?;
         self.validate_yaml_aliases()
+    }
+
+    /// 对 `filePath`/`tempPath` 指向的普通文件按元数据检查大小上限。
+    ///
+    /// `tempPath` 是指令类模板文件，在 `tempDataByte` 为空（Provider 实际读取文件）时按
+    /// 模板上限检查；`filePath` 按扩展名区分：模板类（json/xml/yaml 等已注册格式）按
+    /// 模板上限，内容类（pdf/html/txt/图片/svg）按内容上限，未知扩展名不检查（由 Provider
+    /// 返回「不支持的文件类型」）。文件不存在、非普通文件或元数据读取失败时不拦截，
+    /// 保持 Provider 的源错误路径。
+    fn validate_file_sizes(&self) -> Result<(), PrintError> {
+        // `tempDataByte` 非空时指令 Provider 优先使用内存模板，不读取 `tempPath` 文件。
+        let temp_file_used = self
+            .temp_data_byte
+            .as_ref()
+            .is_none_or(|bytes| bytes.is_empty());
+        if temp_file_used
+            && let Some(path) = self
+                .temp_path
+                .as_deref()
+                .filter(|path| !java_is_blank(path))
+            && let Some(size) = regular_file_size(path)
+        {
+            check_template_size("tempPath", size)?;
+        }
+        let Some(path) = self.file_path.as_deref().filter(|path| !path.is_empty()) else {
+            return Ok(());
+        };
+        let Some(size) = regular_file_size(path) else {
+            return Ok(());
+        };
+        // 扩展名口径与 Provider 的 `load_from_file` 一致：最后一个 `.` 之后转小写，
+        // 无点号为显式空串。
+        let extension = match path.rfind('.') {
+            Some(index) => path[index + 1..].to_lowercase(),
+            None => String::new(),
+        };
+        match extension.as_str() {
+            "pdf" | "html" | "htm" | "txt" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif"
+            | "tiff" | "svg" => check_content_size("filePath", size),
+            _ if is_registered_format(&extension) => check_template_size("filePath", size),
+            _ => Ok(()),
+        }
     }
 
     /// 对可能作为 YAML 解析的模板候选执行别名数量预检。
@@ -418,6 +467,18 @@ impl PrintRequest {
         }
         Ok(())
     }
+}
+
+/// 返回普通文件的字节数；文件不存在、非普通文件或元数据读取失败返回 `None`。
+///
+/// 形参 `path`：目标路径。
+fn regular_file_size(path: &str) -> Option<usize> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    // 32 位平台超出 usize 表达范围时按最大值处理，必然触发上限拒绝。
+    Some(usize::try_from(metadata.len()).unwrap_or(usize::MAX))
 }
 
 /// 校验模板字节上限。
@@ -536,6 +597,7 @@ mod tests {
         MAX_TEMPLATE_BYTES, PrintRequest, RenderMode,
     };
     use crate::engine::error::PrintError;
+    use crate::fonts::test_support::TempDir;
     use serde_json::json;
 
     #[test]
@@ -902,6 +964,62 @@ mod tests {
                     .contains("svgData")
             );
         }
+    }
+
+    #[test]
+    fn should_reject_oversized_file_inputs_by_metadata() {
+        let dir = TempDir::new("ingress-files");
+        let oversized = |name: &str| {
+            let path = dir.path().join(name);
+            let file = std::fs::File::create(&path).expect("创建文件应成功");
+            file.set_len((MAX_TEMPLATE_BYTES + 1) as u64)
+                .expect("设置文件大小应成功");
+            path
+        };
+
+        // filePath 的模板类扩展名按模板上限拒绝。
+        let template = oversized("big.json");
+        let request = PrintRequest {
+            file_path: Some(template.display().to_string()),
+            ..PrintRequest::default()
+        };
+        let error = request.validate_ingress().expect_err("模板文件超限应拒绝");
+        assert!(matches!(error, PrintError::System(_)));
+        assert!(error.message().contains("模板数据超过大小上限"));
+        assert!(error.message().contains("filePath"));
+
+        // 内容类扩展名同尺寸不触发模板上限（50 MiB 内通过）。
+        let content = oversized("big.pdf");
+        let request = PrintRequest {
+            file_path: Some(content.display().to_string()),
+            ..PrintRequest::default()
+        };
+        assert!(request.validate_ingress().is_ok());
+
+        // tempPath 是指令类模板文件，按模板上限拒绝。
+        let temp = oversized("big.zpl");
+        let request = PrintRequest {
+            temp_path: Some(temp.display().to_string()),
+            ..PrintRequest::default()
+        };
+        let error = request
+            .validate_ingress()
+            .expect_err("指令模板文件超限应拒绝");
+        assert!(error.message().contains("模板数据超过大小上限"));
+        assert!(error.message().contains("tempPath"));
+
+        // 未知扩展名不做检查（由 Provider 报「不支持的文件类型」）；缺失文件保持源错误路径。
+        let unknown = oversized("big.bin");
+        let request = PrintRequest {
+            file_path: Some(unknown.display().to_string()),
+            ..PrintRequest::default()
+        };
+        assert!(request.validate_ingress().is_ok());
+        let missing = PrintRequest {
+            file_path: Some(dir.path().join("missing.json").display().to_string()),
+            ..PrintRequest::default()
+        };
+        assert!(missing.validate_ingress().is_ok());
     }
 
     /// 构造含指定别名数量的 YAML 模板文本。

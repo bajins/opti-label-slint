@@ -3,8 +3,9 @@
 //! 核心逻辑对齐源 `PrintDispatcher`：
 //! - 构造期按 [`PrintProvider::tool_type`] 建立索引，重复类型视为配置错误并返回错误
 //!   （源 `IllegalStateException`「打印提供者类型冲突: type=...」）；
-//! - 打印前校验 `prtToolType`（缺失 4001），编码解析或索引查找失败统一 2461
-//!   「打印工具类型[code]未找到对应的打印提供者」；
+//! - 打印前先执行入口资源校验（[`PrintRequest::validate_ingress`]，Rust 新增 DoS 缓解，
+//!   REST/WS/桌面统一生效），随后校验 `prtToolType`（缺失 4001），编码解析或索引查找
+//!   失败统一 2461「打印工具类型[code]未找到对应的打印提供者」；
 //! - 路由命中后对 `printDatas` 每行写入 `requestTimeZone` 并委托提供者。
 //!
 //! 时区语义：源对每行 `Date` 值按系统默认时区格式化为 `yyyy-MM-dd HH:mm:ss` 再解析回
@@ -56,13 +57,16 @@ impl PrintDispatcher {
 
     /// 执行打印调度。
     ///
-    /// 形参 `request`：打印请求，路由成功后原地写入行级时区并回写提供者派生字段；
+    /// 形参 `request`：打印请求，路由前先执行入口资源校验，成功后原地写入行级时区并回写
+    /// 提供者派生字段；
     /// 形参 `env`：运行期端口与资源集合。
     pub fn print(
         &self,
         request: &mut PrintRequest,
         env: &PrintRuntime,
     ) -> Result<String, PrintError> {
+        // 入口大小/别名上限先于路由校验，所有调用方（REST/WS/桌面）统一生效。
+        request.validate_ingress()?;
         let provider = self.select_provider(request)?;
         normalize_time_zone(request);
         provider.print(request, env)
@@ -150,15 +154,29 @@ fn format_utc_offset(offset_seconds: i32) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::model::PrtToolType;
+    use ol_core::print::dispatch::RawPrinterBackend;
     use serde_json::json;
 
     use super::{PrintDispatcher, format_utc_offset, local_offset_seconds, normalize_time_zone};
+    use crate::engine::backend::{
+        BitmapPrinterBackend, DocPrinterBackend, HtmlRenderer, PrinterCatalog,
+    };
+    use crate::engine::callback::PrintCallbackExecutor;
     use crate::engine::error::PrintError;
+    use crate::engine::names::PrinterNameCache;
     use crate::engine::provider::PrintProvider;
     use crate::engine::provider::PrintRuntime;
-    use crate::engine::request::PrintRequest;
+    use crate::engine::queue::PrintQueueService;
+    use crate::engine::request::{MAX_CONTENT_BYTES, MAX_TEMPLATE_BYTES, PrintRequest};
+    use crate::engine::settings::PrintSettings;
+    use crate::engine::strategy::RenderBackends;
+    use crate::engine::strategy::test_support::{
+        FakeBitmap, FakeDoc, FakeHtml, NoopRaw, empty_fonts,
+    };
+    use crate::engine::task::PrintTaskManager;
 
     /// 不执行实际打印的桩提供者。
     struct StubProvider {
@@ -185,6 +203,142 @@ mod tests {
     /// 形参 `tool_type`：工具类型。
     fn provider(tool_type: PrtToolType) -> Arc<dyn PrintProvider> {
         Arc::new(StubProvider { tool_type })
+    }
+
+    /// 无打印机的假目录（仅用于构造运行期上下文）。
+    struct EmptyCatalog;
+
+    impl PrinterCatalog for EmptyCatalog {
+        /// 返回空打印机列表。
+        fn list_printer_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// 构造仅用于入口校验测试的最小运行期上下文。
+    fn test_runtime() -> PrintRuntime {
+        let fonts = Arc::new(empty_fonts("dispatcher-ingress"));
+        let bitmap: Arc<dyn BitmapPrinterBackend> = Arc::new(FakeBitmap::new(None));
+        let doc: Arc<dyn DocPrinterBackend> = Arc::new(FakeDoc::new());
+        let html: Arc<dyn HtmlRenderer> = Arc::new(FakeHtml::new());
+        let raw: Arc<dyn RawPrinterBackend> = Arc::new(NoopRaw);
+        let backends = RenderBackends::new(
+            Arc::clone(&raw),
+            Arc::clone(&doc),
+            Arc::clone(&bitmap),
+            Arc::clone(&html),
+            Arc::clone(&fonts),
+            None,
+        );
+        let tasks = Arc::new(PrintTaskManager::new());
+        let callback = Arc::new(PrintCallbackExecutor::new());
+        let settings = Arc::new(PrintSettings::default());
+        let names = Arc::new(PrinterNameCache::new(Arc::new(EmptyCatalog)));
+        let queue = Arc::new(PrintQueueService::new(
+            backends,
+            Arc::clone(&tasks),
+            Arc::clone(&callback),
+            Arc::clone(&settings),
+            Arc::clone(&fonts),
+            None,
+            Arc::new(EmptyCatalog),
+        ));
+        PrintRuntime {
+            names,
+            raw,
+            doc,
+            bitmap,
+            queue,
+            settings,
+            fonts,
+            tasks,
+            callback,
+            html,
+            pdfium_dir: None,
+        }
+    }
+
+    /// 记录 `print` 调用次数的桩提供者。
+    struct CountingProvider {
+        /// 声明的工具类型。
+        tool_type: PrtToolType,
+        /// 已调用次数。
+        calls: AtomicUsize,
+    }
+
+    impl CountingProvider {
+        /// 创建计数提供者。
+        ///
+        /// 形参 `tool_type`：工具类型。
+        fn new(tool_type: PrtToolType) -> Arc<Self> {
+            Arc::new(Self {
+                tool_type,
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        /// 返回已调用次数。
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl PrintProvider for CountingProvider {
+        /// 返回声明的工具类型。
+        fn tool_type(&self) -> PrtToolType {
+            self.tool_type
+        }
+
+        /// 累加调用次数并返回固定结果。
+        fn print(
+            &self,
+            _request: &mut PrintRequest,
+            _env: &PrintRuntime,
+        ) -> Result<String, PrintError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok("stub".to_owned())
+        }
+    }
+
+    #[test]
+    fn should_reject_ingress_limits_before_reaching_provider() {
+        let provider = CountingProvider::new(PrtToolType::Zpl);
+        let dispatcher = PrintDispatcher::new(vec![provider.clone() as Arc<dyn PrintProvider>])
+            .expect("构造调度器应成功");
+        let env = test_runtime();
+
+        let mut oversized_template = PrintRequest {
+            prt_tool_type: Some(PrtToolType::Zpl.code()),
+            label_temp_data: Some(vec![b'x'; MAX_TEMPLATE_BYTES + 1]),
+            ..PrintRequest::default()
+        };
+        let error = dispatcher
+            .print(&mut oversized_template, &env)
+            .expect_err("模板超限应拒绝");
+        assert!(matches!(error, PrintError::System(_)));
+        assert!(error.message().contains("模板数据超过大小上限"));
+        assert!(error.message().contains("labelTempData"));
+        assert_eq!(provider.calls(), 0, "入口校验失败不应触达提供者");
+
+        let mut oversized_content = PrintRequest {
+            prt_tool_type: Some(PrtToolType::Zpl.code()),
+            pdf_data: Some(vec![0; MAX_CONTENT_BYTES + 1]),
+            ..PrintRequest::default()
+        };
+        let error = dispatcher
+            .print(&mut oversized_content, &env)
+            .expect_err("内容超限应拒绝");
+        assert!(matches!(error, PrintError::System(_)));
+        assert!(error.message().contains("内容数据超过大小上限"));
+        assert!(error.message().contains("pdfData"));
+        assert_eq!(provider.calls(), 0, "入口校验失败不应触达提供者");
+
+        let mut valid = PrintRequest {
+            prt_tool_type: Some(PrtToolType::Zpl.code()),
+            ..PrintRequest::default()
+        };
+        assert_eq!(dispatcher.print(&mut valid, &env), Ok("stub".to_owned()));
+        assert_eq!(provider.calls(), 1, "通过入口校验后应触达提供者");
     }
 
     #[test]
