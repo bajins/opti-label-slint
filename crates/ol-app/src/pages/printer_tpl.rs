@@ -445,6 +445,25 @@ fn sort_printers(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
+/// 计算「测试打印」入口是否可用：恰好选中一行且没有在途打印。
+///
+/// 形参 `selected`：当前选中行数；
+/// 形参 `in_flight`：是否有测试打印正在后台执行。
+fn can_test_print_entry(selected: usize, in_flight: bool) -> bool {
+    selected == 1 && !in_flight
+}
+
+/// 按下拉下标取测试打印目标打印机名称。
+///
+/// 形参 `printers`：已加载并排序的打印机名称；
+/// 形参 `index`：Slint 下拉下标，`-1` 或越界表示未选择。
+fn selected_test_printer(printers: &[String], index: i32) -> Option<&str> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| printers.get(index))
+        .map(String::as_str)
+}
+
 /// 构造列表批量删除确认弹窗规格：正文插值数量，危险按钮「删除」。
 ///
 /// 形参 `count`：待删除模板数量。
@@ -675,6 +694,8 @@ struct PrintSession {
     template: PrinterTpl,
     /// 已加载并排序的本机打印机名称（下标与下拉一致）。
     printers: Vec<String>,
+    /// 打印机枚举是否仍在进行（期间禁用确认，避免把「未加载」误判为「未选择」）。
+    printers_loading: bool,
 }
 
 /// 文件复制目标弹窗：新建模板或文件弹窗。
@@ -696,6 +717,10 @@ pub struct PrinterTplPage {
     items: RefCell<Vec<PrinterTpl>>,
     /// 列表查询请求令牌，用于丢弃乱序或跨实例的旧结果。
     load_token: Cell<u64>,
+    /// 是否已完成首次加载：cacheable 页 `activate` 首次加载后幂等（对齐 UI 契约）。
+    loaded: Cell<bool>,
+    /// 测试打印是否在途：打印期间禁用入口，避免后台并发派发。
+    print_in_flight: Cell<bool>,
     /// 新建模板弹窗会话；未打开时为 `None`。
     create_session: RefCell<Option<CreateSession>>,
     /// 文件弹窗会话；未打开时为 `None`。
@@ -779,8 +804,11 @@ impl PrinterTplPage {
         let selection_state = table.selection_state();
         global.set_select_all_state(selection_state.index());
         global.set_can_delete(selection_state != SelectionState::None);
-        // 测试打印仅对单选行启用（对齐源 selectedIds.size() == 1）。
-        global.set_can_test_print(table.selected_ids().len() == 1);
+        // 测试打印仅对单选行启用，且在途打印期间禁用（避免后台并发派发）。
+        global.set_can_test_print(can_test_print_entry(
+            table.selected_ids().len(),
+            self.print_in_flight.get(),
+        ));
         match table.sort() {
             Some(sort) => {
                 global.set_sort_key(sort.key.clone().into());
@@ -862,12 +890,13 @@ impl PrinterTplPage {
     /// 形参 `controller`：启动流控制器；
     /// 形参 `template`：待打印模板。
     ///
-    /// 打印机枚举在后台执行，结果以会话令牌校验后写入下拉；关闭弹窗后迟到结果丢弃。
+    /// 打印机枚举在后台执行，结果以会话令牌校验后写入下拉；枚举期间弹窗标记加载中并禁用
+    /// 确认，避免慢枚举被误判为「请选择打印机」；关闭弹窗后迟到结果丢弃。
     fn open_print(&self, controller: &Rc<StartupController>, template: PrinterTpl) {
         let Some(window) = controller.window.upgrade() else {
             return;
         };
-        if self.print_session.borrow().is_some() {
+        if self.print_session.borrow().is_some() || self.print_in_flight.get() {
             return;
         }
         let token = next_request_token();
@@ -875,11 +904,13 @@ impl PrinterTplPage {
             token,
             template: template.clone(),
             printers: Vec::new(),
+            printers_loading: true,
         });
         let global = window.global::<PrinterTplPrintState>();
         global.set_title(print_dialog_title(&template).into());
         global.set_printer_items(empty_combo_items());
         global.set_printer_index(-1);
+        global.set_printers_loading(true);
         global.set_data_json("".into());
         global.set_errors(empty_errors());
         open_layer(controller, DialogLayer::PrinterTplPrint);
@@ -896,7 +927,9 @@ impl PrinterTplPage {
 }
 
 impl PageController for PrinterTplPage {
-    /// 每次进入页面都刷新列表（对齐源列表视图切回时刷新），并重写列定义。
+    /// 首次进入页面时刷新列表并重写列定义；后续激活幂等（cacheable 页契约）。
+    ///
+    /// 保存/删除等本页操作会主动调用 [`PrinterTplPage::reload`] 刷新列表。
     fn activate(&self) {
         let Some(controller) = self.controller.upgrade() else {
             return;
@@ -907,6 +940,9 @@ impl PageController for PrinterTplPage {
         window
             .global::<PrinterTplPageState>()
             .set_columns(ModelRc::new(VecModel::from(table_columns())));
+        if self.loaded.replace(true) {
+            return;
+        }
         self.reload(&controller);
     }
 
@@ -925,6 +961,8 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<PrinterTplPage> {
         table: RefCell::new(PagedTableState::new()),
         items: RefCell::new(Vec::new()),
         load_token: Cell::new(0),
+        loaded: Cell::new(false),
+        print_in_flight: Cell::new(false),
         create_session: RefCell::new(None),
         file_session: RefCell::new(None),
         print_session: RefCell::new(None),
@@ -989,6 +1027,7 @@ fn deliver_printer_names(controller: &Rc<StartupController>, token: u64, names: 
         match session.as_mut() {
             Some(session) if session.token == token => {
                 session.printers = names.clone();
+                session.printers_loading = false;
                 true
             }
             _ => false,
@@ -997,9 +1036,9 @@ fn deliver_printer_names(controller: &Rc<StartupController>, token: u64, names: 
     if applied != Some(true) {
         return;
     }
-    window
-        .global::<PrinterTplPrintState>()
-        .set_printer_items(combo_model(names));
+    let global = window.global::<PrinterTplPrintState>();
+    global.set_printers_loading(false);
+    global.set_printer_items(combo_model(names));
 }
 
 /// 把分页或选中状态变化同步到表格全局并检查窗口可用性。
@@ -1163,6 +1202,12 @@ fn delete_templates(controller: &Rc<StartupController>, ids: &[i64], count: usiz
 ///
 /// 形参 `controller`：启动流控制器。
 fn request_test_print(controller: &Rc<StartupController>) {
+    let allowed = with_printer_page(controller, |page: &PrinterTplPage| {
+        !page.print_in_flight.get()
+    });
+    if allowed != Some(true) {
+        return;
+    }
     let Some(selected) = with_printer_page(controller, |page: &PrinterTplPage| {
         let ids = page.table.borrow().selected_ids();
         if ids.len() == 1 {
@@ -1352,6 +1397,9 @@ fn start_copy(controller: &Rc<StartupController>, source: PathBuf, target: CopyT
 
 /// 回填文件复制结果：令牌匹配时更新会话路径与界面文件标签，失败提示上传错误。
 ///
+/// 先校验选择令牌再提示错误：弹窗已关闭或选择已被新令牌取代时，迟到的失败结果不再弹出
+/// 「上传失败」通知。单线程界面事件下令牌校验与回填之间不会被其他回调插入。
+///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：发起复制时的选择令牌；
 /// 形参 `target`：复制结果回填的弹窗；
@@ -1365,6 +1413,21 @@ fn deliver_copy(
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    let matched = with_printer_page(controller, |page: &PrinterTplPage| match target {
+        CopyTarget::Create => page
+            .create_session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.copy_token == token),
+        CopyTarget::File => page
+            .file_session
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.copy_token == token),
+    });
+    if matched != Some(true) {
+        return;
+    }
     let path = match result {
         Ok(path) => path,
         Err(error) => {
@@ -1556,9 +1619,10 @@ fn confirm_file(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 ///
-/// 未选打印机保持弹窗打开并显示表单错误；JSON 解析失败在弹窗关闭后以通知提示并中止
-/// （对齐源先关闭表单再解析数据的行为）；打印成功显示 `打印结果: ...`，失败显示
-/// `打印失败: ...`。
+/// 打印机枚举完成前确认按钮禁用（Enter 默认动作同样被 `primary-enabled` 拦截），避免慢
+/// 枚举被误判为未选择；未选打印机保持弹窗打开并显示表单错误；JSON 解析失败在弹窗关闭后
+/// 以通知提示并中止（对齐源先关闭表单再解析数据的行为）；打印成功显示 `打印结果: ...`，
+/// 失败显示 `打印失败: ...`。打印在途期间工具栏入口禁用，完成后再按选中状态恢复。
 fn confirm_print(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
@@ -1569,17 +1633,20 @@ fn confirm_print(controller: &Rc<StartupController>) {
             (
                 session.token,
                 session.template.clone(),
-                usize::try_from(printer_index)
-                    .ok()
-                    .and_then(|index| session.printers.get(index).cloned()),
+                session.printers_loading,
+                selected_test_printer(&session.printers, printer_index).map(str::to_owned),
             )
         })
     }) else {
         return;
     };
-    let Some((token, template, printer)) = session else {
+    let Some((token, template, loading, printer)) = session else {
         return;
     };
+    // 枚举未完成时确认按钮已禁用；键盘默认动作/直接回调也在此兜底。
+    if loading {
+        return;
+    }
     let global = window.global::<PrinterTplPrintState>();
     let Some(printer) = printer else {
         global.set_errors(errors_model(vec!["请选择打印机".to_owned()]));
@@ -1617,6 +1684,13 @@ fn confirm_print(controller: &Rc<StartupController>) {
     };
     let dispatcher = Arc::clone(&print.dispatcher);
     let runtime = print.runtime.clone();
+    // 进入在途态：禁用工具栏入口，避免后台并发派发（源在 UI 线程同步打印天然互斥）。
+    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.print_in_flight.set(true);
+        window
+            .global::<PrinterTplPageState>()
+            .set_can_test_print(false);
+    });
     controller.spawn_task(
         move || {
             let mut request = build_test_print_request(&template, &printer, datas);
@@ -1624,15 +1698,24 @@ fn confirm_print(controller: &Rc<StartupController>) {
                 .print(&mut request, &runtime)
                 .map_err(map_print_error)
         },
-        move |controller, result| match result {
-            Ok(result) => controller.toast(
-                ToastKind::Success,
-                format!("{TPL_PRINT_RESULT_PREFIX}{result}"),
-            ),
-            Err(error) => controller.toast(
-                ToastKind::Error,
-                format!("{TPL_PRINT_FAILED_PREFIX}{error}"),
-            ),
+        move |controller, result| {
+            // 先恢复在途态与入口可用性，再提示结果，避免重复派发。
+            let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.print_in_flight.set(false);
+                if let Some(window) = controller.window.upgrade() {
+                    page.sync_table(&window);
+                }
+            });
+            match result {
+                Ok(result) => controller.toast(
+                    ToastKind::Success,
+                    format!("{TPL_PRINT_RESULT_PREFIX}{result}"),
+                ),
+                Err(error) => controller.toast(
+                    ToastKind::Error,
+                    format!("{TPL_PRINT_FAILED_PREFIX}{error}"),
+                ),
+            }
         },
     );
 }
@@ -1792,6 +1875,7 @@ fn reset_print_state(window: &AppWindow) {
     state.set_title("".into());
     state.set_printer_items(empty_combo_items());
     state.set_printer_index(-1);
+    state.set_printers_loading(false);
     state.set_data_json("".into());
     state.set_errors(empty_errors());
 }
@@ -1833,10 +1917,11 @@ mod tests {
         CreateForm, CreateParsed, FileForm, FileMode, FileParsed, FilePrefill, RowTarget,
         TPL_DESIGNER_PLACEHOLDER, TPL_ENGINE_MISSING, TPL_FILE_UNSELECTED, TPL_JSON_ERROR_PREFIX,
         TPL_PRINT_FAILED_PREFIX, TPL_PRINT_RESULT_PREFIX, TPL_SAVED_TOAST, TPL_UPLOAD_ERROR_PREFIX,
-        build_test_print_request, copy_name, copy_template_file, delete_confirm, engine_from_index,
-        engine_names, file_label, file_prefill, parse_print_datas, print_dialog_title, row_target,
-        rows_from_items, sort_printers, table_columns, table_row, template_display_name,
-        templates_dir, validate_create_form, validate_file_form,
+        build_test_print_request, can_test_print_entry, copy_name, copy_template_file,
+        delete_confirm, engine_from_index, engine_names, file_label, file_prefill,
+        parse_print_datas, print_dialog_title, row_target, rows_from_items, selected_test_printer,
+        sort_printers, table_columns, table_row, template_display_name, templates_dir,
+        validate_create_form, validate_file_form,
     };
     use crate::dialog::MessageVariant;
     use crate::table::PagedTableState;
@@ -2211,6 +2296,27 @@ mod tests {
             ]),
             vec!["Alpha".to_owned(), "Zebra 2".to_owned(), "zebra".to_owned()]
         );
+    }
+
+    #[test]
+    fn should_gate_test_print_entry_on_selection_and_in_flight() {
+        // 仅单选行且无在途打印时可点「测试打印」。
+        assert!(can_test_print_entry(1, false));
+        assert!(!can_test_print_entry(0, false));
+        assert!(!can_test_print_entry(2, false));
+        assert!(!can_test_print_entry(1, true), "在途打印期间应禁用入口");
+        assert!(!can_test_print_entry(2, true));
+    }
+
+    #[test]
+    fn should_require_printer_selection_for_test_print() {
+        let printers = vec!["Alpha".to_owned(), "Zebra".to_owned()];
+        // 未选择（-1）或下标越界均返回 None，由确认逻辑提示「请选择打印机」。
+        assert_eq!(selected_test_printer(&printers, -1), None);
+        assert_eq!(selected_test_printer(&printers, 2), None);
+        assert_eq!(selected_test_printer(&[], 0), None);
+        assert_eq!(selected_test_printer(&printers, 0), Some("Alpha"));
+        assert_eq!(selected_test_printer(&printers, 1), Some("Zebra"));
     }
 
     #[test]

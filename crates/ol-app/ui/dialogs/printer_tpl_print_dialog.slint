@@ -95,6 +95,8 @@ export component PrinterTplPrintDialog inherits Rectangle {
             width: 520px;
             title: PrinterTplPrintState.title;
             error-text: "";
+            // 打印机枚举完成前禁用确认，避免慢枚举被误判为未选择。
+            primary-enabled: !PrinterTplPrintState.printers-loading;
 
             confirm => {
                 PrinterTplPrintState.confirm();

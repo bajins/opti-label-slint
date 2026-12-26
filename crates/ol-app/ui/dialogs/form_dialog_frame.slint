@@ -26,6 +26,8 @@ export component FormDialogFrame inherits Rectangle {
     in property <bool> edit-allowed: true;
     // 错误提示文本（多行以换行分隔）；为空时不显示。
     in property <string> error-text;
+    // 主操作按钮是否可用；为 false 时按钮禁用且 Enter 默认动作不生效（如异步加载期间）。
+    in property <bool> primary-enabled: true;
     // 主操作按钮当前是否持有键盘焦点（供具体弹窗焦点循环识别）。
     out property <bool> primary-has-focus: primary-button.has-focus;
     // 次操作按钮当前是否持有键盘焦点（供具体弹窗焦点循环识别）。
@@ -47,8 +49,11 @@ export component FormDialogFrame inherits Rectangle {
     // 次级按钮文案：编辑态取消、查看态关闭。
     property <string> secondary-text: root.view-mode ? "关闭" : "取消";
 
-    // 执行当前模式的默认动作（Enter 与单行输入提交共用）。
+    // 执行当前模式的默认动作（Enter 与单行输入提交共用）；主按钮禁用时不生效。
     public function default-action() {
+        if !root.primary-enabled {
+            return;
+        }
         if !root.view-mode {
             root.confirm();
         } else if root.edit-allowed {
@@ -143,6 +148,7 @@ export component FormDialogFrame inherits Rectangle {
 
                 primary-button := Button {
                     text: root.primary-text;
+                    enabled: root.primary-enabled;
                     clicked => {
                         root.default-action();
                     }

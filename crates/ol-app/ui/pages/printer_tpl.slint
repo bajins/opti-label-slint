@@ -127,6 +127,8 @@ export global PrinterTplPrintState {
     in-out property <[ComboItem]> printer-items;
     // 当前打印机下标；-1 表示未选择。
     in-out property <int> printer-index: -1;
+    // 打印机列表是否仍在异步加载；加载期间禁用确认。
+    in-out property <bool> printers-loading: false;
     // 打印数据 JSON 多行文本。
     in-out property <string> data-json;
     // 校验错误列表（逐条展示）。
