@@ -19,6 +19,7 @@ use ol_core::service::ocr_label_field::OcrLabelFieldService;
 use ol_core::service::ocr_label_sup::OcrLabelSupService;
 use ol_core::service::ocr_label_sup_mtrl::OcrLabelSupMtrlService;
 use ol_core::service::ocr_label_tpl::OcrLabelTplService;
+use ol_core::service::printer_tpl::PrinterTplService;
 use ol_core::service::system_config::SystemConfigService;
 use ol_core::service::user::UserService;
 use ol_ocr::engine::{OneOcrPool, PaddlePool};
@@ -26,6 +27,7 @@ use tracing::warn;
 
 use crate::ocr_services::{OcrServices, build_ocr_services};
 use crate::ports::{FolderWatchPort, PrinterLister, SwappableFolderWatch};
+use crate::print_services::PrintServices;
 use crate::session::Session;
 use crate::tasks::{SessionEpoch, TaskRunner};
 use crate::winspool::WinPrinterLister;
@@ -47,6 +49,8 @@ pub struct ConfigServices {
     pub user: Arc<UserService>,
     /// 数据库元数据查询服务。
     pub database_query: Arc<DatabaseQueryService>,
+    /// 打印模板服务；识别中心下拉与打印模板页共用。
+    pub printer_tpl: Arc<PrinterTplService>,
 }
 
 /// 应用运行期上下文，按启动进度逐步填充。
@@ -69,6 +73,8 @@ pub struct AppContext {
     pub config_services: OnceLock<Arc<ConfigServices>>,
     /// OCR 应用服务集合；与配置域服务同一次装配填充。
     pub ocr_services: OnceLock<Arc<OcrServices>>,
+    /// 打印服务集合；与 OCR 服务同一次装配填充，HTTP 服务同时挂载打印路由。
+    pub print_services: OnceLock<Arc<PrintServices>>,
     /// 可延迟绑定的文件夹监控端口；P1 未接入时保持未接入语义。
     pub watch_port: Arc<dyn FolderWatchPort>,
     /// 文件夹监控端口的具体可替换句柄；服务装配完成后绑定真实监控服务。
@@ -212,6 +218,7 @@ fn build_context_inner(
         auth: OnceLock::new(),
         config_services: OnceLock::new(),
         ocr_services: OnceLock::new(),
+        print_services: OnceLock::new(),
         watch_port,
         watch,
         printer_lister,
@@ -290,13 +297,15 @@ pub fn has_enabled_admin_in_configured_db(
     Ok(present)
 }
 
-/// 填充连接池、系统配置、配置域服务、OCR 服务与认证服务；顺序重复调用为无操作。
+/// 填充连接池、系统配置、配置域服务、OCR 服务、打印服务与认证服务；顺序重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
-/// 认证服务最后写入：早退条件同时检查认证服务、配置域服务与 OCR 服务，避免出现认证
-/// 已就绪而其余服务为空的半填充状态。OCR 引擎池构造只保存数据目录，不加载模型，因此
-/// 不会因缺少模型文件导致启动失败；HTTP 服务绑定失败只记录警告，桌面端继续可用。
+/// 认证服务最后写入：早退条件同时检查认证服务、配置域服务、OCR 服务与打印服务，避免
+/// 出现认证已就绪而其余服务为空的半填充状态。OCR 引擎池构造只保存数据目录，不加载模型，
+/// 因此不会因缺少模型文件导致启动失败；打印服务装配与字体扫描失败只记录警告。HTTP 服务
+/// 绑定失败只记录警告，桌面端继续可用；打印服务就绪时 HTTP 服务同时挂载打印 REST 与
+/// `/ws/print`。
 ///
 /// 早退检查不是原子操作：并发调用会各自装配并启动 HTTP 服务，启动路径因此由界面层
 /// `StartupGate` 串行化，本函数不承担并发去重。
@@ -304,6 +313,7 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     if context.auth.get().is_some()
         && context.config_services.get().is_some()
         && context.ocr_services.get().is_some()
+        && context.print_services.get().is_some()
     {
         return Ok(());
     }
@@ -348,6 +358,7 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
         field: Arc::new(OcrLabelFieldService::new(pool.clone())),
         user: Arc::new(UserService::new(pool.clone())),
         database_query: Arc::new(DatabaseQueryService::new(pool.clone())),
+        printer_tpl: Arc::new(PrinterTplService::new(pool.clone())),
     });
     // OCR 服务可能包含未来可失败步骤：先装配再写入配置服务，失败时保持认证未就绪以便重试。
     let ocr = build_ocr_services(
@@ -359,13 +370,19 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
         oneocr,
         Arc::clone(&context.tasks),
     )?;
+    // 打印服务同样先装配：Provider 冲突等内部配置错误时保持认证未就绪以便重试。
+    let print = PrintServices::build(context, &pool, &context.config.print)?;
     let _ = context.config_services.set(services);
     let _ = context.ocr_services.set(Arc::clone(&ocr));
+    let _ = context.print_services.set(Arc::clone(&print));
     // 系统配置页经公开端口启停监控，绑定后与自动恢复共用同一服务实例。
     context.watch.set_service(Arc::clone(&ocr.watch));
     // 源 Spring 服务随应用常驻启动；P2 绑定失败不阻止桌面端，诊断状态显示未启动。
-    if let Err(error) = ocr.start_server(context.config.server.port) {
-        warn!("OCR HTTP 服务启动失败（桌面端继续运行）: {error}");
+    if let Err(error) = ocr.start_server(
+        context.config.server.port,
+        Some(Arc::clone(&print.api_state)),
+    ) {
+        warn!("OCR/打印 HTTP 服务启动失败（桌面端继续运行）: {error}");
     }
     // 认证服务最后写入：它可见即代表本轮全部服务已装配完成。
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));
@@ -375,9 +392,12 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use ol_core::config;
     use ol_core::db::repo_users::UserRepo;
@@ -387,9 +407,13 @@ mod tests {
     use ol_core::service::auth::AuthService;
 
     use super::{
-        build_context_with_ports, has_enabled_admin_in_configured_db, has_enabled_admin_in_pool,
+        build_context, build_context_with_ports, has_enabled_admin_in_configured_db,
+        has_enabled_admin_in_pool,
     };
+    use crate::pages::db_setup::{DbSetupForm, initialize_database};
+    use crate::pages::prepare_services;
     use crate::ports::{EmptyPrinterLister, FolderWatchPort, UnavailableFolderWatch};
+    use crate::shutdown::shutdown;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -502,5 +526,75 @@ mod tests {
         drop(auth);
         drop(pool);
         remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_assemble_print_services_and_serve_print_routes() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        // 端口 0 由内核分配：测试并行运行不争抢固定端口。
+        config.server.port = 0;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &db_setup_form()).unwrap();
+        prepare_services(&context).unwrap();
+
+        // 打印服务与 OCR 服务在同一轮装配中填充。
+        assert!(context.print_services.get().is_some());
+        let ocr = context.ocr_services.get().unwrap();
+        let addr = ocr
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("HTTP 服务应已启动")
+            .addr;
+        // 合并路由可访问：打印连接测试返回固定文案与服务器时间。
+        let response = http_get(
+            SocketAddr::from(([127, 0, 0, 1], addr.port())),
+            "/api/print/connect-test",
+        );
+        assert!(
+            response.contains("connect succeed"),
+            "打印连接测试应可访问: {response}"
+        );
+        assert!(response.contains("\"y\""), "连接状态应为 y: {response}");
+
+        shutdown(&context);
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    /// 构造与停机测试一致的标准数据库初始化表单。
+    fn db_setup_form() -> DbSetupForm {
+        DbSetupForm {
+            db_name: "optilabel".to_owned(),
+            db_user: "sa".to_owned(),
+            db_password: "db-pass".to_owned(),
+            confirm_db_password: "db-pass".to_owned(),
+            file_password: "file-pass".to_owned(),
+            confirm_file_password: "file-pass".to_owned(),
+            admin_username: "admin".to_owned(),
+            admin_password: "admin-pass".to_owned(),
+            confirm_admin_password: "admin-pass".to_owned(),
+        }
+    }
+
+    /// 以原始 TCP 发送最小 HTTP/1.1 GET 请求并读取完整响应（仅测试使用）。
+    ///
+    /// 形参 `addr`：目标监听地址；
+    /// 形参 `path`：请求路径。
+    fn http_get(addr: SocketAddr, path: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
     }
 }

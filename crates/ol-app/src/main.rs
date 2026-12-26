@@ -17,6 +17,7 @@ mod ocr_services;
 mod page_host;
 mod pages;
 mod ports;
+mod print_services;
 mod session;
 mod shell;
 mod shutdown;

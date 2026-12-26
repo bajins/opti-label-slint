@@ -18,12 +18,6 @@
 /// Windows 平台实现：Winspool 枚举与 RAW 打印序列。
 #[cfg(windows)]
 mod platform {
-    // P3c 打印 Provider 接入前，RAW/文档/位图后端只由测试覆盖；生产装配后移除模块级豁免。
-    #![cfg_attr(
-        not(test),
-        expect(dead_code, reason = "P3c 打印 Provider 接入前仅由测试覆盖")
-    )]
-
     use std::collections::HashSet;
     use std::ffi::c_void;
     use std::iter::once;
@@ -894,12 +888,10 @@ mod platform {
 }
 
 pub use platform::WinPrinterLister;
-// 发送/位图/文档后端在 P3c 接入前只由测试使用；进入生产装配后再移出测试门控。
+// 打印服务生产装配使用原始/文档/位图后端；其余函数只由测试与诊断调用。
+pub use platform::{WinBitmapPrinterBackend, WinDocPrinterBackend, WinRawPrinterBackend};
 #[cfg(test)]
-pub use platform::{
-    WinBitmapPrinterBackend, WinDocPrinterBackend, WinRawPrinterBackend, send_raw,
-    try_list_printer_names, try_print_bitmap_pages, try_printer_dpi,
-};
+pub use platform::{send_raw, try_list_printer_names, try_print_bitmap_pages, try_printer_dpi};
 
 #[cfg(all(test, windows))]
 pub use platform::{dib_info, print_bitmap_pages_with_output, rgba_to_bgra};

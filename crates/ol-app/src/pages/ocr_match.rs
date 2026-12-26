@@ -15,12 +15,10 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ol_core::db::DbError;
-use ol_core::db::repo_printer_tpl::PrinterTplRepo;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::{Utf16Str, java_is_blank, java_trim};
 use ol_core::model::ocr::{FieldExtraction, OcrResult};
-use ol_core::model::{OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, PrinterTplOption};
+use ol_core::model::{OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, PrinterTpl, PrtToolType};
 use ol_core::qrtext::{escape_control_for_display, unescape_control_from_display};
 use ol_ocr::events::OcrDoneEvent;
 use serde_json::Value;
@@ -33,6 +31,7 @@ use crate::app::{
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
+use crate::print_services::RealPrintPort;
 use crate::shell::{with_cached_page, with_current_page};
 use crate::toast::ToastKind;
 
@@ -63,6 +62,12 @@ pub const PRINT_NOT_CONNECTED: &str = "打印模块尚未接入";
 pub const PRINT_SELECT_PRINTER: &str = "请选择打印机";
 /// 打印前未选择打印模板的校验文案。
 pub const PRINT_SELECT_TEMPLATE: &str = "请选择打印模板";
+/// 打印模板缺少引擎类型的校验文案。
+pub const PRINT_TEMPLATE_NO_ENGINE: &str = "打印模板未配置引擎类型，请在打印模板页修正";
+/// 打印模板内容为空的校验文案。
+pub const PRINT_TEMPLATE_CONTENT_EMPTY: &str = "打印模板内容为空，请在打印模板页维护";
+/// 文件类引擎的模板文件不存在的校验文案。
+pub const PRINT_TEMPLATE_FILE_MISSING: &str = "打印模板文件不存在，请在打印模板页重新上传";
 /// 打印前没有任何非空字段值的校验文案。
 pub const PRINT_NO_FIELD_DATA: &str = "没有可打印的字段数据，请先识别或录入";
 
@@ -243,8 +248,8 @@ pub struct MatchState {
     last_applied_ocr_no: Option<String>,
     /// 打印机名称列表。
     printers: Vec<String>,
-    /// 打印模板选项列表。
-    templates: Vec<PrinterTplOption>,
+    /// 打印模板实体列表（下拉显示 `名称（ENGINE_TYPE）`，打印需完整实体）。
+    templates: Vec<PrinterTpl>,
     /// 选中打印机下标。
     selected_printer_index: Option<usize>,
     /// 选中打印模板下标。
@@ -352,7 +357,7 @@ impl MatchState {
     }
 
     /// 返回选中打印模板。
-    fn selected_template(&self) -> Option<&PrinterTplOption> {
+    fn selected_template(&self) -> Option<&PrinterTpl> {
         self.selected_template_index
             .and_then(|index| self.templates.get(index))
     }
@@ -500,8 +505,8 @@ impl MatchState {
     /// 更新打印选项并尽量保留原选中项：打印机按名称、模板按主键回找。
     ///
     /// 形参 `printers`：最新打印机名称列表；
-    /// 形参 `templates`：最新打印模板选项列表。
-    fn set_print_options(&mut self, printers: Vec<String>, templates: Vec<PrinterTplOption>) {
+    /// 形参 `templates`：最新打印模板实体列表。
+    fn set_print_options(&mut self, printers: Vec<String>, templates: Vec<PrinterTpl>) {
         let selected_printer = self.selected_printer().map(str::to_owned);
         let selected_template = self.selected_template().map(|template| template.id);
         self.printers = printers;
@@ -598,13 +603,13 @@ impl MatchState {
 pub trait PrintPort: Send + Sync {
     /// 执行一次打印并返回打印结果文案。
     ///
-    /// 形参 `template`：打印模板选项；
+    /// 形参 `template`：打印模板实体（引擎类型与模板内容）；
     /// 形参 `printer`：打印机名称；
     /// 形参 `print_data`：单行打印数据（键为模板变量名）；
     /// 形参 `ocr_no`：关联识别号，可为 `None`。
     fn print(
         &self,
-        template: &PrinterTplOption,
+        template: &PrinterTpl,
         printer: &str,
         print_data: Vec<BTreeMap<String, String>>,
         ocr_no: Option<&str>,
@@ -617,13 +622,13 @@ pub struct UnavailablePrintPort;
 impl PrintPort for UnavailablePrintPort {
     /// 返回未接入内部错误。
     ///
-    /// 形参 `_template`：打印模板选项（占位实现忽略）；
+    /// 形参 `_template`：打印模板实体（占位实现忽略）；
     /// 形参 `_printer`：打印机名称（占位实现忽略）；
     /// 形参 `_print_data`：打印数据（占位实现忽略）；
     /// 形参 `_ocr_no`：识别号（占位实现忽略）。
     fn print(
         &self,
-        _template: &PrinterTplOption,
+        _template: &PrinterTpl,
         _printer: &str,
         _print_data: Vec<BTreeMap<String, String>>,
         _ocr_no: Option<&str>,
@@ -715,22 +720,23 @@ pub fn build_print_data(
 pub struct PrintRequestData {
     /// 打印机名称。
     pub printer: String,
-    /// 打印模板。
-    pub template: PrinterTplOption,
+    /// 打印模板实体。
+    pub template: PrinterTpl,
 }
 
-/// 校验打印输入：P2 只校验打印机、打印模板与至少一个非空字段值。
+/// 校验打印输入，错误顺序与文案逐字对齐源 `OcrMatchView.onPrint`。
 ///
-/// 模板引擎类型、模板内容与文件存在性依赖完整打印模板实体（P3c 接入），本阶段不校验。
+/// 顺序：打印机 → 打印模板 → 引擎类型 → 模板内容 → 文件类引擎的模板文件存在性 →
+/// 至少一个非空字段值。OPTI_LABEL 的模板内容是 PrintPanel JSON，不做文件校验。
 ///
 /// 形参 `printer`：选中的打印机名称；
-/// 形参 `template`：选中的打印模板选项；
+/// 形参 `template`：选中的打印模板实体；
 /// 形参 `fields`：全部字段输入值。
 ///
 /// 返回校验通过的打印机名称与模板；失败返回首条错误文案。
 pub fn validate_print_inputs(
     printer: Option<&str>,
-    template: Option<&PrinterTplOption>,
+    template: Option<&PrinterTpl>,
     fields: &[(String, String)],
 ) -> Result<PrintRequestData, String> {
     let Some(printer) = printer.filter(|value| !java_is_blank(value)) else {
@@ -739,6 +745,22 @@ pub fn validate_print_inputs(
     let Some(template) = template else {
         return Err(PRINT_SELECT_TEMPLATE.to_owned());
     };
+    let Some(engine) = template.engine_type else {
+        return Err(PRINT_TEMPLATE_NO_ENGINE.to_owned());
+    };
+    let Some(content) = template
+        .template_content
+        .as_deref()
+        .filter(|value| !java_is_blank(value))
+    else {
+        return Err(PRINT_TEMPLATE_CONTENT_EMPTY.to_owned());
+    };
+    // 文件类引擎：内容为模板文件路径，路径非法或文件被删除时给出可操作提示，避免打印链
+    // 抛出晦涩错误；Rust 的 `is_file` 对非法路径返回 false，与源捕获 InvalidPathException
+    // 后按不存在处理等价。
+    if engine != PrtToolType::OptiLabel && !Path::new(content).is_file() {
+        return Err(PRINT_TEMPLATE_FILE_MISSING.to_owned());
+    }
     if !fields.iter().any(|(_, value)| !java_is_blank(value)) {
         return Err(PRINT_NO_FIELD_DATA.to_owned());
     }
@@ -748,12 +770,23 @@ pub fn validate_print_inputs(
     })
 }
 
+/// 计算打印模板下拉显示文本：`名称（ENGINE_TYPE）`；引擎类型非法（库中枚举名无法识别）
+/// 时只显示名称，由打印校验提示到打印模板页修正。
+///
+/// 形参 `template`：打印模板实体。
+pub fn template_label(template: &PrinterTpl) -> String {
+    match template.engine_type {
+        Some(engine) => format!("{}（{}）", template.name, engine.as_str()),
+        None => template.name.clone(),
+    }
+}
+
 /// 打印机/模板选项加载结果。
 struct PrintOptions {
     /// 打印机名称列表。
     printers: Vec<String>,
-    /// 打印模板选项列表。
-    templates: Vec<PrinterTplOption>,
+    /// 打印模板实体列表。
+    templates: Vec<PrinterTpl>,
 }
 
 /// 图片解码结果：后台线程产出原始 RGBA 像素，界面线程再转换为 Slint 图片。
@@ -770,8 +803,8 @@ struct ImagePixels {
 struct PrintSnapshot {
     /// 选中打印机名称。
     printer: Option<String>,
-    /// 选中打印模板。
-    template: Option<PrinterTplOption>,
+    /// 选中打印模板实体。
+    template: Option<PrinterTpl>,
     /// 字段输入值。
     fields: Vec<(String, String)>,
     /// 选中供应商编码。
@@ -806,8 +839,6 @@ pub struct OcrMatchPage {
     ocr_token: Cell<u64>,
     /// 图片预览加载令牌。
     image_token: Cell<u64>,
-    /// 打印端口；P2 默认为未接入占位实现。
-    print_port: Arc<dyn PrintPort>,
 }
 
 impl PageController for OcrMatchPage {
@@ -886,23 +917,20 @@ impl OcrMatchPage {
 
     /// 后台加载打印选项：打印机名称与打印模板选项，完成后回填并保留原选中项。
     ///
-    /// 形参 `controller`：启动流控制器，提供打印机端口、连接池与后台任务入口。
+    /// 形参 `controller`：启动流控制器，提供配置域服务（打印模板）与打印机端口。
     fn reload_print_options(&self, controller: &Rc<StartupController>) {
-        let Some(pool) = controller.context.db_pool.get().cloned() else {
+        let Some(services) = controller.context.config_services.get() else {
             return;
         };
+        let printer_tpl = Arc::clone(&services.printer_tpl);
         let lister = Arc::clone(&controller.context.printer_lister);
         let token = next_request_token();
         self.options_token.set(token);
         controller.spawn_task(
             move || {
                 let printers = lister.list_printer_names();
-                let conn = pool
-                    .get()
-                    .map_err(|error| AppError::from(DbError::Pool(error.to_string())))?;
-                let templates = PrinterTplRepo(&conn)
-                    .list_options()
-                    .map_err(AppError::from)?;
+                // 模板读取失败使本次选项整体按空列表处理（沿用既有选项加载约定）。
+                let templates = printer_tpl.find_all()?;
                 Ok(PrintOptions {
                     printers,
                     templates,
@@ -1280,7 +1308,6 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<OcrMatchPage> {
         options_token: Cell::new(0),
         ocr_token: Cell::new(0),
         image_token: Cell::new(0),
-        print_port: Arc::new(UnavailablePrintPort),
     })
 }
 
@@ -1432,16 +1459,16 @@ fn printer_items_model(printers: &[String]) -> ModelRc<SlintComboItem> {
     ))
 }
 
-/// 把打印模板选项转换为下拉项模型（显示模板名称）。
+/// 把打印模板实体转换为下拉项模型（显示 `名称（ENGINE_TYPE）`）。
 ///
-/// 形参 `templates`：打印模板选项列表。
-fn template_items_model(templates: &[PrinterTplOption]) -> ModelRc<SlintComboItem> {
+/// 形参 `templates`：打印模板实体列表。
+fn template_items_model(templates: &[PrinterTpl]) -> ModelRc<SlintComboItem> {
     ModelRc::new(VecModel::from(
         templates
             .iter()
             .map(|template| SlintComboItem {
                 value: template.id.to_string().into(),
-                label: template.name.clone().into(),
+                label: template_label(template).into(),
             })
             .collect::<Vec<_>>(),
     ))
@@ -1699,6 +1726,14 @@ fn print_requested(controller: &Rc<StartupController>) {
         .global::<OcrMatchState>()
         .get_qrcode_text()
         .to_string();
+    // 打印服务在登录前随 OCR 服务一起装配；尚未装配时保留「打印模块尚未接入」占位语义。
+    let port: Arc<dyn PrintPort> = match controller.context.print_services.get() {
+        Some(print) => Arc::new(RealPrintPort::new(
+            Arc::clone(&print.dispatcher),
+            print.runtime.clone(),
+        )),
+        None => Arc::new(UnavailablePrintPort),
+    };
     let snapshot = with_current_page(controller, |page: &OcrMatchPage| {
         if page.printing.get() {
             return None;
@@ -1712,7 +1747,7 @@ fn print_requested(controller: &Rc<StartupController>) {
             sup_name: state.sup_name(),
             ocr_no: state.ocr_no.clone(),
             sup_codes: state.sup_codes_for_lookup(),
-            port: Arc::clone(&page.print_port),
+            port: Arc::clone(&port),
         })
     });
     let Some(Some(snapshot)) = snapshot else {
@@ -1804,19 +1839,23 @@ fn print_requested(controller: &Rc<StartupController>) {
 mod tests {
     use std::cell::Cell as StdCell;
     use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::error::AppError;
     use ol_core::model::ocr::{FieldExtraction, OcrResult};
     use ol_core::model::{
-        OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl, PrinterTplOption,
+        OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl, PrinterTpl, PrtToolType,
     };
 
     use super::{
         HISTORY_META_PREFIX, META_WAITING, MatchState, NO_TARGET_FIELDS, PRINT_NO_FIELD_DATA,
-        PRINT_SELECT_PRINTER, PRINT_SELECT_TEMPLATE, PrintPort, PrintRequestData,
+        PRINT_SELECT_PRINTER, PRINT_SELECT_TEMPLATE, PRINT_TEMPLATE_CONTENT_EMPTY,
+        PRINT_TEMPLATE_FILE_MISSING, PRINT_TEMPLATE_NO_ENGINE, PrintPort, PrintRequestData,
         UnavailablePrintPort, all_qrcode_contents, build_meta_text, build_print_data,
         build_qrcode_display_text, field_display_value, field_label_text, first_mtrl_code,
-        unescape_control_from_display, validate_print_inputs,
+        template_label, unescape_control_from_display, validate_print_inputs,
     };
 
     /// 构造启用的目标字段。
@@ -1911,15 +1950,43 @@ mod tests {
         }
     }
 
-    /// 构造打印模板选项。
+    /// 构造打印模板实体。
     ///
     /// 形参 `id`：模板主键；
-    /// 形参 `name`：模板名称。
-    fn template_option(id: i64, name: &str) -> PrinterTplOption {
-        PrinterTplOption {
+    /// 形参 `name`：模板名称；
+    /// 形参 `engine`：引擎类型，`None` 表示库中枚举名非法；
+    /// 形参 `content`：模板内容（OPTI_LABEL 为 JSON，其他引擎为模板文件路径）。
+    fn printer_tpl(
+        id: i64,
+        name: &str,
+        engine: Option<PrtToolType>,
+        content: Option<&str>,
+    ) -> PrinterTpl {
+        PrinterTpl {
             id,
             name: name.to_owned(),
+            engine_type: engine,
+            paper_width: None,
+            paper_height: None,
+            template_content: content.map(str::to_owned),
+            remark: None,
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
         }
+    }
+
+    /// 创建本测试独占的临时目录（打印模板文件校验用）。
+    fn temp_dir() -> PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ol-app-ocr-match-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     /// 构造打印字段键值列表。
@@ -2174,37 +2241,132 @@ mod tests {
     }
 
     #[test]
-    fn should_validate_print_inputs_messages() {
-        let template = template_option(1, "模板A");
+    fn should_validate_print_inputs_like_source() {
         let fields = pairs(&[("lotno", "LOT")]);
+        let optilabel = printer_tpl(1, "模板A", Some(PrtToolType::OptiLabel), Some("{\"a\":1}"));
+        let dir = temp_dir();
+        let existing_file = dir.join("template.zpl");
+        fs::write(&existing_file, "^XA^XZ").unwrap();
+        let zpl_file = printer_tpl(
+            2,
+            "斑马模板",
+            Some(PrtToolType::Zpl),
+            Some(&existing_file.display().to_string()),
+        );
+
+        // 校验顺序：打印机 → 模板 → 引擎 → 内容 → 文件存在 → 字段值。
         assert_eq!(
-            validate_print_inputs(None, Some(&template), &fields),
+            validate_print_inputs(None, Some(&optilabel), &fields),
             Err(PRINT_SELECT_PRINTER.to_owned())
         );
         assert_eq!(
-            validate_print_inputs(Some("  "), Some(&template), &fields),
+            validate_print_inputs(Some("  "), Some(&optilabel), &fields),
             Err(PRINT_SELECT_PRINTER.to_owned())
         );
         assert_eq!(
             validate_print_inputs(Some("Zebra"), None, &fields),
             Err(PRINT_SELECT_TEMPLATE.to_owned())
         );
-        // Java 空白（含全角空格）不算字段数据。
+
+        // 引擎缺失优先于内容检查。
+        let no_engine = printer_tpl(3, "坏模板", None, None);
+        assert_eq!(
+            validate_print_inputs(Some("Zebra"), Some(&no_engine), &fields),
+            Err(PRINT_TEMPLATE_NO_ENGINE.to_owned())
+        );
+
+        // 内容为空（Java 空白，含全角空格）优先于文件检查。
+        for content in [None, Some("   "), Some("\u{3000}")] {
+            let empty = printer_tpl(4, "空模板", Some(PrtToolType::Zpl), content);
+            assert_eq!(
+                validate_print_inputs(Some("Zebra"), Some(&empty), &fields),
+                Err(PRINT_TEMPLATE_CONTENT_EMPTY.to_owned())
+            );
+        }
+
+        // 文件类引擎：路径不存在、目录或非法路径均按文件不存在处理。
+        let missing = printer_tpl(
+            5,
+            "缺失模板",
+            Some(PrtToolType::Zpl),
+            Some("C:/no-such-template.zpl"),
+        );
+        assert_eq!(
+            validate_print_inputs(Some("Zebra"), Some(&missing), &fields),
+            Err(PRINT_TEMPLATE_FILE_MISSING.to_owned())
+        );
+        let directory = printer_tpl(
+            6,
+            "目录模板",
+            Some(PrtToolType::Zpl),
+            Some(&dir.display().to_string()),
+        );
+        assert_eq!(
+            validate_print_inputs(Some("Zebra"), Some(&directory), &fields),
+            Err(PRINT_TEMPLATE_FILE_MISSING.to_owned())
+        );
+
+        // 字段值检查在文件检查之后：文件缺失时优先报文件错误。
+        assert_eq!(
+            validate_print_inputs(Some("Zebra"), Some(&missing), &pairs(&[])),
+            Err(PRINT_TEMPLATE_FILE_MISSING.to_owned())
+        );
+
+        // 文件存在但字段全空白：报字段数据缺失。
         let blank = pairs(&[("a", "  "), ("b", "\u{3000}")]);
         assert_eq!(
-            validate_print_inputs(Some("Zebra"), Some(&template), &blank),
+            validate_print_inputs(Some("Zebra"), Some(&zpl_file), &blank),
             Err(PRINT_NO_FIELD_DATA.to_owned())
         );
         assert_eq!(
-            validate_print_inputs(Some("Zebra"), Some(&template), &pairs(&[])),
+            validate_print_inputs(Some("Zebra"), Some(&zpl_file), &pairs(&[])),
             Err(PRINT_NO_FIELD_DATA.to_owned())
         );
+
+        // 全部通过：返回打印机与完整模板实体。
         assert_eq!(
-            validate_print_inputs(Some("Zebra"), Some(&template), &fields),
+            validate_print_inputs(Some("Zebra"), Some(&zpl_file), &fields),
             Ok(PrintRequestData {
                 printer: "Zebra".to_owned(),
-                template: template.clone(),
+                template: zpl_file.clone(),
             })
+        );
+        // OPTI_LABEL 的 JSON 内容不做文件存在性校验。
+        assert_eq!(
+            validate_print_inputs(Some("Zebra"), Some(&optilabel), &fields),
+            Ok(PrintRequestData {
+                printer: "Zebra".to_owned(),
+                template: optilabel.clone(),
+            })
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn should_display_template_name_with_engine_suffix() {
+        assert_eq!(
+            template_label(&printer_tpl(
+                1,
+                "斑马模板",
+                Some(PrtToolType::Zpl),
+                Some("C:/a.zpl")
+            )),
+            "斑马模板（ZPL）"
+        );
+        assert_eq!(
+            template_label(&printer_tpl(
+                2,
+                "自研模板",
+                Some(PrtToolType::OptiLabel),
+                Some("{}")
+            )),
+            "自研模板（OPTI_LABEL）"
+        );
+        // 引擎类型非法：只显示名称，由打印校验提示到打印模板页修正。
+        assert_eq!(
+            template_label(&printer_tpl(3, "坏模板", None, Some("{}"))),
+            "坏模板"
         );
     }
 
@@ -2333,8 +2495,8 @@ mod tests {
         state.set_print_options(
             vec!["Zebra-1".to_owned(), "PDF".to_owned()],
             vec![
-                template_option(1, "斑马模板"),
-                template_option(2, "自研模板"),
+                printer_tpl(1, "斑马模板", Some(PrtToolType::Zpl), Some("C:/a.zpl")),
+                printer_tpl(2, "自研模板", Some(PrtToolType::OptiLabel), Some("{}")),
             ],
         );
         state.select_printer(1);
@@ -2349,8 +2511,8 @@ mod tests {
         state.set_print_options(
             vec!["PDF".to_owned(), "Zebra-2".to_owned()],
             vec![
-                template_option(1, "斑马模板"),
-                template_option(2, "自研模板"),
+                printer_tpl(1, "斑马模板", Some(PrtToolType::Zpl), Some("C:/a.zpl")),
+                printer_tpl(2, "自研模板", Some(PrtToolType::OptiLabel), Some("{}")),
             ],
         );
         assert_eq!(state.selected_printer_index, Some(0));
@@ -2360,7 +2522,12 @@ mod tests {
         // 原选中项消失：清空选中，打印按钮保持禁用。
         state.set_print_options(
             vec!["Zebra-2".to_owned()],
-            vec![template_option(3, "新模板")],
+            vec![printer_tpl(
+                3,
+                "新模板",
+                Some(PrtToolType::Tspl),
+                Some("C:/b.tspl"),
+            )],
         );
         assert_eq!(state.selected_printer_index, None);
         assert_eq!(state.selected_template_index, None);
@@ -2370,7 +2537,7 @@ mod tests {
     fn should_expose_unavailable_print_port_error() {
         let error = UnavailablePrintPort
             .print(
-                &template_option(1, "模板A"),
+                &printer_tpl(1, "模板A", Some(PrtToolType::Zpl), Some("C:/a.zpl")),
                 "Zebra",
                 Vec::new(),
                 Some("OCR-1"),

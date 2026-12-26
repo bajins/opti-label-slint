@@ -8,10 +8,11 @@ use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ol_core::error::AppError;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 
 use crate::pages::PAGE_LOGIN;
 
@@ -33,8 +34,10 @@ pub type TaskHandler = Box<dyn FnOnce(Box<dyn Any + Send>)>;
 
 /// 后台任务执行器：持有 tokio 运行时与完成队列，可跨线程共享。
 pub struct TaskRunner {
-    /// tokio 运行时；负责阻塞线程池与等待 `JoinHandle` 的轻量异步任务。
-    runtime: Runtime,
+    /// 运行时共享句柄：运行时停机后句柄仍可投递（任务不会执行），避免各处调用点改签名。
+    handle: Handle,
+    /// tokio 运行时本体；停机时取出并以 [`Runtime::shutdown_timeout`] 消费。
+    runtime: Mutex<Option<Runtime>>,
     /// 请求编号计数器，从 0 起自增，首个分配值为 1。
     next_request_id: AtomicU64,
     /// 已完成任务的结果队列：工作线程写入，界面线程 `drain_completed` 取出。
@@ -60,8 +63,10 @@ impl TaskRunner {
         let runtime = builder
             .build()
             .map_err(|error| AppError::internal(format!("创建后台任务运行时失败：{error}")))?;
+        let handle = runtime.handle().clone();
         Ok(Self {
-            runtime,
+            handle,
+            runtime: Mutex::new(Some(runtime)),
             next_request_id: AtomicU64::new(0),
             completed: Arc::new(Mutex::new(VecDeque::new())),
         })
@@ -85,8 +90,9 @@ impl TaskRunner {
         F: FnOnce() -> Result<T, AppError> + Send + 'static,
     {
         let completed = Arc::clone(&self.completed);
-        let handle = self.runtime.spawn_blocking(job);
-        self.runtime.spawn(async move {
+        let runtime = self.handle.clone();
+        let handle = runtime.spawn_blocking(job);
+        runtime.spawn(async move {
             // JoinError 覆盖任务 panic 与运行时取消，统一折算为内部错误。
             let result: Result<T, AppError> = match handle.await {
                 Ok(result) => result,
@@ -104,8 +110,26 @@ impl TaskRunner {
     }
 
     /// 返回运行时的共享句柄，供需要直接启动异步任务的调用方（HTTP 服务、事件桥）使用。
-    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
-        self.runtime.handle().clone()
+    pub fn runtime_handle(&self) -> Handle {
+        self.handle.clone()
+    }
+
+    /// 关闭后台运行时：停止接收新任务，等待阻塞任务结束（最多 `timeout`）后丢弃运行时。
+    ///
+    /// 形参 `timeout`：等待阻塞任务完成的最长时间；超时任务被泄漏并随进程退出终止。
+    ///
+    /// 可重复调用，运行时已关闭时为空操作。只能在非 tokio 运行时线程（界面线程或退出
+    /// 路径）调用：内部消费运行时并阻塞等待，从运行时任务内调用会 panic。
+    pub fn shutdown_timeout(&self, timeout: Duration) {
+        // 先取出运行时再停机：不持有互斥锁执行阻塞等待，避免并发投递被长时间挡住。
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.shutdown_timeout(timeout);
+        }
     }
 
     /// 在共享运行时上后台执行一个不回收结果的异步任务。
@@ -117,7 +141,7 @@ impl TaskRunner {
         F: Future<Output = ()> + Send + 'static,
     {
         // 显式丢弃句柄即分离任务：结果只经注入通道回传，不进入界面完成队列。
-        drop(self.runtime.spawn(future));
+        drop(self.handle.spawn(future));
     }
 
     /// 取出全部已完成的任务结果；锁中毒时返回空列表。
@@ -438,6 +462,19 @@ mod tests {
         });
 
         assert_eq!(receiver.recv_timeout(Duration::from_secs(2)), Ok(7));
+    }
+
+    #[test]
+    fn should_shutdown_runtime_once_without_blocking() {
+        let runner = TaskRunner::new_with_threads(1).unwrap();
+        let started = Instant::now();
+        // 首次取出运行时并停机；第二次发现运行时已取走，按无操作直接返回。
+        runner.shutdown_timeout(Duration::from_secs(1));
+        runner.shutdown_timeout(Duration::from_secs(1));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "运行时停机不应阻塞退出路径"
+        );
     }
 
     #[test]

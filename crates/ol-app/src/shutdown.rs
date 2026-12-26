@@ -1,18 +1,24 @@
-//! 统一停机：停止文件夹监控、关闭 OCR HTTP 服务并合并数据库 WAL，然后结束进程。
+//! 统一停机：停止文件夹监控与打印队列、关闭 OCR/打印 HTTP 服务、合并数据库 WAL，
+//! 关闭后台任务运行时后结束进程。
 //!
 //! 托盘「退出」、关闭确认与启动期页面关闭都经 [`exit_process`] 进入同一条停机路径：
-//! 先同步停止目录监控以阻断新的图片处理，再等待 OCR HTTP 服务优雅关闭（最多 5 秒，
-//! 超时由进程退出终止剩余任务），最后尽力把 WAL 合并回主库。tokio 运行时的在途任务
-//! 不在此处逐一等待；WAL 合并失败只记录告警，不会阻止退出。
+//! 先同步停止目录监控以阻断新的图片处理；再停止打印队列并等待在途打印（最多 5 秒）；
+//! 然后等待 OCR/打印 HTTP 服务优雅关闭（最多 5 秒，超时由进程退出终止剩余任务）；
+//! 尽力把 WAL 合并回主库；最后关闭后台任务运行时（等待阻塞任务最多 2 秒）。WAL 合并
+//! 失败或运行时停机超时只记录告警，不会阻止退出。
 
 use std::process;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use ol_core::audit;
 use ol_core::model::SYSTEM_ACTOR;
 use tracing::{info, warn};
 
 use crate::context::AppContext;
+
+/// 后台任务运行时停机时等待阻塞任务的上限；超时任务随进程退出终止。
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 已安装的停机上下文；`main` 在装配成功后写入，供无参数的退出路径复用。
 static INSTALLED_CONTEXT: OnceLock<Arc<AppContext>> = OnceLock::new();
@@ -24,21 +30,28 @@ pub fn install(context: Arc<AppContext>) {
     let _ = INSTALLED_CONTEXT.set(context);
 }
 
-/// 执行统一停机：停止目录监控、关闭 OCR HTTP 服务并尝试合并 WAL。
+/// 执行统一停机：停止目录监控与打印队列、关闭 HTTP 服务、合并 WAL 并关闭后台运行时。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
-/// 可重复调用：监控停止、HTTP 服务句柄取出与 WAL 合并都按空操作处理，第二次调用
-/// 不会 panic。需在界面线程调用：HTTP 服务关闭在共享运行时上阻塞等待任务结束。
+/// 可重复调用：监控停止、打印队列停机、HTTP 服务句柄取出、WAL 合并与运行时关闭都按
+/// 空操作处理，第二次调用不会 panic。需在界面线程调用：HTTP 服务关闭与运行时停机在
+/// 非 tokio 线程上阻塞等待。
 pub fn shutdown(context: &AppContext) {
     // 先停目录监控：同步回收监控线程，避免停机期间继续派发识别与写库。
     context.watch_port.stop();
-    // 再停 OCR HTTP 服务：优雅关闭最多等待 5 秒，超时后由进程退出终止剩余任务。
+    // 再停打印队列：停止接收新任务并等待在途打印（最多 5 秒），避免退出时残留打印任务。
+    if let Some(print) = context.print_services.get() {
+        print.shutdown();
+    }
+    // 然后停 OCR/打印 HTTP 服务：优雅关闭最多等待 5 秒，超时后由进程退出终止剩余任务。
     if let Some(ocr) = context.ocr_services.get() {
         ocr.shutdown_server();
     }
-    // 最后把 WAL 合并回主库：失败仅告警，WAL 残留时下次打开仍可自动恢复。
+    // 随后把 WAL 合并回主库：失败仅告警，WAL 残留时下次打开仍可自动恢复。
     checkpoint_wal(context);
+    // 最后关闭后台任务运行时：等待阻塞任务最多 2 秒，超时任务随进程退出终止。
+    context.tasks.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     // 进程退出前清空当前操作者与 OCR 审计人，避免残留身份参与退出阶段的审计写入。
     audit::clear_current_actor();
     if let Ok(mut actor) = context.ocr_actor.write() {
@@ -85,15 +98,37 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use ol_core::audit;
     use ol_core::config;
+    use ol_core::print::context::PdfPrintContext;
+    use ol_print::engine::{
+        ContentSource, PrintError, PrintJob, PrintPayload, RenderContentOwned, RenderMode,
+    };
 
     use super::shutdown;
     use crate::context::build_context;
     use crate::pages::db_setup::{DbSetupForm, initialize_database};
     use crate::pages::prepare_services;
     use crate::ports::FolderWatchPort;
+
+    /// 构造一个不会被实际执行的空打印任务，用于验证队列停机后拒绝新任务。
+    fn sample_job() -> PrintJob {
+        PrintJob {
+            task_id: "shutdown-check".to_owned(),
+            printer: "Printer-A".to_owned(),
+            payload: PrintPayload::Render(RenderContentOwned::Bytes(Vec::new())),
+            source: ContentSource::Text,
+            render_mode: RenderMode::TextPlain,
+            content_to_pdf: false,
+            template_format: None,
+            ctx: PdfPrintContext::create_default(),
+            pdf_path: PathBuf::new(),
+            callback_url: None,
+            reply: None,
+        }
+    }
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -143,11 +178,29 @@ mod tests {
         audit::set_current_actor("alice");
         *context.ocr_actor.write().unwrap() = "alice".to_owned();
         assert_eq!(audit::current_actor(), "alice");
+        let print = context
+            .print_services
+            .get()
+            .expect("装配完成后应存在打印服务");
+        let started = Instant::now();
         shutdown(&context);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "停机不应长时间阻塞"
+        );
         assert_eq!(audit::current_actor(), "system");
         assert_eq!(*context.ocr_actor.read().unwrap(), "system");
         assert!(!context.watch.is_watching());
         assert!(!context.ocr_services.get().unwrap().is_server_running());
+        // 打印队列已停止：新任务被拒绝（队列停机先于 HTTP 关闭执行）。
+        let error = print
+            .queue
+            .enqueue(sample_job())
+            .expect_err("停机后打印队列应拒绝新任务");
+        assert!(
+            matches!(&error, PrintError::System(message) if message.contains("已停止")),
+            "停机后入队应返回队列已停止: {error}"
+        );
 
         // 幂等：第二次不得 panic。
         shutdown(&context);

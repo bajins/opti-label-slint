@@ -37,7 +37,8 @@ use ol_ocr::watch::{
     FolderWatchService, FolderWatchStarter, WatchArchive, WatchDedup, WatchPipeline,
 };
 use ol_server::{
-    BroadcastOcrEventSink, OcrApiState, OcrServerHandle, new_channel, start as start_ocr_server,
+    BroadcastOcrEventSink, OcrApiState, OcrServerHandle, PrintApiState, new_channel,
+    start as start_ocr_server, start_with_print,
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -282,13 +283,19 @@ pub struct OcrServices {
 }
 
 impl OcrServices {
-    /// 启动 OCR HTTP 服务；已启动时为空操作。
+    /// 启动 OCR（可选附带打印）HTTP 服务；已启动时为空操作。
     ///
-    /// 形参 `port`：监听端口，`0` 表示由内核分配临时端口。
+    /// 形参 `port`：监听端口，`0` 表示由内核分配临时端口；
+    /// 形参 `print_state`：打印服务共享状态；`Some` 时经合并路由同时提供打印 REST 与
+    /// `/ws/print`，`None` 保持仅 OCR 路由（未装配打印服务的调用方语义不变）。
     ///
     /// 服务在共享运行时上启动并经标准通道回传绑定结果；绑定失败返回错误，由调用方
     /// 记录并保持桌面端运行。等待期间持有服务句柄锁，避免并发重复启动。
-    pub fn start_server(&self, port: u16) -> Result<(), AppError> {
+    pub fn start_server(
+        &self,
+        port: u16,
+        print_state: Option<Arc<PrintApiState>>,
+    ) -> Result<(), AppError> {
         let mut guard = self
             .server
             .lock()
@@ -304,11 +311,15 @@ impl OcrServices {
         ));
         let (sender, receiver) = channel();
         self.tasks.spawn_detached(async move {
-            let _ = sender.send(start_ocr_server(port, state).await);
+            let outcome = match print_state {
+                Some(print_state) => start_with_print(port, state, print_state).await,
+                None => start_ocr_server(port, state).await,
+            };
+            let _ = sender.send(outcome);
         });
         match receiver.recv_timeout(SERVER_START_TIMEOUT) {
             Ok(Ok(handle)) => {
-                info!("OCR HTTP 服务已启动: {}", handle.addr);
+                info!("OCR/打印 HTTP 服务已启动: {}", handle.addr);
                 *guard = Some(handle);
                 Ok(())
             }
