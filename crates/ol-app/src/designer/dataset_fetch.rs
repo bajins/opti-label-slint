@@ -10,23 +10,38 @@
 //! 并把 HTTP 与 SQL 超时做成可注入的测试缝（生产恒为 10s），避免测试等待真实超时。
 
 use std::collections::HashMap;
+use std::io::{Read, Seek};
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use calamine::{Data, ExcelDateTime, Range, Reader, Sheets, StyleRange, open_workbook_auto};
+use calamine::{
+    Data, Error as CalamineError, ExcelDateTime, Range, Reader, Sheets, StyleRange,
+    open_workbook_auto,
+};
 use futures_util::TryStreamExt;
 use ol_core::javacompat::floatdec::java_double_to_string;
 use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_core::print::model::{PanelDataSource, PanelDataset, PanelField};
+use reqwest::Url;
+use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection as SqliteConnection, Error as RusqliteError, params_from_iter};
 use serde_json::{Map, Number, Value};
-use sqlx::{Column, Row, TypeInfo};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
+use sqlx::{AssertSqlSafe, Column, Connection, Row, TypeInfo, query};
+use tokio::runtime::Builder;
+use tokio::time::timeout as tokio_timeout;
 
 use super::calc_field::apply_calc_fields;
+use super::password::deobfuscate;
 
 /// 单次取数最大行数（内存保护上限）。
 pub const MAX_ROWS: usize = 1000;
@@ -159,10 +174,10 @@ impl DefaultDatasetFetcher {
                 fetch_sqlite_rows(&url, &jdbc_sql, &names, params, self.sql_timeout)
             }
             SqlDialect::MySql => {
-                fetch_mysql_rows(&url, &jdbc_sql, &names, params, self.sql_timeout)
+                fetch_mysql_rows(&url, &jdbc_sql, &names, params, self.sql_timeout, source)
             }
             SqlDialect::Postgres => {
-                fetch_postgres_rows(&url, &jdbc_sql, &names, params, self.sql_timeout)
+                fetch_postgres_rows(&url, &jdbc_sql, &names, params, self.sql_timeout, source)
             }
         };
         outcome.map_err(|error| format!("数据库取数失败：{error}"))
@@ -362,7 +377,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    std::thread::Builder::new()
+    thread::Builder::new()
         .name("ol-designer-fetch".to_owned())
         .spawn(task)
         .map_err(|error| format!("取数线程创建失败：{error}"))?
@@ -376,9 +391,9 @@ where
 /// 形参 `timeout`：请求超时。
 fn fetch_json_body_blocking(raw_url: Option<&str>, timeout: Duration) -> Result<String, String> {
     let url = parse_http_url(raw_url)?;
-    let client = reqwest::blocking::Client::builder()
+    let client = Client::builder()
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(Policy::none())
         .build()
         .map_err(|error| format!("JSON 请求失败：{error}"))?;
     let response = client
@@ -400,7 +415,7 @@ fn fetch_json_body_blocking(raw_url: Option<&str>, timeout: Duration) -> Result<
 /// 校验并解析 JSON URL：仅允许 http/https，且必须有主机名。
 ///
 /// 形参 `raw_url`：原始 URL 文本。
-fn parse_http_url(raw_url: Option<&str>) -> Result<reqwest::Url, String> {
+fn parse_http_url(raw_url: Option<&str>) -> Result<Url, String> {
     let Some(raw) = raw_url else {
         return Err("JSON URL 未配置".to_owned());
     };
@@ -408,27 +423,31 @@ fn parse_http_url(raw_url: Option<&str>) -> Result<reqwest::Url, String> {
         return Err("JSON URL 未配置".to_owned());
     }
     let trimmed = java_trim(raw);
-    // Java URI 对 `http://`/`https:///path` 的 host 为 null；Url 会报错或把 path 当主机，
-    // 故先按 `://` 后的 authority 是否为空给出「缺少主机名」。
+    // 按 Java URI 实测区分：`http://` 无 authority 直接抛「Expected authority」→ 格式无效；
+    // `http:///path`、`http://?x`、`http://#f` 解析成功但 host 为 null → 缺少主机名。
     let (scheme, authority) = match trimmed.split_once("://") {
-        Some((scheme, rest)) => (
-            Some(scheme),
-            rest.split(['/', '?', '#']).next().unwrap_or_default(),
-        ),
+        Some((scheme, rest)) => {
+            let lower = scheme.to_ascii_lowercase();
+            if lower == "http" || lower == "https" {
+                if rest.is_empty() {
+                    return Err(format!("JSON URL 格式无效：{raw}"));
+                }
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                if authority.is_empty() {
+                    return Err(format!("JSON URL 缺少主机名：{raw}"));
+                }
+                (Some(scheme), authority)
+            } else {
+                (Some(scheme), "")
+            }
+        }
         None => (None, ""),
     };
-    if authority.is_empty()
-        && scheme.is_some_and(|scheme| {
-            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-        })
-    {
-        return Err(format!("JSON URL 缺少主机名：{raw}"));
-    }
-    let url = reqwest::Url::parse(trimmed).map_err(|_| format!("JSON URL 格式无效：{raw}"))?;
+    let url = Url::parse(trimmed).map_err(|_| format!("JSON URL 格式无效：{raw}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("JSON URL 仅支持 http/https 协议".to_owned());
     }
-    if url.host_str().is_none_or(str::is_empty) || authority.is_empty() {
+    if url.host_str().is_none_or(str::is_empty) || (scheme.is_some() && authority.is_empty()) {
         return Err(format!("JSON URL 缺少主机名：{raw}"));
     }
     Ok(url)
@@ -550,7 +569,7 @@ fn fetch_sqlite_rows(
     timeout: Duration,
 ) -> Result<Vec<Map<String, Value>>, String> {
     let path = sqlite_path(url)?;
-    let mut connection = rusqlite::Connection::open(&path).map_err(|error| error.to_string())?;
+    let mut connection = SqliteConnection::open(&path).map_err(|error| error.to_string())?;
     connection
         .busy_timeout(SQLITE_BUSY_TIMEOUT)
         .map_err(|error| error.to_string())?;
@@ -580,7 +599,7 @@ fn fetch_sqlite_rows(
         .map(|name| params.get(name).map(String::as_str))
         .collect();
     let mut rows = statement
-        .query(rusqlite::params_from_iter(bindings))
+        .query(params_from_iter(bindings))
         .map_err(|error| sqlite_error_text(&timed_out, error))?;
     let mut result = Vec::new();
     while result.len() < MAX_ROWS {
@@ -606,7 +625,7 @@ fn fetch_sqlite_rows(
 ///
 /// 形参 `timed_out`：进度回调超时标志；
 /// 形参 `error`：rusqlite 错误。
-fn sqlite_error_text(timed_out: &AtomicBool, error: rusqlite::Error) -> String {
+fn sqlite_error_text(timed_out: &AtomicBool, error: RusqliteError) -> String {
     if timed_out.load(Ordering::SeqCst) {
         return "查询超时".to_owned();
     }
@@ -641,6 +660,62 @@ fn sqlite_value(value: ValueRef<'_>) -> Value {
     }
 }
 
+/// 数据库登录凭据：用户名原样传递，密码按源 `PasswordObfuscator` 解码。
+///
+/// 不实现 `Debug`，避免明文密码被误日志化。
+#[derive(Clone, PartialEq, Eq)]
+struct DatabaseLogin {
+    /// 数据库用户名（缺失为空串，源 `getConnection(url, username, password)` 同样允许空值）。
+    username: String,
+    /// 去混淆后的数据库密码（缺失或非法密文为空串，与源 `deobfuscate` 返回空串一致）。
+    password: String,
+}
+
+/// 从数据源配置提取数据库登录凭据。
+///
+/// 形参 `source`：数据源配置（`username`/`password` 字段为源 JDBC 登录参数）。
+fn database_login(source: &PanelDataSource) -> DatabaseLogin {
+    DatabaseLogin {
+        username: source.username.clone().unwrap_or_default(),
+        password: source
+            .password
+            .as_deref()
+            .and_then(deobfuscate)
+            .unwrap_or_default(),
+    }
+}
+
+/// 由 JDBC URL 与数据源凭据构造 MySQL 连接选项（不建立连接）。
+///
+/// URL 的 host/port/database/query 参数由 sqlx 解析；随后用数据源配置的 username
+/// 与去混淆密码覆盖 URL 中的 userinfo（对齐源显式传参的 `DriverManager.getConnection`）。
+///
+/// 形参 `url`：`jdbc:mysql:` 开头的 JDBC URL；
+/// 形参 `source`：数据源配置（提供 username/password）。
+fn mysql_connect_options(
+    url: &str,
+    source: &PanelDataSource,
+) -> Result<MySqlConnectOptions, String> {
+    let login = database_login(source);
+    MySqlConnectOptions::from_str(sqlx_url(url))
+        .map(|options| options.username(&login.username).password(&login.password))
+        .map_err(|error| error.to_string())
+}
+
+/// 由 JDBC URL 与数据源凭据构造 PostgreSQL 连接选项（不建立连接）。
+///
+/// 形参 `url`：`jdbc:postgresql:` 开头的 JDBC URL；
+/// 形参 `source`：数据源配置（提供 username/password）。
+fn postgres_connect_options(
+    url: &str,
+    source: &PanelDataSource,
+) -> Result<PgConnectOptions, String> {
+    let login = database_login(source);
+    PgConnectOptions::from_str(sqlx_url(url))
+        .map(|options| options.username(&login.username).password(&login.password))
+        .map_err(|error| error.to_string())
+}
+
 /// 执行 MySQL 查询（sqlx 动态 SQL + 阻塞桥接 + 超时）。
 ///
 /// 形参 `url`：JDBC URL；
@@ -654,12 +729,16 @@ fn fetch_mysql_rows(
     names: &[String],
     params: &HashMap<String, String>,
     timeout: Duration,
+    source: &PanelDataSource,
 ) -> Result<Vec<Map<String, Value>>, String> {
     let url = url.to_owned();
     let sql = sql.to_owned();
     let names = names.to_vec();
     let params = params.clone();
-    run_blocking_task(move || fetch_mysql_rows_blocking(&url, &sql, &names, &params, timeout))
+    let source = source.clone();
+    run_blocking_task(move || {
+        fetch_mysql_rows_blocking(&url, &sql, &names, &params, timeout, &source)
+    })
 }
 
 /// MySQL 查询的阻塞实现（在专用线程内创建临时运行时）。
@@ -671,25 +750,24 @@ fn fetch_mysql_rows_blocking(
     names: &[String],
     params: &HashMap<String, String>,
     timeout: Duration,
+    source: &PanelDataSource,
 ) -> Result<Vec<Map<String, Value>>, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let options = mysql_connect_options(url, source)?;
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let connected = tokio::time::timeout(
-            timeout,
-            <sqlx::MySqlConnection as sqlx::Connection>::connect(sqlx_url(url)),
-        )
-        .await
-        .map_err(|_| "连接超时".to_owned())?
-        .map_err(|error| error.to_string())?;
+        let connected = tokio_timeout(timeout, MySqlConnection::connect_with(&options))
+            .await
+            .map_err(|_| "连接超时".to_owned())?
+            .map_err(|error| error.to_string())?;
         let mut connection = connected;
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        let mut query = query(AssertSqlSafe(sql));
         for name in names {
             query = query.bind(params.get(name).map(String::as_str));
         }
-        tokio::time::timeout(timeout, async {
+        tokio_timeout(timeout, async {
             let mut stream = query.fetch(&mut connection);
             let mut rows = Vec::new();
             while rows.len() < MAX_ROWS {
@@ -714,12 +792,16 @@ fn fetch_postgres_rows(
     names: &[String],
     params: &HashMap<String, String>,
     timeout: Duration,
+    source: &PanelDataSource,
 ) -> Result<Vec<Map<String, Value>>, String> {
     let url = url.to_owned();
     let sql = sql.to_owned();
     let names = names.to_vec();
     let params = params.clone();
-    run_blocking_task(move || fetch_postgres_rows_blocking(&url, &sql, &names, &params, timeout))
+    let source = source.clone();
+    run_blocking_task(move || {
+        fetch_postgres_rows_blocking(&url, &sql, &names, &params, timeout, &source)
+    })
 }
 
 /// PostgreSQL 查询的阻塞实现（在专用线程内创建临时运行时）。
@@ -731,25 +813,24 @@ fn fetch_postgres_rows_blocking(
     names: &[String],
     params: &HashMap<String, String>,
     timeout: Duration,
+    source: &PanelDataSource,
 ) -> Result<Vec<Map<String, Value>>, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let options = postgres_connect_options(url, source)?;
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let connected = tokio::time::timeout(
-            timeout,
-            <sqlx::PgConnection as sqlx::Connection>::connect(sqlx_url(url)),
-        )
-        .await
-        .map_err(|_| "连接超时".to_owned())?
-        .map_err(|error| error.to_string())?;
+        let connected = tokio_timeout(timeout, PgConnection::connect_with(&options))
+            .await
+            .map_err(|_| "连接超时".to_owned())?
+            .map_err(|error| error.to_string())?;
         let mut connection = connected;
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        let mut query = query(AssertSqlSafe(sql));
         for name in names {
             query = query.bind(params.get(name).map(String::as_str));
         }
-        tokio::time::timeout(timeout, async {
+        tokio_timeout(timeout, async {
             let mut stream = query.fetch(&mut connection);
             let mut rows = Vec::new();
             while rows.len() < MAX_ROWS {
@@ -768,7 +849,7 @@ fn fetch_postgres_rows_blocking(
 /// 把 MySQL 动态行转换为 JSON 行（列名取标签，空标签回退 `column{n}`）。
 ///
 /// 形参 `row`：MySQL 行。
-fn mysql_row_to_map(row: &sqlx::mysql::MySqlRow) -> Result<Map<String, Value>, String> {
+fn mysql_row_to_map(row: &MySqlRow) -> Result<Map<String, Value>, String> {
     let mut object = Map::new();
     for (index, column) in row.columns().iter().enumerate() {
         let name = column.name();
@@ -792,7 +873,7 @@ fn mysql_row_to_map(row: &sqlx::mysql::MySqlRow) -> Result<Map<String, Value>, S
 /// 把 PostgreSQL 动态行转换为 JSON 行（列名取标签，空标签回退 `column{n}`）。
 ///
 /// 形参 `row`：PostgreSQL 行。
-fn postgres_row_to_map(row: &sqlx::postgres::PgRow) -> Result<Map<String, Value>, String> {
+fn postgres_row_to_map(row: &PgRow) -> Result<Map<String, Value>, String> {
     let mut object = Map::new();
     for (index, column) in row.columns().iter().enumerate() {
         let name = column.name();
@@ -1330,9 +1411,9 @@ fn has_invalid_windows_path_char(path: &str) -> bool {
 /// 打开 Excel 失败的分类文案：IO 归「读取失败」，其余归「格式无效」。
 ///
 /// 形参 `error`：calamine 错误。
-fn excel_open_error(error: calamine::Error) -> String {
+fn excel_open_error(error: CalamineError) -> String {
     match error {
-        calamine::Error::Io(error) => format!("Excel 文件读取失败：{error}"),
+        CalamineError::Io(error) => format!("Excel 文件读取失败：{error}"),
         other => format!("Excel 文件格式无效：{other}"),
     }
 }
@@ -1341,7 +1422,7 @@ fn excel_open_error(error: calamine::Error) -> String {
 ///
 /// 形参 `workbook`：已打开的工作簿；
 /// 形参 `query`：sheet 名（None/空白取首个）。
-fn resolve_excel_sheet<RS: std::io::Read + std::io::Seek>(
+fn resolve_excel_sheet<RS: Read + Seek>(
     workbook: &mut Sheets<RS>,
     query: Option<&str>,
 ) -> Result<String, String> {
@@ -1747,7 +1828,7 @@ fn test_database_connection(source: &PanelDataSource) -> Result<(), String> {
     match dialect {
         SqlDialect::Sqlite => {
             let path = sqlite_path(&url).map_err(|error| format!("数据库连接失败：{error}"))?;
-            let connection = rusqlite::Connection::open(&path)
+            let connection = SqliteConnection::open(&path)
                 .map_err(|error| format!("数据库连接失败：{error}"))?;
             connection
                 .busy_timeout(SQLITE_BUSY_TIMEOUT)
@@ -1756,38 +1837,41 @@ fn test_database_connection(source: &PanelDataSource) -> Result<(), String> {
                 .query_row("SELECT 1", [], |_| Ok(()))
                 .map_err(|error| format!("数据库连接校验失败：{error}"))
         }
-        SqlDialect::MySql => test_mysql_connection(&url),
-        SqlDialect::Postgres => test_postgres_connection(&url),
+        SqlDialect::MySql => test_mysql_connection(&url, source),
+        SqlDialect::Postgres => test_postgres_connection(&url, source),
     }
 }
 
 /// 测试 MySQL 连接：连接超时 10s，`SELECT 1` 校验超时 3s。
 ///
 /// 形参 `url`：JDBC URL。
-fn test_mysql_connection(url: &str) -> Result<(), String> {
+fn test_mysql_connection(url: &str, source: &PanelDataSource) -> Result<(), String> {
     let url = url.to_owned();
-    run_blocking_task(move || test_mysql_connection_blocking(&url))
+    let source = source.clone();
+    run_blocking_task(move || test_mysql_connection_blocking(&url, &source))
 }
 
 /// MySQL 连接测试的阻塞实现（在专用线程内创建临时运行时）。
 ///
 /// 形参 `url`：JDBC URL。
-fn test_mysql_connection_blocking(url: &str) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn test_mysql_connection_blocking(url: &str, source: &PanelDataSource) -> Result<(), String> {
+    let options =
+        mysql_connect_options(url, source).map_err(|error| format!("数据库连接失败：{error}"))?;
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("数据库连接失败：{error}"))?;
     runtime.block_on(async {
-        let mut connection = tokio::time::timeout(
+        let mut connection = tokio_timeout(
             Duration::from_secs(TIMEOUT_SECONDS),
-            <sqlx::MySqlConnection as sqlx::Connection>::connect(sqlx_url(url)),
+            MySqlConnection::connect_with(&options),
         )
         .await
         .map_err(|_| "数据库连接失败：连接超时".to_owned())?
         .map_err(|error| format!("数据库连接失败：{error}"))?;
-        let valid = tokio::time::timeout(
+        let valid = tokio_timeout(
             Duration::from_secs(VALID_TIMEOUT_SECONDS),
-            sqlx::query("SELECT 1").execute(&mut connection),
+            query("SELECT 1").execute(&mut connection),
         )
         .await
         .map_err(|_| "数据库连接校验失败".to_owned())?;
@@ -1800,30 +1884,33 @@ fn test_mysql_connection_blocking(url: &str) -> Result<(), String> {
 /// 测试 PostgreSQL 连接：连接超时 10s，`SELECT 1` 校验超时 3s。
 ///
 /// 形参 `url`：JDBC URL。
-fn test_postgres_connection(url: &str) -> Result<(), String> {
+fn test_postgres_connection(url: &str, source: &PanelDataSource) -> Result<(), String> {
     let url = url.to_owned();
-    run_blocking_task(move || test_postgres_connection_blocking(&url))
+    let source = source.clone();
+    run_blocking_task(move || test_postgres_connection_blocking(&url, &source))
 }
 
 /// PostgreSQL 连接测试的阻塞实现（在专用线程内创建临时运行时）。
 ///
 /// 形参 `url`：JDBC URL。
-fn test_postgres_connection_blocking(url: &str) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn test_postgres_connection_blocking(url: &str, source: &PanelDataSource) -> Result<(), String> {
+    let options = postgres_connect_options(url, source)
+        .map_err(|error| format!("数据库连接失败：{error}"))?;
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("数据库连接失败：{error}"))?;
     runtime.block_on(async {
-        let mut connection = tokio::time::timeout(
+        let mut connection = tokio_timeout(
             Duration::from_secs(TIMEOUT_SECONDS),
-            <sqlx::PgConnection as sqlx::Connection>::connect(sqlx_url(url)),
+            PgConnection::connect_with(&options),
         )
         .await
         .map_err(|_| "数据库连接失败：连接超时".to_owned())?
         .map_err(|error| format!("数据库连接失败：{error}"))?;
-        let valid = tokio::time::timeout(
+        let valid = tokio_timeout(
             Duration::from_secs(VALID_TIMEOUT_SECONDS),
-            sqlx::query("SELECT 1").execute(&mut connection),
+            query("SELECT 1").execute(&mut connection),
         )
         .await
         .map_err(|_| "数据库连接校验失败".to_owned())?;
@@ -1836,20 +1923,30 @@ fn test_postgres_connection_blocking(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::env;
+    use std::fs;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::process;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::thread::{self, JoinHandle};
     use std::time::Duration;
+
+    use rusqlite::Connection;
 
     use ol_core::print::model::{PanelDataSource, PanelDataset, PanelField};
     use serde_json::{Map, Value, json};
+    use sqlx::ConnectOptions;
 
     use super::{
-        DatasetFetcher, DefaultDatasetFetcher, MAX_ROWS, days_from_ymd, days_to_ymd,
-        decode_pg_numeric, mysql_value, normalize_select, parse_named_params, postgres_value,
-        resolve_jpath, test_connection,
+        DatasetFetcher, DefaultDatasetFetcher, MAX_ROWS, database_login, days_from_ymd,
+        days_to_ymd, decode_pg_numeric, mysql_connect_options, mysql_value, normalize_select,
+        parse_named_params, postgres_connect_options, postgres_value, resolve_jpath,
+        test_connection,
     };
+    use crate::designer::password::obfuscate;
 
     /// 构造数据源。
     fn source(kind: &str) -> PanelDataSource {
@@ -1879,46 +1976,108 @@ mod tests {
     fn temp_dir() -> PathBuf {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "ol-designer-fetch-{}-{sequence}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("应可创建临时目录");
+        let dir = env::temp_dir().join(format!("ol-designer-fetch-{}-{sequence}", process::id()));
+        fs::create_dir_all(&dir).expect("应可创建临时目录");
         dir
     }
 
     /// 创建 SQLite 库文件并返回 `jdbc:sqlite:` URL。
     fn sqlite_url(dir: &Path, script: &str) -> String {
         let path = dir.join("data.db");
-        let connection = rusqlite::Connection::open(&path).expect("应可创建临时库");
+        let connection = Connection::open(&path).expect("应可创建临时库");
         connection.execute_batch(script).expect("初始化 SQL 失败");
         drop(connection);
         format!("jdbc:sqlite:{}", path.display())
     }
 
-    /// 启动一次性 HTTP 假服务，返回访问 URL。
-    fn spawn_http(status: u16, body: String, delay: Duration) -> String {
+    /// 可停止的本地 HTTP 假服务：Drop 时自连接唤醒阻塞 accept 并 join，保证线程退出/端口释放。
+    struct TestServer {
+        /// 访问 URL。
+        url: String,
+        /// 监听地址（Drop 时自连接唤醒阻塞 accept）。
+        address: SocketAddr,
+        /// 停止标志。
+        stop: Arc<AtomicBool>,
+        /// 服务线程句柄。
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        /// 返回访问 URL。
+        fn url(&self) -> &str {
+            &self.url
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            // 自连接唤醒阻塞在 accept 的服务线程；该连接被 accept 后按停止标志直接退出。
+            let _ = TcpStream::connect(self.address);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// 启动可停止的 HTTP 假服务（指定状态码、响应体与可选响应延迟）。
+    fn spawn_http(status: u16, body: String, delay: Duration) -> TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("应可绑定本地端口");
         let address = listener.local_addr().expect("应可读取本地地址");
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else {
-                    break;
-                };
-                let mut buffer = [0_u8; 4096];
-                let _ = stream.read(&mut buffer);
-                if !delay.is_zero() {
-                    std::thread::sleep(delay);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let handle = thread::Builder::new()
+            .name("ol-test-http".to_owned())
+            .spawn(move || {
+                loop {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            if flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            // 在途连接限时读取，避免异常客户端不发送请求导致 Drop join 卡住。
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            // 读到完整请求头（含空行）再响应：未读净请求即关闭会在 Windows 触发 RST。
+                            let mut request = Vec::new();
+                            let mut chunk = [0_u8; 1024];
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(read) => {
+                                        request.extend_from_slice(&chunk[..read]);
+                                        if request.windows(4).any(|window| window == b"\r\n\r\n")
+                                        {
+                                            break;
+                                        }
+                                        if request.len() > 64 * 1024 {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            if !delay.is_zero() {
+                                thread::sleep(delay);
+                            }
+                            let reason = if status == 200 { "OK" } else { "ERR" };
+                            let response = format!(
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                        }
+                        Err(_) if flag.load(Ordering::SeqCst) => break,
+                        Err(_) => thread::sleep(Duration::from_millis(5)),
+                    }
                 }
-                let reason = if status == 200 { "OK" } else { "ERR" };
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        format!("http://{address}/data")
+            })
+            .expect("应可启动测试 HTTP 线程");
+        TestServer {
+            url: format!("http://{address}/data"),
+            address,
+            stop,
+            handle: Some(handle),
+        }
     }
 
     /// 用默认取数器取 JSON 行。
@@ -2014,6 +2173,111 @@ mod tests {
     }
 
     #[test]
+    fn should_extract_database_login_from_configured_fields() {
+        let source = PanelDataSource {
+            username: Some("app".to_owned()),
+            password: Some(obfuscate("p@ss中文")),
+            ..PanelDataSource::default()
+        };
+        let login = database_login(&source);
+        assert_eq!(login.username, "app");
+        assert_eq!(login.password, "p@ss中文");
+        // 缺失或非法密码按源 deobfuscate 返回空串。
+        let empty = database_login(&PanelDataSource::default());
+        assert_eq!(empty.username, "");
+        assert_eq!(empty.password, "");
+        let invalid = PanelDataSource {
+            username: Some(String::new()),
+            password: Some("not-base64!!".to_owned()),
+            ..PanelDataSource::default()
+        };
+        let login = database_login(&invalid);
+        assert_eq!(login.username, "");
+        assert_eq!(login.password, "");
+    }
+
+    #[test]
+    fn should_build_mysql_options_from_jdbc_url_and_config_credentials() {
+        let source = PanelDataSource {
+            username: Some("app".to_owned()),
+            password: Some(obfuscate("secret")),
+            ..PanelDataSource::default()
+        };
+        let options = mysql_connect_options(
+            "jdbc:mysql://db.example:3307/appdb?useSSL=false&charset=utf8mb4",
+            &source,
+        )
+        .expect("MySQL 选项应可解析");
+        assert_eq!(options.get_host(), "db.example");
+        assert_eq!(options.get_port(), 3307);
+        assert_eq!(options.get_database(), Some("appdb"));
+        assert_eq!(options.get_username(), "app");
+        assert_eq!(options.to_url_lossy().password(), Some("secret"));
+
+        // 显式配置覆盖 JDBC URL 内嵌 userinfo（对齐源 DriverManager 显式传参）。
+        let options = mysql_connect_options(
+            "jdbc:mysql://urluser:urlpass@db.example/appdb",
+            &PanelDataSource {
+                username: Some("app".to_owned()),
+                password: Some(obfuscate("secret")),
+                ..PanelDataSource::default()
+            },
+        )
+        .expect("MySQL 选项应可解析");
+        assert_eq!(options.get_username(), "app");
+        assert_eq!(options.to_url_lossy().password(), Some("secret"));
+
+        // 无端口使用 sqlx 默认 3306；无端点为空、参数仍可解析。
+        let options = mysql_connect_options(
+            "jdbc:mysql://db.example/appdb?useUnicode=true&characterEncoding=utf8",
+            &PanelDataSource::default(),
+        )
+        .expect("MySQL 选项应可解析");
+        assert_eq!(options.get_port(), 3306);
+        assert_eq!(options.get_database(), Some("appdb"));
+        assert_eq!(options.get_username(), "");
+    }
+
+    #[test]
+    fn should_build_postgres_options_from_jdbc_url_and_config_credentials() {
+        let source = PanelDataSource {
+            username: Some("app".to_owned()),
+            password: Some(obfuscate("secret")),
+            ..PanelDataSource::default()
+        };
+        let options = postgres_connect_options(
+            "jdbc:postgresql://pg.example:5433/appdb?sslmode=disable",
+            &source,
+        )
+        .expect("PostgreSQL 选项应可解析");
+        assert_eq!(options.get_host(), "pg.example");
+        assert_eq!(options.get_port(), 5433);
+        assert_eq!(options.get_database(), Some("appdb"));
+        assert_eq!(options.get_username(), "app");
+        assert_eq!(options.to_url_lossy().password(), Some("secret"));
+
+        let options = postgres_connect_options(
+            "jdbc:postgresql://urluser:urlpass@pg.example/appdb",
+            &PanelDataSource {
+                username: Some("app".to_owned()),
+                password: Some(obfuscate("secret")),
+                ..PanelDataSource::default()
+            },
+        )
+        .expect("PostgreSQL 选项应可解析");
+        assert_eq!(options.get_username(), "app");
+        assert_eq!(options.to_url_lossy().password(), Some("secret"));
+
+        let options = postgres_connect_options(
+            "jdbc:postgresql://pg.example/appdb",
+            &PanelDataSource::default(),
+        )
+        .expect("PostgreSQL 选项应可解析");
+        assert_eq!(options.get_port(), 5432);
+        assert_eq!(options.get_username(), "");
+    }
+
+    #[test]
     fn should_bind_named_param_limit_rows_and_apply_calc_fields_on_sqlite() {
         let dir = temp_dir();
         let url = sqlite_url(
@@ -2045,7 +2309,7 @@ mod tests {
             .fetch_dataset(&source, &target, &params(&[("code", "missing")]))
             .expect("取数应成功");
         assert!(rows.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2060,7 +2324,7 @@ mod tests {
             .expect("取数应成功");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("empty"), Some(&json!(1)));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2078,7 +2342,7 @@ mod tests {
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].get("x"), Some(&json!(1)));
         assert_eq!(rows[MAX_ROWS - 1].get("x"), Some(&json!(MAX_ROWS as i64)));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2099,7 +2363,7 @@ mod tests {
             .expect_err("应超时");
         assert!(error.starts_with("数据库取数失败："), "{error}");
         assert!(error.contains("查询超时"), "{error}");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2140,7 +2404,7 @@ mod tests {
         };
         let error = test_connection(&h2).expect_err("H2 应拒绝");
         assert!(error.contains("不支持的 JDBC URL"), "{error}");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2168,9 +2432,9 @@ mod tests {
     #[test]
     fn should_fetch_json_rows_with_jpath_and_scalar_values() {
         let body = r#"{"items":[{"code":"A1","qty":3,"ok":true},{"code":"B2","nested":{"a":1}}],"meta":{"n":2},"scalars":[1,"x",null,true],"nil":null}"#.to_owned();
-        let url = spawn_http(200, body, Duration::ZERO);
+        let server = spawn_http(200, body, Duration::ZERO);
 
-        let rows = fetch_json(&url, "$.items[*]").expect("应成功");
+        let rows = fetch_json(server.url(), "$.items[*]").expect("应成功");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].get("code"), Some(&Value::String("A1".to_owned())));
         assert_eq!(rows[0].get("qty"), Some(&Value::String("3".to_owned())));
@@ -2180,11 +2444,11 @@ mod tests {
             Some(&Value::String("{\"a\":1}".to_owned()))
         );
 
-        let rows = fetch_json(&url, "$.meta").expect("应成功");
+        let rows = fetch_json(server.url(), "$.meta").expect("应成功");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("n"), Some(&Value::String("2".to_owned())));
 
-        let rows = fetch_json(&url, "$").expect("应成功");
+        let rows = fetch_json(server.url(), "$").expect("应成功");
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].get("items"),
@@ -2194,7 +2458,7 @@ mod tests {
             ))
         );
 
-        let rows = fetch_json(&url, "$.scalars").expect("应成功");
+        let rows = fetch_json(server.url(), "$.scalars").expect("应成功");
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].get("value"), Some(&Value::String("1".to_owned())));
         assert_eq!(rows[1].get("value"), Some(&Value::String("x".to_owned())));
@@ -2204,25 +2468,25 @@ mod tests {
             Some(&Value::String("true".to_owned()))
         );
 
-        let rows = fetch_json(&url, "$.items").expect("应成功");
+        let rows = fetch_json(server.url(), "$.items").expect("应成功");
         assert_eq!(rows.len(), 2);
-        let rows = fetch_json(&url, "$.nil").expect("应成功");
+        let rows = fetch_json(server.url(), "$.nil").expect("应成功");
         assert!(rows.is_empty());
     }
 
     #[test]
     fn should_report_json_jpath_errors_like_source() {
-        let url = spawn_http(200, r#"{"items":[],"scalar":1}"#.to_owned(), Duration::ZERO);
+        let server = spawn_http(200, r#"{"items":[],"scalar":1}"#.to_owned(), Duration::ZERO);
         assert_eq!(
-            fetch_json(&url, "items").expect_err("必须以 $ 开头"),
+            fetch_json(server.url(), "items").expect_err("必须以 $ 开头"),
             "jpath 必须以 $ 开头：items"
         );
         assert_eq!(
-            fetch_json(&url, "$.missing").expect_err("路径不存在"),
+            fetch_json(server.url(), "$.missing").expect_err("路径不存在"),
             "jpath 路径不存在：$.missing"
         );
         assert_eq!(
-            fetch_json(&url, "$.scalar[*]").expect_err("[*] 非数组"),
+            fetch_json(server.url(), "$.scalar[*]").expect_err("[*] 非数组"),
             "jpath [*] 只能作用于数组：$.scalar[*]"
         );
     }
@@ -2233,20 +2497,25 @@ mod tests {
         assert_eq!(error, "JSON URL 仅支持 http/https 协议");
         let error = fetch_json("not a url", "$").expect_err("格式非法");
         assert_eq!(error, "JSON URL 格式无效：not a url");
-        let error = fetch_json("http://", "$").expect_err("缺主机名");
-        assert_eq!(error, "JSON URL 缺少主机名：http://");
+        // Java URI 对裸 `http://` 抛 Expected authority → 源文案为格式无效。
+        let error = fetch_json("http://", "$").expect_err("裸 scheme 格式无效");
+        assert_eq!(error, "JSON URL 格式无效：http://");
+        let error = fetch_json("https://", "$").expect_err("裸 scheme 格式无效");
+        assert_eq!(error, "JSON URL 格式无效：https://");
+        let error = fetch_json("http://?x=1", "$").expect_err("空 authority 缺主机名");
+        assert_eq!(error, "JSON URL 缺少主机名：http://?x=1");
         let error = fetch_json("https:///path", "$").expect_err("空 authority");
         assert_eq!(error, "JSON URL 缺少主机名：https:///path");
         let error = fetch_json("ftp://example.com/x", "$").expect_err("协议非法");
         assert_eq!(error, "JSON URL 仅支持 http/https 协议");
 
-        let status_url = spawn_http(500, "oops".to_owned(), Duration::ZERO);
+        let status_server = spawn_http(500, "oops".to_owned(), Duration::ZERO);
         assert_eq!(
-            fetch_json(&status_url, "$").expect_err("500"),
+            fetch_json(status_server.url(), "$").expect_err("500"),
             "JSON 接口返回状态码：500"
         );
-        let invalid_url = spawn_http(200, "{bad".to_owned(), Duration::ZERO);
-        let error = fetch_json(&invalid_url, "$").expect_err("解析失败");
+        let invalid_server = spawn_http(200, "{bad".to_owned(), Duration::ZERO);
+        let error = fetch_json(invalid_server.url(), "$").expect_err("解析失败");
         assert!(error.starts_with("JSON 解析失败："), "{error}");
 
         let missing = PanelDataSource {
@@ -2269,7 +2538,7 @@ mod tests {
             items.push_str(&format!("{{\"qty\":{index}}}"));
         }
         items.push_str("]}");
-        let url = spawn_http(200, items, Duration::ZERO);
+        let server = spawn_http(200, items, Duration::ZERO);
         let fetcher = DefaultDatasetFetcher::new();
         let mut target = dataset("$.items[*]");
         target.calc_fields = vec![PanelField {
@@ -2281,7 +2550,7 @@ mod tests {
             .fetch_dataset(
                 &PanelDataSource {
                     r#type: Some("JSON_URL".to_owned()),
-                    json_url: Some(url),
+                    json_url: Some(server.url().to_owned()),
                     ..PanelDataSource::default()
                 },
                 &target,
@@ -2297,7 +2566,7 @@ mod tests {
 
     #[test]
     fn should_timeout_slow_json_request() {
-        let url = spawn_http(200, "{}".to_owned(), Duration::from_millis(500));
+        let server = spawn_http(200, "{}".to_owned(), Duration::from_millis(300));
         let fetcher = DefaultDatasetFetcher::with_timeouts(
             Duration::from_millis(100),
             Duration::from_secs(10),
@@ -2306,7 +2575,7 @@ mod tests {
             .fetch(
                 &PanelDataSource {
                     r#type: Some("JSON_URL".to_owned()),
-                    json_url: Some(url),
+                    json_url: Some(server.url().to_owned()),
                     ..PanelDataSource::default()
                 },
                 &dataset("$"),
@@ -2320,17 +2589,17 @@ mod tests {
 
     #[test]
     fn should_test_json_connection_with_get_only() {
-        let url = spawn_http(200, "{}".to_owned(), Duration::ZERO);
+        let server = spawn_http(200, "{}".to_owned(), Duration::ZERO);
         let source = PanelDataSource {
             r#type: Some("JSON_URL".to_owned()),
-            json_url: Some(url),
+            json_url: Some(server.url().to_owned()),
             ..PanelDataSource::default()
         };
         assert_eq!(test_connection(&source), Ok(()));
         let bad = spawn_http(404, String::new(), Duration::ZERO);
         let source = PanelDataSource {
             r#type: Some("JSON_URL".to_owned()),
-            json_url: Some(bad),
+            json_url: Some(bad.url().to_owned()),
             ..PanelDataSource::default()
         };
         assert_eq!(
@@ -2394,7 +2663,7 @@ mod tests {
             "Excel 工作表不存在：Nope"
         );
         assert_eq!(test_connection(&source), Ok(()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2428,7 +2697,7 @@ mod tests {
             "日期按单元格格式输出"
         );
         assert_eq!(rows[0].get("amount"), Some(&Value::String("3".to_owned())));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2452,7 +2721,7 @@ mod tests {
             .fetch_dataset(&invalid, &dataset(""), &HashMap::new())
             .expect_err("非法字符");
         assert!(error.starts_with("Excel "), "{error}");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2461,7 +2730,7 @@ mod tests {
         let path = dir.join("empty.xlsx");
         let mut workbook = rust_xlsxwriter::Workbook::new();
         if workbook.save(&path).is_err() {
-            let _ = std::fs::remove_dir_all(&dir);
+            let _ = fs::remove_dir_all(&dir);
             return;
         }
         let source = PanelDataSource {
@@ -2473,7 +2742,7 @@ mod tests {
             .fetch_dataset(&source, &dataset(""), &HashMap::new())
             .expect("空工作簿应可读取");
         assert!(rows.is_empty(), "空工作表不产生数据行");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2585,14 +2854,22 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "需要本地 MySQL：设置 OL_TEST_MYSQL_URL=jdbc:mysql://user:pass@host:3306/db"]
+    #[ignore = "需要本地 MySQL：设置 OL_TEST_MYSQL_URL=jdbc:mysql://host:3306/db、OL_TEST_MYSQL_USER、OL_TEST_MYSQL_PASSWORD"]
     fn should_fetch_rows_when_local_mysql_available() {
-        let Ok(url) = std::env::var("OL_TEST_MYSQL_URL") else {
+        let Ok(url) = env::var("OL_TEST_MYSQL_URL") else {
             return;
         };
+        // 凭据走数据源字段（与产品一致），不写进 URL，避免掩盖凭据丢失缺陷。
         let source = PanelDataSource {
             r#type: Some("DATABASE".to_owned()),
             jdbc_url: Some(url),
+            username: env::var("OL_TEST_MYSQL_USER")
+                .ok()
+                .filter(|value| !value.is_empty()),
+            password: env::var("OL_TEST_MYSQL_PASSWORD")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|password| obfuscate(&password)),
             ..PanelDataSource::default()
         };
         let rows = DefaultDatasetFetcher::new()
@@ -2602,14 +2879,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "需要本地 PostgreSQL：设置 OL_TEST_POSTGRES_URL=jdbc:postgresql://user:pass@host:5432/db"]
+    #[ignore = "需要本地 PostgreSQL：设置 OL_TEST_POSTGRES_URL=jdbc:postgresql://host:5432/db、OL_TEST_POSTGRES_USER、OL_TEST_POSTGRES_PASSWORD"]
     fn should_fetch_rows_when_local_postgres_available() {
-        let Ok(url) = std::env::var("OL_TEST_POSTGRES_URL") else {
+        let Ok(url) = env::var("OL_TEST_POSTGRES_URL") else {
             return;
         };
         let source = PanelDataSource {
             r#type: Some("DATABASE".to_owned()),
             jdbc_url: Some(url),
+            username: env::var("OL_TEST_POSTGRES_USER")
+                .ok()
+                .filter(|value| !value.is_empty()),
+            password: env::var("OL_TEST_POSTGRES_PASSWORD")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|password| obfuscate(&password)),
             ..PanelDataSource::default()
         };
         let rows = DefaultDatasetFetcher::new()

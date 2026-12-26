@@ -10,9 +10,11 @@
 //! 计算字段按声明顺序写回行内，后一个字段可引用前一个结果。
 
 use ol_core::javacompat::floatdec::java_double_to_string;
+use std::str;
+
 use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_print::expression::evaluate_expression;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use ol_core::print::model::PanelField;
 
@@ -31,7 +33,7 @@ fn is_arithmetic_char(ch: char) -> bool {
 ///
 /// 形参 `formula`：公式原文；
 /// 形参 `row`：当前行数据。
-fn substitute(formula: &str, row: &serde_json::Map<String, Value>) -> String {
+fn substitute(formula: &str, row: &Map<String, Value>) -> String {
     let mut result = String::with_capacity(formula.len());
     let mut rest = formula;
     while let Some(start) = rest.find("$P{") {
@@ -63,7 +65,7 @@ fn substitute(formula: &str, row: &serde_json::Map<String, Value>) -> String {
 ///
 /// 形参 `row`：当前行数据；
 /// 形参 `id`：变量标识（按 Java `String.trim` 去首尾空白后匹配）。
-fn string_value(row: &serde_json::Map<String, Value>, id: &str) -> String {
+fn string_value(row: &Map<String, Value>, id: &str) -> String {
     let key = java_trim(id);
     let direct = row.get(key);
     let value = direct.or_else(|| {
@@ -191,7 +193,7 @@ pub fn format_arithmetic(value: f64) -> Option<String> {
         plain.push('-');
     }
     if scale >= 0 {
-        plain.push_str(std::str::from_utf8(&digits).ok()?);
+        plain.push_str(str::from_utf8(&digits).ok()?);
         for _ in 0..scale {
             plain.push('0');
         }
@@ -199,18 +201,37 @@ pub fn format_arithmetic(value: f64) -> Option<String> {
         let point = length + scale;
         if point > 0 {
             let (integer, fraction) = digits.split_at(point as usize);
-            plain.push_str(std::str::from_utf8(integer).ok()?);
+            plain.push_str(str::from_utf8(integer).ok()?);
             plain.push('.');
-            plain.push_str(std::str::from_utf8(fraction).ok()?);
+            plain.push_str(str::from_utf8(fraction).ok()?);
         } else {
             plain.push_str("0.");
             for _ in 0..(-point) {
                 plain.push('0');
             }
-            plain.push_str(std::str::from_utf8(&digits).ok()?);
+            plain.push_str(str::from_utf8(&digits).ok()?);
         }
     }
     Some(plain)
+}
+
+/// 判定文本是否含 ASCII 数字且不含 Java 正则 `.` 的行终止符。
+///
+/// 对齐源 `trimmed.matches(".*\\d.*")`：`.*` 不跨 `\n`/`\r`/`\u0085`/`\u2028`/`\u2029`，
+/// 因此多行文本即使算术字符集通过也不进入 exp4j，而回退顶层 `+` 拼接。
+///
+/// 形参 `text`：已按 Java `String.trim` 去首尾空白的文本。
+fn has_digit_on_single_line(text: &str) -> bool {
+    let mut has_digit = false;
+    for ch in text.chars() {
+        if matches!(ch, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}') {
+            return false;
+        }
+        if ch.is_ascii_digit() {
+            has_digit = true;
+        }
+    }
+    has_digit
 }
 
 /// 对单个公式求值（不处理空公式语义）。
@@ -219,11 +240,11 @@ pub fn format_arithmetic(value: f64) -> Option<String> {
 ///
 /// 形参 `formula`：公式原文（空串得到空串）；
 /// 形参 `row`：当前行数据。
-pub fn evaluate_formula(formula: &str, row: &serde_json::Map<String, Value>) -> String {
+pub fn evaluate_formula(formula: &str, row: &Map<String, Value>) -> String {
     let substituted = substitute(formula, row);
     let trimmed = java_trim(&substituted);
     let pure_arithmetic =
-        trimmed.chars().all(is_arithmetic_char) && trimmed.chars().any(|ch| ch.is_ascii_digit());
+        trimmed.chars().all(is_arithmetic_char) && has_digit_on_single_line(trimmed);
     if pure_arithmetic && let Some(text) = evaluate_expression(trimmed).and_then(format_arithmetic)
     {
         return text;
@@ -238,7 +259,7 @@ pub fn evaluate_formula(formula: &str, row: &serde_json::Map<String, Value>) -> 
 ///
 /// 形参 `field`：计算字段（`id` 为引用名，`formula` 为公式）；
 /// 形参 `row`：当前行数据。
-pub fn evaluate_field(field: &PanelField, row: &serde_json::Map<String, Value>) -> String {
+pub fn evaluate_field(field: &PanelField, row: &Map<String, Value>) -> String {
     match field.formula.as_deref() {
         Some(formula) if !java_is_blank(formula) => evaluate_formula(formula, row),
         _ => field
@@ -256,7 +277,7 @@ pub fn evaluate_field(field: &PanelField, row: &serde_json::Map<String, Value>) 
 ///
 /// 形参 `calc_fields`：计算字段列表（按声明顺序）；
 /// 形参 `rows`：数据行（原地写回）。
-pub fn apply_calc_fields(calc_fields: &[PanelField], rows: &mut [serde_json::Map<String, Value>]) {
+pub fn apply_calc_fields(calc_fields: &[PanelField], rows: &mut [Map<String, Value>]) {
     for calc in calc_fields {
         let Some(id) = calc.id.as_deref() else {
             continue;
@@ -270,6 +291,8 @@ pub fn apply_calc_fields(calc_fields: &[PanelField], rows: &mut [serde_json::Map
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use ol_core::print::model::PanelField;
     use serde_json::{Map, Value, json};
 
@@ -319,7 +342,7 @@ mod tests {
             calc_field("double_qty", Some("$P{qty} * 2")),
             calc_field("plus_one", Some("$P{double_qty} + 1")),
         ];
-        apply_calc_fields(&fields, std::slice::from_mut(&mut data));
+        apply_calc_fields(&fields, slice::from_mut(&mut data));
         assert_eq!(data.get("double_qty"), Some(&Value::String("8".to_owned())));
         assert_eq!(data.get("plus_one"), Some(&Value::String("9".to_owned())));
     }
@@ -335,6 +358,23 @@ mod tests {
             evaluate_formula("100000000000000000000 * 10", &empty),
             "1000000000000000000000"
         );
+    }
+
+    #[test]
+    fn should_fall_back_to_concatenation_when_arithmetic_has_line_break() {
+        // 源 `.*\d.*` 的 `.` 不跨 Java 行终止符：多行算术不走 exp4j，按顶层 + 拼接。
+        let empty = Map::new();
+        assert_eq!(evaluate_formula("1 +\n2", &empty), "12");
+        assert_eq!(evaluate_formula("1 +\r2", &empty), "12");
+        assert_eq!(evaluate_formula("1 +\r\n2", &empty), "12");
+        // 非 ASCII 行终止符不在源 String.trim 的去除范围内，拼接结果保留原字符。
+        assert_eq!(evaluate_formula("1 +\u{0085}2", &empty), "1\u{0085}2");
+        assert_eq!(evaluate_formula("1 +\u{2028}2", &empty), "1\u{2028}2");
+        assert_eq!(evaluate_formula("1 +\u{2029}2", &empty), "1\u{2029}2");
+        // 垂直制表符不是 Java 行终止符，仍可进入 exp4j（空白分隔）。
+        assert_eq!(evaluate_formula("1 +\u{000B}2", &empty), "3");
+        // 首尾换行被 Java trim 去除，仍是单行算术。
+        assert_eq!(evaluate_formula("\n1 + 2\n", &empty), "3");
     }
 
     #[test]
@@ -447,7 +487,7 @@ mod tests {
                 calc_field("blank", Some("$P{qty}")),
                 calc_field("", Some("$P{qty}")),
             ],
-            std::slice::from_mut(&mut data),
+            slice::from_mut(&mut data),
         );
         assert_eq!(data.get("blank"), Some(&Value::String("2".to_owned())));
         assert_eq!(data.get(""), Some(&Value::String("2".to_owned())));

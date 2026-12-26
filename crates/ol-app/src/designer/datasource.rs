@@ -15,6 +15,7 @@ use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_core::print::model::{
     ModelParameter, PanelDataSource, PanelDataset, PanelField, PanelQueryParam,
 };
+use reqwest::Url;
 use uuid::Uuid;
 
 use super::data::{is_valid_identifier, source_type_label};
@@ -198,7 +199,7 @@ pub fn build_data_source(form: &DataSourceForm) -> PanelDataSource {
 ///
 /// 形参 `value`：待校验 URL。
 pub fn is_http_url(value: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(value) else {
+    let Ok(url) = Url::parse(value) else {
         return false;
     };
     if !matches!(url.scheme(), "http" | "https") {
@@ -787,8 +788,14 @@ fn join_list(values: Option<&[String]>) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::env;
+    use std::fs;
     use std::path::PathBuf;
+    use std::process;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use rusqlite::Connection;
 
     use ol_core::print::model::{
         ModelParameter, PanelDataSource, PanelDataset, PanelField, PanelQueryParam,
@@ -808,9 +815,9 @@ mod tests {
     fn temp_dir() -> PathBuf {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
+        env::temp_dir().join(format!(
             "ol-designer-datasource-{}-{sequence}",
-            std::process::id()
+            process::id()
         ))
     }
 
@@ -1301,10 +1308,7 @@ mod tests {
 
     #[test]
     fn should_expose_shared_identifier_type_labels_and_connection_watchdog() {
-        assert_eq!(
-            super::CONNECTION_TEST_TIMEOUT,
-            std::time::Duration::from_secs(10)
-        );
+        assert_eq!(super::CONNECTION_TEST_TIMEOUT, Duration::from_secs(10));
         assert_eq!(
             super::CONNECTION_TEST_TIMEOUT_MESSAGE,
             "连接测试超时（10s）"
@@ -1317,11 +1321,11 @@ mod tests {
     #[test]
     fn should_test_sqlite_connection_successfully() {
         let dir = temp_dir();
-        if let Err(error) = std::fs::create_dir_all(&dir) {
+        if let Err(error) = fs::create_dir_all(&dir) {
             panic!("创建临时目录失败：{error}");
         }
         let path = dir.join("data.db");
-        let connection = rusqlite::Connection::open(&path).expect("应可创建临时 SQLite 库");
+        let connection = Connection::open(&path).expect("应可创建临时 SQLite 库");
         connection
             .execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);")
             .expect("初始化表失败");
@@ -1343,6 +1347,6 @@ mod tests {
                 .test_connection()
                 .is_err_and(|message| message.contains("Excel"))
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

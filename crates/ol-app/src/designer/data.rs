@@ -213,7 +213,7 @@ pub enum DataTreeItem {
     },
     /// 新增数据源动作。
     AddSource,
-    /// 新增数据集动作。
+    /// 新增数据集动作（紧随对应数据源标题，源标题行的「+ 新增数据集」按钮）。
     AddDataset {
         /// 所属数据源下标。
         source_index: usize,
@@ -307,6 +307,7 @@ fn build_dataset_group(sources: &[PanelDataSource]) -> DataNode {
             source_index,
             name: text_or(source.name.as_deref(), UNNAMED_SOURCE),
         });
+        items.push(DataTreeItem::AddDataset { source_index });
         if source.datasets.is_empty() {
             items.push(DataTreeItem::Empty {
                 text: EMPTY_DATASETS,
@@ -976,6 +977,7 @@ mod tests {
 
     use ol_core::print::model::{
         ModelParameter, PanelDataSource, PanelDataset, PanelField, PanelQueryParam, PrintModel,
+        PrintPanel,
     };
 
     use super::super::context::{DesignerContext, DesignerSelection};
@@ -1153,7 +1155,7 @@ mod tests {
             .collect();
         assert_eq!(calc_ids, ["full_name", "c2"]);
 
-        let empty = ol_core::print::model::PrintPanel::default();
+        let empty = PrintPanel::default();
         assert!(all_fields(&empty).is_empty());
         assert!(all_calc_fields(&empty).is_empty());
     }
@@ -1169,7 +1171,7 @@ mod tests {
 
     #[test]
     fn should_initialize_null_data_lists_when_ensure_data_structures() {
-        let mut panel = ol_core::print::model::PrintPanel::default();
+        let mut panel = PrintPanel::default();
         assert_eq!(panel.datasource_list, None);
         ensure_data_structures(&mut panel);
         assert_eq!(panel.datasource_list, Some(Vec::new()));
@@ -1225,6 +1227,7 @@ mod tests {
                     source_index: 0,
                     name: "生产库".to_owned(),
                 },
+                DataTreeItem::AddDataset { source_index: 0 },
                 DataTreeItem::Dataset {
                     source_index: 0,
                     dataset_index: 0,
@@ -1384,6 +1387,7 @@ mod tests {
                     source_index: 0,
                     name: "未命名数据源".to_owned(),
                 },
+                DataTreeItem::AddDataset { source_index: 0 },
                 DataTreeItem::Empty {
                     text: EMPTY_DATASETS
                 },
@@ -1538,7 +1542,7 @@ mod tests {
 
     #[test]
     fn should_move_query_params_with_clamping() {
-        let mut panel = ol_core::print::model::PrintPanel::default();
+        let mut panel = PrintPanel::default();
         for id in ["a", "b", "c"] {
             add_query_param(
                 &mut panel,
