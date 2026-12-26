@@ -18,4 +18,6 @@ pub use registry::sniff;
 pub use xml::decode_xml;
 pub use xml::decode_xml_bytes;
 pub use xml::px_to_mm;
+pub use yaml::MAX_ALIASES;
+pub use yaml::count_alias_tokens;
 pub use yaml::decode_yaml;

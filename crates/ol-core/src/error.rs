@@ -181,6 +181,22 @@ impl ApiResult<()> {
     pub fn ok_unit() -> Self {
         Self::ok(())
     }
+
+    /// 以原始 int 错误码构造失败响应（`data` 恒为 `None`，序列化为 `null`）。
+    ///
+    /// 供打印等使用独立错误码（如 4001/2461/2462/5000）的场景使用，
+    /// 序列化仍输出 `success`、`code`、`message`、`data` 四字段。
+    ///
+    /// - `code`：业务错误码数值；
+    /// - `message`：用户可见错误消息，接受任意可转为 `String` 的文本。
+    pub fn fail_code(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
 }
 
 impl<T: Serialize> Serialize for ApiResult<T> {
@@ -261,6 +277,20 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ok).unwrap(),
             r#"{"success":true,"code":0,"message":"已保存","data":7}"#
+        );
+    }
+
+    #[test]
+    fn should_build_fail_code_with_four_fields() {
+        // 打印等使用 int 错误码的场景：失败响应仍输出 success/code/message/data 四字段。
+        let failed = ApiResult::<()>::fail_code(2461, "打印工具类型[99]未找到对应的打印提供者");
+        assert!(!failed.success);
+        assert_eq!(failed.code, 2461);
+        assert_eq!(failed.message, "打印工具类型[99]未找到对应的打印提供者");
+        assert_eq!(failed.data, None);
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            r#"{"success":false,"code":2461,"message":"打印工具类型[99]未找到对应的打印提供者","data":null}"#
         );
     }
 

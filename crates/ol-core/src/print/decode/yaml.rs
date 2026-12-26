@@ -10,7 +10,8 @@
 //! 资源约束：`serde_yaml` 在反序列化时展开别名且不限制别名数量，解析前先按 SnakeYAML
 //! 默认值预检码点上限与别名记号预算（近似扫描，差异登记于 P-80）。该预检只是尽力而为的
 //! DoS 缓解，不是安全保证：块标量等内容未精确建模可能漏计，普通/块标量中的 `*` 也可能
-//! 被多计而误拒合法模板；P3c 入口必须另行限制模板大小与别名数量。
+//! 被多计而误拒合法模板；P3c 入口复用公开的 [`MAX_ALIASES`]/[`count_alias_tokens`] 并
+//! 另行限制模板大小。
 
 use serde_yaml::Value as YamlValue;
 use tracing::warn;
@@ -21,7 +22,7 @@ use crate::print::model::PrintPanel;
 const MAX_CODE_POINTS: usize = 3_145_728;
 
 /// SnakeYAML `LoaderOptions.maxAliasesForCollections` 的默认别名上限。
-const MAX_ALIASES: usize = 50;
+pub const MAX_ALIASES: usize = 50;
 
 /// 解码 YAML 模板文本。
 ///
@@ -122,7 +123,7 @@ fn is_indicator_separator(next: Option<char>) -> bool {
 ///
 /// 形参 `text`：UTF-8 YAML 文本；
 /// 形参 `limit`：别名预算，计数超过该值即提前返回。
-fn count_alias_tokens(text: &str, limit: usize) -> usize {
+pub fn count_alias_tokens(text: &str, limit: usize) -> usize {
     let mut state = AliasScanState::Plain;
     let mut escaped = false;
     let mut previous: Option<char> = None;

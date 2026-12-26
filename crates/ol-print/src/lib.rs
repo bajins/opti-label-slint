@@ -16,6 +16,7 @@
 //! pdfium 动态绑定 PDF 光栅化与预览（两种坐标模式 + 首页光栅）。
 
 pub mod barcode;
+pub mod engine;
 pub mod expression;
 pub mod fonts;
 pub mod pdf;

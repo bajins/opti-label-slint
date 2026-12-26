@@ -9,12 +9,15 @@
 //! 设计意图：源实现对 `$P{}` 使用 `HashMap` 遍历，交叉占位符（值中含另一占位符）的结果依赖
 //! JVM 哈希顺序；Rust 钉死为「数据行原序 → 内置变量 → 系统参数」的确定性顺序，差异登记于
 //! `docs/parity/README.md`。占位符清理统一走 `javacompat::regex::java_replace_all`，不另写扫描。
+//! 行级时区：数据行存在 `requestTimeZone` 键时，六个日期内置变量按该时区的墙钟生成
+//! （Rust 以 `UTC`/`UTC±HH:MM` 字符串承载时区偏移，换算自 [`InstructionEnv::now`]）。
 
 use std::collections::HashMap;
 
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+use chrono::Duration;
 #[cfg(test)]
 use chrono::NaiveDate;
 use chrono::NaiveDateTime;
@@ -44,6 +47,9 @@ const DATASOURCE_CLEAN_PATTERN: &str = r"\$P\{[^}]+\}";
 
 /// `$T{}` 未匹配占位符清理正则（对齐源 `"\\$T\\{[^}]+\\}"`）。
 const TABLE_CLEAN_PATTERN: &str = r"\$T\{[^}]+\}";
+
+/// 数据行中承载行级时区的键（对齐源 `PrintModelUtil.REQUEST_TIME_ZONE`）。
+pub const REQUEST_TIME_ZONE_KEY: &str = "requestTimeZone";
 
 /// `Date` 值未配置 `timeFormat` 时的缺省模式，对齐源 `DEFAULT_DATETIME_PATTERN`。
 const DEFAULT_DATETIME_PATTERN: &str = "yyyy-MM-dd HH:mm:ss";
@@ -104,8 +110,9 @@ fn java_number_to_string(number: &serde_json::Number) -> String {
 ///
 /// 合并顺序：数据行副本（保持原键序）→ 内置变量覆盖（`Entry`、`currentPage`、`totalPage`、
 /// `Page X of Y`、`tableSort`、`Date/Time/Datetime/Year/Month/Day`，日期取自
-/// [`InstructionEnv::now`]）→ [`InstructionEnv::sys_params`] 最后覆盖。内置键若与数据行同名，
-/// 值被覆盖但键保留数据行中的原位置（`IndexMap` 原位更新语义）。
+/// [`InstructionEnv::now`] 并按数据行 `requestTimeZone` 换算）→ [`InstructionEnv::sys_params`]
+/// 最后覆盖。内置键若与数据行同名，值被覆盖但键保留数据行中的原位置（`IndexMap` 原位更新
+/// 语义）。数据行含 `requestTimeZone` 时该键原样保留，`$P{requestTimeZone}` 输出其字符串值。
 /// 随后按合并 Map 的插入顺序逐键把 `$P{key}` 字面量替换为格式化值（`null` → 空串），
 /// 最后清除所有未匹配的 `$P{...}`。
 ///
@@ -135,7 +142,8 @@ pub fn replace_datasource_parameters(
         Value::String(format!("Page {current_page} of {total_page}")),
     );
     merged.insert("tableSort".to_owned(), Value::from(table_sort));
-    for (key, value) in builtin_date_variables(env) {
+    let builtin_now = builtin_reference_time(data, env);
+    for (key, value) in builtin_date_variables(builtin_now) {
         merged.insert(key.to_owned(), Value::String(value));
     }
     // 系统参数线程级覆盖最后落地，优先于数据行与内置默认值。
@@ -299,12 +307,13 @@ pub fn resolve_text(
 ///
 /// 模式仅支持 [`crate::javacompat::datetime`] 覆盖的字母子集；不支持的模式回退为缺省格式
 /// 并告警（Java `DateTimeFormatter` 支持更完整的模式，差异登记 parity）。
-/// 入参时间已是经 `env` 注入的本地墙钟时间，`tz_offset_seconds` 当前不参与格式化（epoch
-/// 换算由调用方在构造 `now` 前完成）；该参数预留给 P3c 的行级时区（`requestTimeZone`）。
+/// 入参时间已是经调用方换算好的本地墙钟时间（行级时区由 [`builtin_reference_time`] 在
+/// 生成内置日期变量前完成换算），因此 `tz_offset_seconds` 不参与格式化，参数保留以兼容
+/// 既有签名。
 ///
 /// 形参 `value`：待格式化的本地日期时间；
 /// 形参 `time_format`：Java 风格模式串，`None` 或 Java 空白时使用缺省模式；
-/// 形参 `_tz_offset_seconds`：时区偏移秒数，预留给 P3c 行级时区，当前不使用（入参已是本地墙钟）。
+/// 形参 `_tz_offset_seconds`：时区偏移秒数，不参与格式化（入参已是目标时区墙钟）。
 pub fn format_date_for_param(
     value: NaiveDateTime,
     time_format: Option<&str>,
@@ -320,20 +329,91 @@ pub fn format_date_for_param(
     format_dt(value, DEFAULT_DATETIME_PATTERN).unwrap_or_default()
 }
 
-/// 构造六个日期内置变量（对齐源用墙钟生成的值；Rust 由 [`InstructionEnv::now`] 注入）。
+/// 计算内置日期变量使用的参考墙钟时间。
 ///
-/// 形参 `env`：提供本地时间的指令生成环境。
-fn builtin_date_variables(env: &InstructionEnv) -> [(&'static str, String); 6] {
+/// 对齐源 `AutoPrintUtil.replaceDatasourceParameterByData`：数据行存在非 null 的
+/// `requestTimeZone` 键时，六个日期内置变量按该时区的当前墙钟生成；否则使用本地墙钟。
+/// Rust 的行级时区是 `UTC`/`UTC±HH:MM` 字符串，而 [`InstructionEnv::now`] 已是
+/// `env.tz_offset_seconds` 偏移下的本地墙钟，因此换算为先取同一时刻再转到行级偏移：
+/// `env.now + (行偏移 - 本地偏移)`。行级偏移与服务器本地偏移一致时结果不变。
+/// `requestTimeZone` 只从数据行读取（系统参数覆盖在之后统一应用，不改变本次换算）；
+/// 非字符串或格式无法识别的值告警并回退本地墙钟。
+///
+/// 形参 `data`：原始数据行，可为 `None`；
+/// 形参 `env`：提供本地墙钟与本地偏移的指令生成环境。
+fn builtin_reference_time(data: Option<&PrintData>, env: &InstructionEnv) -> NaiveDateTime {
+    let Some(value) = data.and_then(|row| row.get(REQUEST_TIME_ZONE_KEY)) else {
+        return env.now;
+    };
+    if value.is_null() {
+        return env.now;
+    }
+    let Some(text) = value.as_str() else {
+        warn!("requestTimeZone 不是字符串，忽略行级时区: {value}");
+        return env.now;
+    };
+    let Some(offset_seconds) = parse_time_zone_offset(text) else {
+        warn!("requestTimeZone 格式无法识别，回退本地时区: {text}");
+        return env.now;
+    };
+    let delta = i64::from(offset_seconds) - i64::from(env.tz_offset_seconds);
+    let Some(duration) = Duration::try_seconds(delta) else {
+        warn!("requestTimeZone 偏移超出可表示范围: {text}");
+        return env.now;
+    };
+    match env.now.checked_add_signed(duration) {
+        Some(adjusted) => adjusted,
+        None => {
+            warn!("requestTimeZone 换算溢出，回退本地时区: {text}");
+            env.now
+        }
+    }
+}
+
+/// 解析 `UTC`/`UTC±HH:MM` 形式的行级时区偏移（秒）。
+///
+/// 零偏移写作 `UTC`；其它形如 `UTC+08:00`、`UTC-05:30`（两位小时与两位分钟）。
+/// 格式不合法返回 `None`。
+///
+/// 形参 `text`：行级时区字符串。
+fn parse_time_zone_offset(text: &str) -> Option<i32> {
+    let rest = text.strip_prefix("UTC")?;
+    if rest.is_empty() {
+        return Some(0);
+    }
+    let sign = match rest.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (hours_text, minutes_text) = rest[1..].split_once(':')?;
+    if hours_text.len() != 2 || minutes_text.len() != 2 {
+        return None;
+    }
+    if !hours_text.bytes().all(|byte| byte.is_ascii_digit())
+        || !minutes_text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours: i32 = hours_text.parse().ok()?;
+    let minutes: i32 = minutes_text.parse().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3600 + minutes * 60))
+}
+
+/// 构造六个日期内置变量（对齐源按墙钟生成的值；Rust 由 [`builtin_reference_time`] 注入）。
+///
+/// 形参 `now`：内置日期变量使用的墙钟时间。
+fn builtin_date_variables(now: NaiveDateTime) -> [(&'static str, String); 6] {
     [
-        ("Date", format_env_date(env.now, "yyyy-MM-dd")),
-        ("Time", format_env_date(env.now, "HH:mm:ss")),
-        (
-            "Datetime",
-            format_env_date(env.now, DEFAULT_DATETIME_PATTERN),
-        ),
-        ("Year", format_env_date(env.now, "yyyy")),
-        ("Month", format_env_date(env.now, "MM")),
-        ("Day", format_env_date(env.now, "dd")),
+        ("Date", format_env_date(now, "yyyy-MM-dd")),
+        ("Time", format_env_date(now, "HH:mm:ss")),
+        ("Datetime", format_env_date(now, DEFAULT_DATETIME_PATTERN)),
+        ("Year", format_env_date(now, "yyyy")),
+        ("Month", format_env_date(now, "MM")),
+        ("Day", format_env_date(now, "dd")),
     ]
 }
 
@@ -552,7 +632,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use chrono::NaiveDate;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::{
         PrintData, clean_text_entity, fixed_env, format_date_for_param, is_dynamic_classify,
@@ -1084,6 +1164,89 @@ mod tests {
         assert_eq!(
             replace_datasource_parameters("$P{a}|$P{z}", Some(&row), None, 1, 1, 1, &env),
             "A|"
+        );
+    }
+
+    #[test]
+    fn should_apply_row_time_zone_to_builtin_date_variables() {
+        // 固定环境：本地墙钟 2026-01-02 03:04:05，服务器本地偏移东八区。
+        let env = fixed_env();
+
+        // 行级时区与服务器本地偏移一致：内置日期变量仍等于 env.now，占位符输出该字符串。
+        let row = data(vec![("requestTimeZone", json!("UTC+08:00"))]);
+        assert_eq!(
+            replace_datasource_parameters(
+                "$P{requestTimeZone}|$P{Date}|$P{Time}|$P{Datetime}|$P{Year}/$P{Month}/$P{Day}",
+                Some(&row),
+                None,
+                1,
+                1,
+                1,
+                &env,
+            ),
+            "UTC+08:00|2026-01-02|03:04:05|2026-01-02 03:04:05|2026/01/02"
+        );
+
+        // 行级时区 UTC：东八区墙钟 2026-01-02 03:04:05 的同一时刻在 UTC 为 2026-01-01 19:04:05。
+        let row = data(vec![("requestTimeZone", json!("UTC"))]);
+        assert_eq!(
+            replace_datasource_parameters(
+                "$P{Date}|$P{Time}|$P{Datetime}|$P{Year}/$P{Month}/$P{Day}",
+                Some(&row),
+                None,
+                1,
+                1,
+                1,
+                &env,
+            ),
+            "2026-01-01|19:04:05|2026-01-01 19:04:05|2026/01/01"
+        );
+
+        // 行级时区 UTC-05:30：UTC 19:04:05 再减 5.5 小时 → 2026-01-01 13:34:05。
+        let row = data(vec![("requestTimeZone", json!("UTC-05:30"))]);
+        assert_eq!(
+            replace_datasource_parameters(
+                "$P{Datetime}|$P{requestTimeZone}",
+                Some(&row),
+                None,
+                1,
+                1,
+                1,
+                &env,
+            ),
+            "2026-01-01 13:34:05|UTC-05:30"
+        );
+
+        // 键缺失、null 或非法形态（非字符串/非 UTC±HH:MM）：回退 env.now。
+        for row in [
+            data(vec![]),
+            data(vec![("requestTimeZone", Value::Null)]),
+            data(vec![("requestTimeZone", json!("Asia/Shanghai"))]),
+            data(vec![("requestTimeZone", json!(8))]),
+        ] {
+            assert_eq!(
+                replace_datasource_parameters("$P{Datetime}", Some(&row), None, 1, 1, 1, &env),
+                "2026-01-02 03:04:05"
+            );
+        }
+
+        // 系统参数覆盖仍优先于行级时区生成的日期内置变量。
+        let mut env_overlay = fixed_env();
+        env_overlay
+            .sys_params
+            .insert("Date".to_owned(), "1999-12-31".to_owned());
+        let row = data(vec![("requestTimeZone", json!("UTC"))]);
+        assert_eq!(
+            replace_datasource_parameters(
+                "$P{Date}|$P{Time}",
+                Some(&row),
+                None,
+                1,
+                1,
+                1,
+                &env_overlay,
+            ),
+            "1999-12-31|19:04:05"
         );
     }
 }

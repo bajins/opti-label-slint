@@ -18,11 +18,13 @@ printpdf = { workspace = true }
 lopdf = { workspace = true }
 pdfium-render = { workspace = true }
 resvg = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 sha2 = { workspace = true }
-base64 = { workspace = true }
 
 [lints]
 workspace = true
