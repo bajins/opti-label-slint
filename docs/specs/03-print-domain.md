@@ -199,7 +199,7 @@ WebSocket `/ws/print`：入站 `{"action":"..."}`（非 JSON/无 action 忽略�
 
 **五区布局**：Top 工具栏；Left TabPane(「控件」/「图层」) 固定 218px；Center 画布 + 底部状态栏；Right TabPane(「属性」/「数据」) 固定 240px；默认 1100×640，默认纸 60×50mm，无纸自动加 paper。状态单一事实源 DesignerContext（panel/models/paper/selection/clipboard/zoom，撤销栈）。
 
-**画布交互**：`MM_TO_PX=96/25.4`；zoom∈[0.2,5.0]（Ctrl+滚轮 ×1.1/0.9，状态栏按钮）；网格步长 `gridSize>0?gridSize:5mm`，标尺 1mm 小/5mm 中/10mm 大；纸张可拖动（resize handle，最小 10mm），组件 8 向缩放最小尺寸 2mm（源 SelectionOverlay）；单击选中、toggleSelection 多选、空白拖拽橡皮筋框选（阈值 3px，相交即选）；拖拽单/组按视觉包围盒(旋转 90/270 交换宽高)钳制纸张，吸附阈值 10px（换算 mm），吸附目标=纸张四边+其它组件四边（每轴 4 组候选），显示参考线+光标标记（1s 后清除）；旋转组件用枢轴偏移反解整数坐标；缩放（resize）实时写回模型并回调几何变化。状态栏：缩放百分比/光标坐标/选中信息+缩放控件。
+**画布交互**：`MM_TO_PX=96/25.4`；zoom∈[0.2,5.0]（Ctrl+滚轮 ×1.1/0.9，状态栏按钮）；网格步长 `gridSize>0?gridSize:5mm`，标尺 1mm 小/5mm 中/10mm 大；纸张可拖动（resize handle，最小 10mm），组件 8 向缩放最小尺寸 2mm（源 SelectionOverlay）；单击选中、toggleSelection 多选、空白拖拽橡皮筋框选（阈值 3px，相交即选）；拖拽单/组按视觉包围盒(旋转 90/270 交换宽高)钳制纸张，吸附阈值 10px（换算 mm），吸附目标=纸张四边+其它组件四边（每轴 4 组候选），显示参考线+光标标记（1s 后清除）；旋转组件用枢轴偏移反解整数坐标；拖拽/缩放/纸张拖动在画布交互状态机内实时预览、鼠标释放时一次提交（一次手势一个撤销项；纸张拖动/缩放按源不入撤销栈）。状态栏：缩放百分比/光标坐标/选中信息+缩放控件。
 
 **工具栏**：撤销/重做、复制/粘贴/删除；对齐 左/中/右/顶/垂中/底/等宽/等高（以末位选中为焦点，纸张不参与，<2 不操作）；文本组：加粗/斜体/下划线、字体下拉(`SimSun,SimHei,KaiTi,Microsoft YaHei,Arial,Consolas`)、字号(6-48,步长2)、颜色、水平左/中/右、垂直顶/中/底（仅对 text/varText 焦点）；层级：置顶/上移/下移/置底。**快捷键**：Ctrl+Z/Y、Ctrl+C/V、Ctrl+D(原位复制不改剪贴板)、Delete、Esc(取消选中)、方向键微移 1mm / Shift 5mm；焦点在 TextInputControl/ComboBoxBase 内跳过。
 

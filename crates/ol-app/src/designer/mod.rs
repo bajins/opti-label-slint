@@ -1,12 +1,17 @@
 //! 打印模板设计器纯逻辑层。
 //!
-//! 本模块承载设计器与界面无关的判定：模板加载/保存 round-trip、旧词汇迁移与
-//! 工具箱控件的默认几何/内容。后续画布、属性、数据与详情页任务只消费这里的接口，
-//! Slint 视图不直接拼装或改写打印模型 JSON。
+//! 本模块承载设计器与界面无关的判定：模板加载/保存 round-trip、旧词汇迁移、
+//! 工具箱控件默认值、几何/命中/吸附、命令与撤销栈、设计器状态中枢与变更通知、
+//! 画布交互状态机（预览与释放一次提交）、快捷键映射与状态栏文本。后续画布渲染、
+//! 属性、数据与详情页任务只消费这里的接口，Slint 视图不直接拼装或改写打印模型 JSON。
 
+pub mod canvas;
 pub mod commands;
+pub mod context;
 pub mod geometry;
 pub mod history;
 pub mod model;
+pub mod shortcuts;
 pub mod snap;
+pub mod status;
 pub mod toolbox;

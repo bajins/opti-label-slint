@@ -1,11 +1,15 @@
 //! 设计器撤销/重做历史：文档快照、编辑事务与栈上限。
 //!
 //! 核心逻辑：一次编辑事务在修改前捕获 [`DesignerDoc`] 的完整快照——面板 JSON
-//! （模型列表与组件字段）、纸张 JSON 与选中下标；事务结束按面板/纸张 JSON 是否变化
-//! 决定是否入栈，纯选中变化不产生撤销项。撤销/重做把当前状态压入对侧栈并恢复目标
-//! 快照；撤销栈同时受步数与近似字节数双上限约束，超限淘汰最旧快照。
+//! （模型列表与组件字段）、纸张 JSON、选中下标与「纸张是否选中」标志；事务结束按
+//! 面板/纸张 JSON 是否变化决定是否入栈，纯选中变化不产生撤销项。撤销/重做把当前状态
+//! 压入对侧栈并恢复目标快照；撤销栈同时受步数与近似字节数双上限约束，超限淘汰最旧快照。
 //!
-//! 设计意图：历史只持有可序列化的文档与选中下标，不保留业务对象引用；恢复时反序列化
+//! 纸张选中标志由 [`UndoStack::set_paper_selected`] 在每次事务前写入：命令层只持有组件
+//! 下标选中集，纸张选中态属于设计器上下文，栈负责在捕获快照时把该标志一并固化，
+//! 撤销/重做时通过 [`RestoreOutcome`] 交还调用方（对齐源快照以 -1 哨兵记录纸张）。
+//!
+//! 设计意图：历史只持有可序列化的文档与选中状态，不保留业务对象引用；恢复时反序列化
 //! 出全新模型，撤销后的旧对象不会被继续修改。快照字节数沿用源设计器的 Java
 //! `String.length()` 口径（UTF-16 码元数），保证大图模板的淘汰阈值与源一致。
 
@@ -29,7 +33,7 @@ const SNAPSHOT_SERIALIZE_PREFIX: &str = "编辑快照序列化失败：";
 /// 编辑快照恢复失败提示前缀（内部诊断，不直接展示）。
 const SNAPSHOT_RESTORE_PREFIX: &str = "编辑快照恢复失败：";
 
-/// 不可变编辑快照：面板 JSON（含模型列表镜像）、纸张 JSON 与选中下标。
+/// 不可变编辑快照：面板 JSON（含模型列表镜像）、纸张 JSON、选中下标与纸张选中标志。
 ///
 /// 面板 JSON 以 [`DesignerDoc::models`] 重建 `modelList` 后序列化，避免文档内镜像滞后；
 /// 纸张单独序列化，恢复时与面板、组件列表一起反序列化为全新对象。
@@ -41,14 +45,29 @@ pub struct Snapshot {
     paper_json: String,
     /// 选中组件下标（按选择顺序，仅保留捕获时有效的下标）。
     selection: Vec<usize>,
+    /// 捕获时纸张是否处于选中态（对齐源快照的 -1 哨兵记录）。
+    paper_selected: bool,
 }
 
 impl Snapshot {
-    /// 捕获文档与选中集的完整快照。
+    /// 捕获文档与选中集的完整快照（纸张视为未选中）。
     ///
     /// 形参 `doc`：待捕获的设计器文档；
     /// 形参 `selection`：当前选中集（纸张不在其中）。
     pub fn capture(doc: &DesignerDoc, selection: &Selection) -> Result<Self, AppError> {
+        Self::capture_with_paper(doc, selection, false)
+    }
+
+    /// 捕获文档与选中集的完整快照，并记录纸张选中态。
+    ///
+    /// 形参 `doc`：待捕获的设计器文档；
+    /// 形参 `selection`：当前选中集（纸张不在其中）；
+    /// 形参 `paper_selected`：当前是否选中纸张。
+    pub fn capture_with_paper(
+        doc: &DesignerDoc,
+        selection: &Selection,
+        paper_selected: bool,
+    ) -> Result<Self, AppError> {
         let mut panel = doc.panel.clone();
         // 面板的 modelList 是模型列表镜像：快照以 doc.models 为准重建，避免历史镜像滞后。
         panel.model_list = Some(doc.models.clone());
@@ -66,6 +85,7 @@ impl Snapshot {
             panel_json,
             paper_json,
             selection,
+            paper_selected,
         })
     }
 
@@ -82,6 +102,11 @@ impl Snapshot {
     /// 返回捕获的选中下标。
     pub fn selection(&self) -> &[usize] {
         &self.selection
+    }
+
+    /// 返回捕获时纸张是否处于选中态。
+    pub fn paper_selected(&self) -> bool {
+        self.paper_selected
     }
 
     /// 返回快照近似字节数：两份 JSON 的 UTF-16 码元数之和（源 `String.length()` 口径）。
@@ -115,6 +140,15 @@ impl Snapshot {
     }
 }
 
+/// 撤销/重做恢复结果：是否执行 + 恢复快照记录的纸张选中态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreOutcome {
+    /// 是否实际执行了撤销/重做（栈为空时为 false）。
+    pub changed: bool,
+    /// 恢复快照中纸张是否处于选中态。
+    pub paper_selected: bool,
+}
+
 /// 撤销/重做栈：撤销栈按步数与近似字节双上限淘汰最旧快照，重做栈在编辑后清空。
 #[derive(Debug, Clone)]
 pub struct UndoStack {
@@ -128,6 +162,8 @@ pub struct UndoStack {
     max_steps: usize,
     /// 撤销栈最大近似字节数。
     max_bytes: usize,
+    /// 下一次事务捕获快照时的纸张选中态（由设计器上下文在每次事务前写入）。
+    paper_selected: bool,
 }
 
 impl UndoStack {
@@ -147,7 +183,23 @@ impl UndoStack {
             bytes: 0,
             max_steps,
             max_bytes,
+            paper_selected: false,
         }
+    }
+
+    /// 设置当前纸张选中态：后续编辑事务与撤销/重做压栈的快照都会记录该标志。
+    ///
+    /// 命令层只持有组件下标选中集，纸张选中态属于设计器上下文；上下文必须在每次
+    /// 可能产生快照的操作前调用本方法同步当前值。
+    ///
+    /// 形参 `paper_selected`：当前是否选中纸张。
+    pub fn set_paper_selected(&mut self, paper_selected: bool) {
+        self.paper_selected = paper_selected;
+    }
+
+    /// 返回最近一次同步的纸张选中态（撤销/重做恢复后更新为快照值）。
+    pub fn paper_selected(&self) -> bool {
+        self.paper_selected
     }
 
     /// 判断是否可撤销。
@@ -203,16 +255,7 @@ impl UndoStack {
         doc: &mut DesignerDoc,
         selection: &mut Selection,
     ) -> Result<bool, AppError> {
-        let Some(target) = self.undo.back().cloned() else {
-            return Ok(false);
-        };
-        let current = Snapshot::capture(doc, selection)?;
-        target.restore(doc, selection)?;
-        if let Some(popped) = self.undo.pop_back() {
-            self.bytes = self.bytes.saturating_sub(popped.byte_size());
-        }
-        self.redo.push(current);
-        Ok(true)
+        Ok(self.undo_restore(doc, selection)?.changed)
     }
 
     /// 重做一步：当前状态压入撤销栈并恢复重做栈顶快照。
@@ -226,15 +269,62 @@ impl UndoStack {
         doc: &mut DesignerDoc,
         selection: &mut Selection,
     ) -> Result<bool, AppError> {
-        let Some(target) = self.redo.last().cloned() else {
-            return Ok(false);
+        Ok(self.redo_restore(doc, selection)?.changed)
+    }
+
+    /// 撤销一步并交还恢复快照的纸张选中态。
+    ///
+    /// 形参 `doc`：恢复目标文档；
+    /// 形参 `selection`：恢复目标选中集（组件下标）。
+    pub fn undo_restore(
+        &mut self,
+        doc: &mut DesignerDoc,
+        selection: &mut Selection,
+    ) -> Result<RestoreOutcome, AppError> {
+        let Some(target) = self.undo.back().cloned() else {
+            return Ok(RestoreOutcome {
+                changed: false,
+                paper_selected: self.paper_selected,
+            });
         };
-        let current = Snapshot::capture(doc, selection)?;
+        let current = Snapshot::capture_with_paper(doc, selection, self.paper_selected)?;
+        target.restore(doc, selection)?;
+        if let Some(popped) = self.undo.pop_back() {
+            self.bytes = self.bytes.saturating_sub(popped.byte_size());
+        }
+        self.redo.push(current);
+        self.paper_selected = target.paper_selected;
+        Ok(RestoreOutcome {
+            changed: true,
+            paper_selected: target.paper_selected,
+        })
+    }
+
+    /// 重做一步并交还恢复快照的纸张选中态。
+    ///
+    /// 形参 `doc`：恢复目标文档；
+    /// 形参 `selection`：恢复目标选中集（组件下标）。
+    pub fn redo_restore(
+        &mut self,
+        doc: &mut DesignerDoc,
+        selection: &mut Selection,
+    ) -> Result<RestoreOutcome, AppError> {
+        let Some(target) = self.redo.last().cloned() else {
+            return Ok(RestoreOutcome {
+                changed: false,
+                paper_selected: self.paper_selected,
+            });
+        };
+        let current = Snapshot::capture_with_paper(doc, selection, self.paper_selected)?;
         target.restore(doc, selection)?;
         let _ = self.redo.pop();
         self.bytes = self.bytes.saturating_add(current.byte_size());
         self.undo.push_back(current);
-        Ok(true)
+        self.paper_selected = target.paper_selected;
+        Ok(RestoreOutcome {
+            changed: true,
+            paper_selected: target.paper_selected,
+        })
     }
 
     /// 按双上限淘汰最旧快照；单份快照已超限时同样被淘汰。
@@ -257,7 +347,8 @@ impl Default for UndoStack {
 /// 在编辑事务中执行动作：先捕获快照，动作成功且文档变化时压入撤销栈并返回 `true`。
 ///
 /// 纯选中变化不产生撤销项；动作返回错误时不压栈、错误向上透传（文档由动作自身负责，
-/// 命令层保证所有可失败步骤都在修改之前完成）。
+/// 命令层保证所有可失败步骤都在修改之前完成）。快照记录栈上同步的纸张选中态，
+/// 调用方需在事务前通过 [`UndoStack::set_paper_selected`] 写入当前值。
 ///
 /// 形参 `doc`：待编辑的设计器文档；
 /// 形参 `selection`：待编辑的选中集；
@@ -272,11 +363,11 @@ pub fn run_edit<F>(
 where
     F: FnOnce(&mut DesignerDoc, &mut Selection) -> Result<(), AppError>,
 {
-    let before = Snapshot::capture(doc, selection)?;
+    let before = Snapshot::capture_with_paper(doc, selection, stack.paper_selected)?;
     edit(doc, selection)?;
     // 面板模型列表镜像同步：命令直接改写 models，事务结束时统一回写面板副本。
     doc.panel.model_list = Some(doc.models.clone());
-    let after = Snapshot::capture(doc, selection)?;
+    let after = Snapshot::capture_with_paper(doc, selection, stack.paper_selected)?;
     if before.same_document(&after) {
         return Ok(false);
     }
@@ -670,5 +761,72 @@ mod tests {
             Some(&doc.models[..]),
             "撤销恢复的面板模型列表与组件列表保持镜像"
         );
+    }
+
+    #[test]
+    fn should_record_paper_selection_flag_in_snapshot() {
+        let doc = doc_with(vec![text("A")], 60, 40);
+        let selection = select(&[0], 1);
+
+        let plain = Snapshot::capture(&doc, &selection).expect("快照应成功");
+        assert!(!plain.paper_selected(), "默认快照不选中纸张");
+
+        let paper = Snapshot::capture_with_paper(&doc, &selection, true).expect("快照应成功");
+        assert!(paper.paper_selected());
+        assert_eq!(paper.selection(), &[0]);
+    }
+
+    #[test]
+    fn should_restore_paper_selection_flag_through_undo_and_redo() {
+        let mut doc = doc_with(vec![text("A")], 60, 40);
+        // 纸张选中时组件选中集为空（设计器选中模型二者互斥）。
+        let mut selection = Selection::new();
+        let mut stack = UndoStack::new();
+
+        // 编辑开始时纸张处于选中态（源以 -1 哨兵记录）。
+        stack.set_paper_selected(true);
+        run_edit(&mut doc, &mut selection, &mut stack, |doc, _| {
+            doc.models[0].left = 5;
+            Ok(())
+        })
+        .expect("编辑应成功");
+        assert!(stack.paper_selected());
+        assert_eq!(stack.undo_len(), 1);
+
+        // 编辑后用户改选组件：撤销应恢复编辑前的纸张选中态。
+        selection.select_only(0, 1);
+        stack.set_paper_selected(false);
+        let outcome = stack
+            .undo_restore(&mut doc, &mut selection)
+            .expect("撤销应成功");
+        assert!(outcome.changed);
+        assert!(outcome.paper_selected, "撤销恢复纸张选中");
+        assert!(selection.is_empty(), "纸张选中时组件选中集为空");
+        assert!(stack.paper_selected());
+
+        // 重做按撤销时的当前状态（组件[0]选中）压栈，恢复编辑后的组件选中且纸张标志为 false。
+        let outcome = stack
+            .redo_restore(&mut doc, &mut selection)
+            .expect("重做应成功");
+        assert!(outcome.changed);
+        assert!(!outcome.paper_selected);
+        assert_eq!(selection.indices(), &[0]);
+        assert!(!stack.paper_selected());
+    }
+
+    #[test]
+    fn should_keep_default_bool_undo_api_while_reporting_paper_flag() {
+        let mut doc = doc_with(vec![text("A")], 60, 40);
+        let mut selection = select(&[0], 1);
+        let mut stack = UndoStack::new();
+
+        run_edit(&mut doc, &mut selection, &mut stack, |doc, _| {
+            doc.models[0].left = 5;
+            Ok(())
+        })
+        .expect("编辑应成功");
+        assert!(stack.undo(&mut doc, &mut selection).expect("撤销应成功"));
+        assert!(stack.redo(&mut doc, &mut selection).expect("重做应成功"));
+        assert!(!stack.paper_selected(), "默认撤销/重做保持未选中纸张");
     }
 }

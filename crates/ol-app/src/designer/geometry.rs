@@ -376,9 +376,46 @@ fn clamp_model_axis(
 /// 形参 `paper_w`：纸张宽度（毫米）；
 /// 形参 `paper_h`：纸张高度（毫米）。
 pub fn clamp_to_paper(model: &mut PrintModel, paper_w: f32, paper_h: f32) {
-    let metrics = visual_metrics(model.width, model.height, model.rotate);
-    model.left = clamp_model_axis(model.left as f32, paper_w, metrics.width, metrics.offset_x);
-    model.top = clamp_model_axis(model.top as f32, paper_h, metrics.height, metrics.offset_y);
+    let (left, top) = clamp_model_at(
+        model.left as f32,
+        model.top as f32,
+        model.width,
+        model.height,
+        model.rotate,
+        paper_w,
+        paper_h,
+    );
+    model.left = left;
+    model.top = top;
+}
+
+/// 按视觉盒把任意小数落点钳制为模型整数坐标（拖拽预览与落位共用）。
+///
+/// 与 [`clamp_to_paper`] 同一算法，但接受拖拽中的小数落点：先按视觉盒可行区间
+/// `[ceil(-枢轴偏移), floor(纸张尺寸-视觉尺寸-枢轴偏移)]` 钳制，再按 Java `Math.round`
+/// 取整；区间为空（组件比纸张大）时贴左/上。非有限落点按 0 处理。
+///
+/// 形参 `left_mm`：期望的模型 left（毫米，可为小数）；
+/// 形参 `top_mm`：期望的模型 top（毫米，可为小数）；
+/// 形参 `width`：模型宽（毫米）；
+/// 形参 `height`：模型高（毫米）；
+/// 形参 `rotate`：旋转角（度）；
+/// 形参 `paper_w`：纸张宽度（毫米）；
+/// 形参 `paper_h`：纸张高度（毫米）。
+pub fn clamp_model_at(
+    left_mm: f32,
+    top_mm: f32,
+    width: i32,
+    height: i32,
+    rotate: i32,
+    paper_w: f32,
+    paper_h: f32,
+) -> (i32, i32) {
+    let metrics = visual_metrics(width, height, rotate);
+    (
+        clamp_model_axis(left_mm, paper_w, metrics.width, metrics.offset_x),
+        clamp_model_axis(top_mm, paper_h, metrics.height, metrics.offset_y),
+    )
 }
 
 /// 组位移整数步进钳制：取 `[ceil(-组左缘), floor(纸张尺寸-组右缘)]` 内最接近的整数。
@@ -388,7 +425,7 @@ pub fn clamp_to_paper(model: &mut PrintModel, paper_w: f32, paper_h: f32) {
 /// 形参 `step`：期望步进（毫米）；
 /// 形参 `min_step_mm`：可行步进下界（毫米）；
 /// 形参 `max_step_mm`：可行步进上界（毫米）。
-fn clamp_group_step(step: i32, min_step_mm: f32, max_step_mm: f32) -> i32 {
+pub fn clamp_group_step(step: i32, min_step_mm: f32, max_step_mm: f32) -> i32 {
     let min_step = min_step_mm.ceil() as i32;
     let max_step = max_step_mm.floor() as i32;
     // 与 Java Math.max(min, Math.min(max, step)) 等价。
@@ -707,10 +744,10 @@ mod tests {
     use super::{
         Bounds, DEFAULT_GRID_STEP_MM, Handle, MARQUEE_THRESHOLD_PX, MIN_SIZE_MM, MM_TO_PX,
         PAPER_MIN_SIZE_MM, RulerTickType, ZOOM_MAX, ZOOM_MIN, ZOOM_OUT_STEP, ZOOM_STEP,
-        canvas_to_paper_mm, clamp_to_paper, exceeds_drag_threshold, grid_step_mm, group_bounds,
-        hit_test, is_quarter_turn, marquee_indices, mm_to_px, move_models, paper_to_canvas_px,
-        px_to_mm, resize_model, rotate_model, ruler_tick_type, ruler_ticks, visible_mm_range,
-        visual_bounds, visual_bounds_at, visual_metrics,
+        canvas_to_paper_mm, clamp_model_at, clamp_to_paper, exceeds_drag_threshold, grid_step_mm,
+        group_bounds, hit_test, is_quarter_turn, marquee_indices, mm_to_px, move_models,
+        paper_to_canvas_px, px_to_mm, resize_model, rotate_model, ruler_tick_type, ruler_ticks,
+        visible_mm_range, visual_bounds, visual_bounds_at, visual_metrics,
     };
 
     /// 毫米/像素断言容差。
@@ -913,6 +950,33 @@ mod tests {
         let mut model = component(10, 10, 30, 10);
         clamp_to_paper(&mut model, 60.0, 40.0);
         assert_eq!((model.left, model.top), (10, 10));
+    }
+
+    #[test]
+    fn should_clamp_fractional_drag_landing_by_visual_box() {
+        // 非四分之一转：可行区间 [0, 纸宽-组件宽]，按 Math.round 取整。
+        assert_eq!(clamp_model_at(49.6, 30.4, 10, 10, 0, 60.0, 40.0), (50, 30));
+        assert_eq!(clamp_model_at(-0.4, -0.4, 10, 10, 0, 60.0, 40.0), (0, 0));
+        assert_eq!(
+            clamp_model_at(100.0, 100.0, 10, 10, 0, 60.0, 40.0),
+            (50, 30)
+        );
+        // 四分之一转：按枢轴偏移反解模型区间，先钳制后取整。
+        assert_eq!(
+            clamp_model_at(-9.6, 0.0, 30, 10, 90, 60.0, 40.0),
+            (-10, 10),
+            "视觉盒贴纸张左上"
+        );
+        assert_eq!(
+            clamp_model_at(40.6, 100.0, 30, 10, 90, 60.0, 40.0),
+            (40, 20),
+            "视觉盒贴纸张右下"
+        );
+        // NaN 落点按 0 处理；+Infinity 被区间上界钳制，不产生 NaN。
+        assert_eq!(
+            clamp_model_at(f32::NAN, f32::INFINITY, 10, 10, 0, 60.0, 40.0),
+            (0, 30)
+        );
     }
 
     #[test]
