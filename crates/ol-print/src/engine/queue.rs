@@ -293,16 +293,24 @@ where
                 if !is_retryable(&error) {
                     return Err(error);
                 }
-                warn!(
-                    attempt,
-                    max_attempts,
-                    error = %error,
-                    "打印调用失败，退避后重试"
-                );
-                last_error = Some(error);
+                // 最后一次尝试没有后续退避，按「重试耗尽」记录，避免误导日志。
                 if attempt < max_attempts {
+                    warn!(
+                        attempt,
+                        max_attempts,
+                        error = %error,
+                        "打印调用失败，退避后重试"
+                    );
                     thread::sleep(backoff_delay(config.initial_backoff, attempt));
+                } else {
+                    warn!(
+                        attempt,
+                        max_attempts,
+                        error = %error,
+                        "打印调用失败，重试耗尽"
+                    );
                 }
+                last_error = Some(error);
             }
         }
     }
