@@ -32,7 +32,9 @@ import java.util.TimeZone;
  * {@link AnnotationConfigApplicationContext} 获取，与源应用注入的 ObjectMapper 使用同一套默认
  * 特性（关闭 {@code WRITE_DATES_AS_TIMESTAMPS}、忽略未知属性、保留 null 字段、UTC 时区）。
  * </p>
- * <p>参数：{@code <outDir>}。输出目录由脚本指向 %TEMP% 或仓库 wire fixtures。</p>
+ * <p>参数：{@code <outDir>}。输出目录必须位于 {@code %TEMP%}（脚本传入临时子目录）；
+ * 生成器会先清空该目录，因此拒绝指向仓库 fixtures（含 README/MANIFEST 的目录）或
+ * 临时目录之外的位置，防止误删仓库文件。</p>
  */
 public final class PrintWireGoldenGen {
 
@@ -62,6 +64,7 @@ public final class PrintWireGoldenGen {
             return;
         }
         Path outDir = Path.of(args[0]).toAbsolutePath().normalize();
+        ensureSafeOutputDir(outDir);
         deleteRecursively(outDir);
         Files.createDirectories(outDir);
 
@@ -239,9 +242,36 @@ public final class PrintWireGoldenGen {
     }
 
     /**
-     * 递归删除目录（仅用于 %TEMP% 输出目录覆盖前清空）。
+     * 校验输出目录安全：必须在系统临时目录内，且不能是仓库 wire fixtures（或含其
+     * README/MANIFEST 的已生成目录），避免 {@link #deleteRecursively(Path)} 误删仓库文件。
      *
-     * @param dir 目录
+     * @param outDir 已规范化的输出目录
+     * @throws Exception 目录越界或疑似仓库 fixtures 时抛出
+     */
+    private static void ensureSafeOutputDir(Path outDir) throws Exception {
+        Path tempRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+        if (!outDir.startsWith(tempRoot) || outDir.equals(tempRoot)) {
+            throw new IllegalArgumentException(
+                    "输出目录必须位于系统临时目录的子目录内: " + outDir + "（临时根: " + tempRoot + "）");
+        }
+        // 仓库 wire fixtures 的规范相对路径；禁止指向该目录或其子目录。
+        Path repoFixtures = Path.of("crates", "ol-print", "tests", "fixtures")
+                .toAbsolutePath().normalize();
+        if (outDir.startsWith(repoFixtures)) {
+            throw new IllegalArgumentException(
+                    "拒绝清空仓库 fixtures 目录，请使用 %TEMP% 子目录: " + outDir);
+        }
+        if (Files.exists(outDir.resolve("README.md"))
+                || Files.exists(outDir.resolve("MANIFEST.sha256"))) {
+            throw new IllegalArgumentException(
+                    "输出目录疑似仓库 fixtures（含 README.md/MANIFEST.sha256），拒绝清空: " + outDir);
+        }
+    }
+
+    /**
+     * 递归删除目录（仅由 {@link #ensureSafeOutputDir(Path)} 校验通过后调用）。
+     *
+     * @param dir 待删除目录
      * @throws Exception 删除失败时抛出
      */
     private static void deleteRecursively(Path dir) throws Exception {

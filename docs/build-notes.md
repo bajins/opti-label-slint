@@ -402,7 +402,7 @@ graphics plan 1（9）；legacy plan 7；source 8；pdfium 绑定失败 1；text
 ### 3.12 P3c 打印引擎与接口验收（2026-12-27）
 
 > 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-26-p3c-print-engine-plan.md` Task 1–12；
-> 差异台账见 `docs/parity/README.md` P-124～P-167，线协议夹具说明见
+> 差异台账见 `docs/parity/README.md` P-124～P-170，线协议夹具说明见
 > `crates/ol-print/tests/fixtures/wire/README.md`。
 
 **端到端验收（Task 12）**
@@ -487,6 +487,28 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 本机 `data/pdfium/pdfium.dll` 仍缺失，pdfium 成功路径的 PDF 用例按 SKIP 跳过（P-120，
 见 §3.11）；HTML 打印为端口占位（P-130），REST/WS 与应用装配使用假端口，不触达真实
 打印机/网络。诊断日志保留在 `%TEMP%\ol-p3c-task12-*.log`（不进入仓库）。
+
+**全分支终审修复波（2026-12-27）**
+
+- PDF 打印改为流式逐页：`BitmapPrinterBackend` 新增 `BitmapPrintJob` 流式作业端口（GDI
+  单作业内逐页 `StartPage/StretchDIBits/EndPage`），`PdfRenderStrategy` 在后端支持时逐页
+  光栅化打印、多份按份重复光栅化；`rasterize_pdf_visit` 提供逐页回调，聚合入口复用同一
+  循环；无流式能力的后端回退聚合路径（P-168）。
+- `PrintRequest` 标量字段按源 Jackson 3.1.8 实测实现宽容转换（`"4"`/`4.9`→int、数字/
+  布尔→String、`"true"/"True"/"TRUE"/1`→boolean 等，数组/对象结构字段保持严格；残余
+  数值文本差异见 P-169）；入口 `filePath`/`tempPath` 元数据检查按工具类型收窄，YAML
+  别名嗅探仅对显式 `templateFormat=yaml` 或 OPTI_LABEL 的未显式模板生效（P-125/P-147）。
+- 打印模板页：cacheable `activate` 首次加载后幂等（P-170）；测试打印在途禁用入口、
+  打印机异步枚举期间禁用确认；文件复制失败仅在会话令牌仍匹配时提示；工厂映射增加
+  函数指针相等性测试；`/ws/print` execute 直接从已解析 `data` 引用反序列化（不再整树
+  克隆）；REST 413、`{}`→4001、WS 业务失败不回写、测试打印未选打印机路径均补测。
+- Java wire 生成器 `PrintWireGoldenGen` 增加输出目录保护：只允许 `%TEMP%` 子目录，
+  拒绝仓库 fixtures（或含 `README.md`/`MANIFEST.sha256` 的目录），避免误删仓库文件；
+  脚本仍以 `%TEMP%` 作为生成器输出并只读比对。
+- 终审修复波验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets
+  -- -D warnings`、`cargo test --workspace` **1324 passed / 0 failed / 9 ignored**（本机
+  实测；Java 生成器在 `%TEMP%` 子目录复跑成功，指向仓库 fixtures 被保护拒绝且夹具未
+  被改写）。
 
 ## 4. 环境变量与 PATH 汇总
 
