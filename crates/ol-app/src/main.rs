@@ -9,6 +9,7 @@ mod combo;
 mod context;
 mod context_menu;
 mod countdown;
+pub mod designer;
 mod dialog;
 mod image_preview;
 mod native_window;

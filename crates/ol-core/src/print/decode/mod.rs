@@ -11,6 +11,7 @@ pub mod xml;
 pub mod yaml;
 
 pub use json::decode_json;
+pub use json::try_decode_json;
 pub use registry::TemplateFormat;
 pub use registry::decode_by_name;
 pub use registry::is_registered_format;

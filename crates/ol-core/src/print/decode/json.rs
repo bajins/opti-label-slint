@@ -22,20 +22,7 @@ pub fn decode_json(text: &str) -> Option<PrintPanel> {
     if text.is_empty() {
         return None;
     }
-    let value: serde_json::Value = match serde_json::from_str(text) {
-        Ok(value) => value,
-        Err(error) => {
-            warn!("解析JSON模板失败: {error}");
-            return None;
-        }
-    };
-    // 源 Jackson 只接受对象作为根（数组/标量按 MismatchedInput 失败）。serde 的 struct
-    // 默认还能从序列反序列化，必须先拒绝非对象根，避免 "[]" 被当作全默认面板。
-    if !value.is_object() {
-        warn!("JSON 模板顶层不是对象");
-        return None;
-    }
-    match serde_json::from_value(value) {
+    match try_decode_json(text) {
         Ok(panel) => Some(panel),
         Err(error) => {
             warn!("解析JSON模板失败: {error}");
@@ -44,9 +31,42 @@ pub fn decode_json(text: &str) -> Option<PrintPanel> {
     }
 }
 
+/// 解析 JSON 模板文本并返回失败原因，供设计器加载把原因转换为用户提示。
+///
+/// 容错边界与 [`decode_json`] 完全一致：未知字段忽略、缺省键取默认值、显式 `null`
+/// 仅对可选字段生效；根节点必须为对象（数组/标量按源 Jackson 的 MismatchedInput 失败）。
+///
+/// 形参 `text`：UTF-8 JSON 模板文本。
+pub fn try_decode_json(text: &str) -> Result<PrintPanel, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    // 源 Jackson 只接受对象作为根（数组/标量按 MismatchedInput 失败）。serde 的 struct
+    // 默认还能从序列反序列化，必须先拒绝非对象根，避免 "[]" 被当作全默认面板。
+    if !value.is_object() {
+        return Err("模板根节点不是对象".to_owned());
+    }
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::decode_json;
+    use super::{decode_json, try_decode_json};
+
+    #[test]
+    fn should_return_reason_when_try_decode_fails() {
+        // 设计器加载需要区分失败原因：语法错误、根非对象与字段类型错误均返回 Err。
+        for text in ["", "  \n\t ", "[]", "\"hello\"", "123", "{\"paperWidth\": "] {
+            assert!(try_decode_json(text).is_err(), "text={text:?}");
+        }
+        let non_object = try_decode_json("[]").expect_err("数组根应失败");
+        assert_eq!(non_object, "模板根节点不是对象");
+        let type_error = try_decode_json(r#"{"gridSize": {"a": 1}}"#).expect_err("类型错误应失败");
+        assert!(!type_error.is_empty());
+
+        let panel = try_decode_json(r#"{"charSet": "UTF-8", "modelList": []}"#)
+            .expect("合法对象应解码成功");
+        assert_eq!(panel.char_set.as_deref(), Some("UTF-8"));
+        assert_eq!(panel.model_list, Some(Vec::new()));
+    }
 
     #[test]
     fn should_reject_empty_broken_and_non_object_documents() {
