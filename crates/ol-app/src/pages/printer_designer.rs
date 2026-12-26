@@ -3,7 +3,8 @@
 //! 核心逻辑：控制器持有 [`DesignerContext`]（文档/选中/缩放/撤销）与
 //! [`CanvasInteraction`]（拖拽/缩放/框选预览），把 Slint 的指针、滚轮、键盘与面板事件
 //! 换算为工作区逻辑像素后交给纯状态机；状态机返回的效果决定重绘叠层、刷新图层/状态栏
-//! 或提交编辑。画布位图经 [`render_preview`] 在后台阻塞线程池生成（DPI = 96 × zoom），
+//! 或提交编辑。画布位图经 [`render_preview_with_background`] 在后台阻塞线程池生成
+//! （正常尺寸 DPI = 96 × zoom，超过 16M 像素时降 DPI；底色取面板 `bgColor`），
 //! 结果以递增令牌校验后回界面线程转 `slint::Image`，迟到结果丢弃；编辑/缩放/加载时按需
 //! 请求，渲染在途期间的多次请求合并为最后一次。
 //!
@@ -21,10 +22,12 @@ use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
 use ol_core::print::context::PdfPrintContext;
+use ol_core::print::model::PrintModel;
 use ol_print::fonts::{FontConfig, FontRegistry};
-use ol_print::preview::render_preview;
+use ol_print::preview::render_preview_with_background;
 use slint::{
-    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
+    VecModel,
 };
 use tracing::warn;
 
@@ -33,9 +36,11 @@ use crate::app::{
     DesignerTick, DesignerToolItem,
 };
 use crate::designer::canvas::{
-    CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, Modifiers,
+    CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, HANDLE_MARGIN_PX,
+    Modifiers,
 };
 use crate::designer::context::{DesignerContext, DesignerMode};
+use crate::designer::geometry::RulerTickType;
 use crate::designer::model::{self, DesignerDoc};
 use crate::designer::shortcuts::{KeyEvent, ShortcutAction, ShortcutKey, map_shortcut};
 use crate::designer::status;
@@ -68,16 +73,6 @@ pub fn load_designer_doc(template: &PrinterTpl) -> Result<DesignerDoc, AppError>
             template.paper_height,
         )),
     }
-}
-
-/// 后台渲染结果：RGBA 字节与像素尺寸（跨线程传输，界面线程再转 Slint 图像）。
-struct PreviewPixels {
-    /// 位图宽度（像素）。
-    width: u32,
-    /// 位图高度（像素）。
-    height: u32,
-    /// RGBA8 行优先像素数据。
-    rgba: Vec<u8>,
 }
 
 /// 空白首击平移手势：按下点与按下时的滚动偏移（视口像素）。
@@ -464,6 +459,9 @@ impl DesignerController {
 
     /// 指针离开画布：清除坐标文本。
     fn canvas_left(&self) {
+        self.last_pointer.set(None);
+        // 清除坐标文本与吸附游标十字（参考线保留到过期计时）。
+        self.sync_overlay_ui();
         self.update_pointer(None);
     }
 
@@ -875,6 +873,11 @@ impl DesignerController {
         global.set_paper_width(paper_rect.width);
         global.set_paper_height(paper_rect.height);
         global.set_paper_selected(self.ctx.borrow().selection().paper());
+        let fill = {
+            let ctx = self.ctx.borrow();
+            view::paper_fill_rgba(&ctx.doc().panel)
+        };
+        global.set_paper_fill(Color::from_argb_u8(fill[3], fill[0], fill[1], fill[2]));
 
         let (grid_x, grid_y) = {
             let ctx = self.ctx.borrow();
@@ -1071,11 +1074,19 @@ impl DesignerController {
             return;
         };
         let token = self.render_token.get();
-        let panel = {
+        let (panel, paper_w, paper_h, zoom) = {
             let ctx = self.ctx.borrow();
-            view::render_panel(ctx.doc())
+            let paper = &ctx.doc().paper;
+            (
+                view::render_panel(ctx.doc()),
+                paper.width as f32,
+                paper.height as f32,
+                ctx.zoom(),
+            )
         };
-        let dpi = view::render_dpi(self.ctx.borrow().zoom());
+        // 像素上限内等于 96×zoom；大纸张高倍率按比例降 DPI 后由画布拉伸显示。
+        let dpi = view::render_dpi_for_paper(paper_w, paper_h, zoom);
+        let background = view::paper_fill_rgba(&panel);
         let fonts = host
             .context
             .print_services
@@ -1089,7 +1100,7 @@ impl DesignerController {
             return;
         };
         host.spawn_task(
-            move || -> Result<PreviewPixels, AppError> {
+            move || -> Result<SharedPixelBuffer<Rgba8Pixel>, AppError> {
                 let fonts =
                     match fonts {
                         Some(fonts) => fonts,
@@ -1099,13 +1110,21 @@ impl DesignerController {
                         })),
                     };
                 let context = PdfPrintContext::create_default();
-                let image = render_preview(&panel, &[], &context, &fonts, true, dpi)?;
+                let image = render_preview_with_background(
+                    &panel,
+                    &[],
+                    &context,
+                    &fonts,
+                    true,
+                    dpi,
+                    background,
+                )?;
                 let (width, height) = image.dimensions();
-                Ok(PreviewPixels {
-                    width,
-                    height,
-                    rgba: image.into_raw(),
-                })
+                let rgba = image.into_raw();
+                // 在后台线程完成 Vec→Slint 像素缓冲复制，界面线程只做展示转换。
+                Ok(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                    &rgba, width, height,
+                ))
             },
             move |_controller, result| {
                 if let Some(controller) = weak.upgrade() {
@@ -1119,16 +1138,11 @@ impl DesignerController {
     ///
     /// 形参 `token`：发起渲染时的请求令牌；
     /// 形参 `result`：后台渲染结果。
-    fn finish_render(&self, token: u64, result: Result<PreviewPixels, AppError>) {
+    fn finish_render(&self, token: u64, result: Result<SharedPixelBuffer<Rgba8Pixel>, AppError>) {
         self.render_in_flight.set(false);
         if self.open.get() && token == self.render_token.get() {
             match result {
-                Ok(pixels) => {
-                    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                        &pixels.rgba,
-                        pixels.width,
-                        pixels.height,
-                    );
+                Ok(buffer) => {
                     self.with_global(|global| {
                         global.set_canvas_image(Image::from_rgba8(buffer));
                     });
@@ -1296,8 +1310,8 @@ fn tick_model(ticks: Vec<view::AxisTick>) -> ModelRc<DesignerTick> {
         ticks
             .into_iter()
             .map(|tick| {
-                let major = tick.kind == crate::designer::geometry::RulerTickType::Major;
-                let medium = tick.kind == crate::designer::geometry::RulerTickType::Medium;
+                let major = tick.kind == RulerTickType::Major;
+                let medium = tick.kind == RulerTickType::Medium;
                 DesignerTick {
                     pos: tick.screen,
                     major,
@@ -1324,18 +1338,18 @@ fn model_from_vec(values: Vec<f32>) -> ModelRc<f32> {
 ///
 /// 形参 `paper`：有效纸张模型；
 /// 形参 `layout`：画布布局。
-fn geometry_handle_x(paper: &ol_core::print::model::PrintModel, layout: &CanvasLayout) -> f32 {
+fn geometry_handle_x(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
     let rect = layout.paper_screen_rect(paper);
-    rect.x + rect.width - crate::designer::canvas::HANDLE_MARGIN_PX * layout.zoom
+    rect.x + rect.width - HANDLE_MARGIN_PX * layout.zoom
 }
 
 /// 纸张柄屏幕 y（口径同 [`geometry_handle_x`]）。
 ///
 /// 形参 `paper`：有效纸张模型；
 /// 形参 `layout`：画布布局。
-fn geometry_handle_y(paper: &ol_core::print::model::PrintModel, layout: &CanvasLayout) -> f32 {
+fn geometry_handle_y(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
     let rect = layout.paper_screen_rect(paper);
-    rect.y + rect.height - crate::designer::canvas::HANDLE_MARGIN_PX * layout.zoom
+    rect.y + rect.height - HANDLE_MARGIN_PX * layout.zoom
 }
 
 #[cfg(test)]
@@ -1343,7 +1357,7 @@ mod tests {
     use ol_core::model::{PrinterTpl, PrtToolType};
 
     use super::{load_designer_doc, shortcut_key};
-    use crate::designer::model::LOAD_ERROR_PREFIX;
+    use crate::designer::model::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, LOAD_ERROR_PREFIX};
     use crate::designer::shortcuts::ShortcutKey;
 
     /// 构造打印模板。
@@ -1379,10 +1393,7 @@ mod tests {
         let doc = load_designer_doc(&template(Some("   "), None, None)).expect("空白文本应加载");
         assert_eq!(
             (doc.paper.width, doc.paper.height),
-            (
-                crate::designer::model::DEFAULT_PAPER_WIDTH,
-                crate::designer::model::DEFAULT_PAPER_HEIGHT
-            )
+            (DEFAULT_PAPER_WIDTH, DEFAULT_PAPER_HEIGHT)
         );
     }
 

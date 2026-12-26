@@ -28,14 +28,29 @@ use crate::render::{DrawItem, RenderPlan};
 const DEFAULT_DPI: f32 = 96.0;
 /// 单页允许的最大像素数（100M 像素 ≈ 400MB RGBA），超过返回错误而非分配。
 const MAX_PAGE_PIXELS: u64 = 100_000_000;
+/// 页面默认背景色（不透明白色，保持既有 Golden 行为）。
+pub const DEFAULT_PAGE_BACKGROUND: [u8; 4] = [255, 255, 255, 255];
 /// 条码码文字形颜色：源码文字以黑色绘制。
 const BARCODE_TEXT: [u8; 4] = [0, 0, 0, 255];
 
-/// 把渲染 plan 栅格化为逐页 RGBA 图像。
+/// 把渲染 plan 栅格化为逐页 RGBA 图像（默认白底）。
 ///
 /// 形参 `plan`：渲染计划（左上原点、pt 单位）；
 /// 形参 `dpi`：目标 DPI，`<= 0` 或非有限时按 96 处理。
 pub fn render_plan(plan: &RenderPlan, dpi: f32) -> Result<Vec<RgbaImage>, AppError> {
+    render_plan_with_background(plan, dpi, DEFAULT_PAGE_BACKGROUND)
+}
+
+/// 以指定页面背景色把渲染 plan 栅格化为逐页 RGBA 图像。
+///
+/// 形参 `plan`：渲染计划（左上原点、pt 单位）；
+/// 形参 `dpi`：目标 DPI，`<= 0` 或非有限时按 96 处理；
+/// 形参 `background`：页面底色 RGBA（设计器画布按面板背景色传入，默认白色）。
+pub fn render_plan_with_background(
+    plan: &RenderPlan,
+    dpi: f32,
+    background: [u8; 4],
+) -> Result<Vec<RgbaImage>, AppError> {
     let dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi
     } else {
@@ -49,7 +64,12 @@ pub fn render_plan(plan: &RenderPlan, dpi: f32) -> Result<Vec<RgbaImage>, AppErr
     for page in &plan.pages {
         let mut pixmap = Pixmap::new(width, height)
             .ok_or_else(|| AppError::internal(format!("分配页面像素缓冲失败：{width}×{height}")))?;
-        pixmap.fill(Color::WHITE);
+        pixmap.fill(Color::from_rgba8(
+            background[0],
+            background[1],
+            background[2],
+            background[3],
+        ));
         for item in &page.items {
             draw_item(&mut pixmap, item, scale, &mut rasterizer);
         }

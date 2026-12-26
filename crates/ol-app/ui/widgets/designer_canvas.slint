@@ -81,9 +81,6 @@ export component DesignerCanvasView inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    // 画布按下时请求宿主把键盘焦点交给设计器根 FocusScope（快捷键生效）。
-    callback focus-requested();
-
     VerticalLayout {
         spacing: 0;
 
@@ -120,175 +117,199 @@ export component DesignerCanvasView inherits Rectangle {
                 ticks: DesignerPaneState.left-ticks;
             }
 
-            viewport := Rectangle {
+            canvas-focus := FocusScope {
                 horizontal-stretch: 1;
                 height: 100%;
-                clip: true;
-                background: Theme.designer-canvas-bg;
+                enabled: DesignerPaneState.editable;
                 accessible-role: region;
                 accessible-label: DesignerPaneState.canvas-accessible-label;
 
-                // 网格线：视口像素位置，随滚动/缩放重算。
-                for line-x in DesignerPaneState.grid-x-lines : Rectangle {
-                    x: line-x;
-                    y: 0;
-                    width: 1px;
-                    height: 100%;
-                    background: Theme.designer-canvas-grid;
-                }
-                for line-y in DesignerPaneState.grid-y-lines : Rectangle {
-                    x: 0;
-                    y: line-y;
+                viewport := Rectangle {
                     width: 100%;
-                    height: 1px;
-                    background: Theme.designer-canvas-grid;
-                }
+                    height: 100%;
+                    clip: true;
+                    background: Theme.designer-canvas-bg;
 
-                // 纸张：白底 + 阴影 + 后台渲染位图；选中时主色描边。
-                if DesignerPaneState.paper-width > 0.5px : Rectangle {
-                    x: DesignerPaneState.paper-x;
-                    y: DesignerPaneState.paper-y;
-                    width: DesignerPaneState.paper-width;
-                    height: DesignerPaneState.paper-height;
-                    background: Theme.bg;
-                    border-width: DesignerPaneState.paper-selected ? 2px : 1px;
-                    border-color: DesignerPaneState.paper-selected ? Theme.designer-selection : Theme.designer-paper-border;
-                    drop-shadow-blur: 12px;
-                    drop-shadow-offset-x: 2px;
-                    drop-shadow-offset-y: 3px;
-                    drop-shadow-color: Theme.designer-paper-shadow;
-
-                    Image {
-                        width: 100%;
+                    // 网格线：视口像素位置，随滚动/缩放重算。
+                    for line-x in DesignerPaneState.grid-x-lines : Rectangle {
+                        x: line-x;
+                        y: 0;
+                        width: 1px;
                         height: 100%;
-                        source: DesignerPaneState.canvas-image;
-                        image-fit: fill;
+                        background: Theme.designer-canvas-grid;
+                    }
+                    for line-y in DesignerPaneState.grid-y-lines : Rectangle {
+                        x: 0;
+                        y: line-y;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.designer-canvas-grid;
+                    }
+    
+                    // 纸张：面板背景色 + 阴影 + 后台渲染位图（已含背景色）；描边叠在位图之上。
+                    if DesignerPaneState.paper-width > 0.5px : Rectangle {
+                        x: DesignerPaneState.paper-x;
+                        y: DesignerPaneState.paper-y;
+                        width: DesignerPaneState.paper-width;
+                        height: DesignerPaneState.paper-height;
+                        background: DesignerPaneState.paper-fill;
+                        drop-shadow-blur: 12px;
+                        drop-shadow-offset-x: 2px;
+                        drop-shadow-offset-y: 3px;
+                        drop-shadow-color: Theme.designer-paper-shadow;
+    
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: DesignerPaneState.canvas-image;
+                            image-fit: fill;
+                            accessible-role: none;
+                        }
+    
+                        // 纸张描边覆盖在 Image 之上：1px 普通边界、2px 主色选中边界。
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: transparent;
+                            border-width: DesignerPaneState.paper-selected ? 2px : 1px;
+                            border-color: DesignerPaneState.paper-selected ? Theme.designer-selection : Theme.designer-paper-border;
+                            accessible-role: none;
+                        }
+                    }
+    
+                    // 选中框：焦点实线 2px，多选非焦点 1px 半透明（源虚线语义的视觉弱化）。
+                    for frame in DesignerPaneState.frames : Rectangle {
+                        x: frame.x;
+                        y: frame.y;
+                        width: frame.width;
+                        height: frame.height;
+                        background: transparent;
+                        border-width: frame.focused ? 2px : 1px;
+                        border-color: Theme.designer-selection;
+                        opacity: frame.focused ? 1.0 : 0.6;
                         accessible-role: none;
                     }
+    
+                    // 吸附参考线：垂直跨纸张全高、水平跨纸张全宽。
+                    for line in DesignerPaneState.guide-lines : Rectangle {
+                        x: line.x;
+                        y: line.y;
+                        width: line.width;
+                        height: line.height;
+                        background: Theme.designer-guide;
+                        accessible-role: none;
+                    }
+    
+                    // 吸附游标十字：红色短线，随指针更新。
+                    for line in DesignerPaneState.cursor-lines : Rectangle {
+                        x: line.x;
+                        y: line.y;
+                        width: line.width;
+                        height: line.height;
+                        background: Theme.designer-cursor;
+                        accessible-role: none;
+                    }
+    
+                    // 橡皮筋框选：细边 + 极淡填充。
+                    if DesignerPaneState.marquee-visible : Rectangle {
+                        x: DesignerPaneState.marquee-x;
+                        y: DesignerPaneState.marquee-y;
+                        width: DesignerPaneState.marquee-width;
+                        height: DesignerPaneState.marquee-height;
+                        background: Theme.designer-marquee.with-alpha(0.08);
+                        border-width: 1px;
+                        border-color: Theme.designer-marquee;
+                        accessible-role: none;
+                    }
+    
+                    // 纸张右下缩放柄（纸张选中时可见）。
+                    if DesignerPaneState.paper-handle-visible : Rectangle {
+                        x: DesignerPaneState.paper-handle-x;
+                        y: DesignerPaneState.paper-handle-y;
+                        width: DesignerPaneState.paper-handle-size;
+                        height: DesignerPaneState.paper-handle-size;
+                        background: Theme.designer-selection;
+                        border-width: 1px;
+                        border-color: Theme.on-primary;
+                        accessible-role: none;
+                    }
+    
+                    // 单选焦点组件 8 向缩放手柄。
+                    for handle in DesignerPaneState.handles : Rectangle {
+                        x: handle.x;
+                        y: handle.y;
+                        width: handle.size;
+                        height: handle.size;
+                        background: Theme.designer-selection;
+                        border-width: 1px;
+                        border-color: Theme.on-primary;
+                        accessible-role: none;
+                    }
+    
+                    // 指针事件层：置顶透明，全部手势/坐标/滚轮转发给 Rust 状态机。
+                    touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        enabled: DesignerPaneState.editable;
+                        accessible-role: none;
+    
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                if (event.button == PointerEventButton.left) {
+                                    canvas-focus.focus();
+                                    DesignerPaneState.canvas-pressed(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, event.modifiers.shift);
+                                } else if (event.button == PointerEventButton.right) {
+                                    DesignerPaneState.canvas-context-menu(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                                }
+                            } else if (event.kind == PointerEventKind.move) {
+                                DesignerPaneState.canvas-moved(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, touch.pressed);
+                            } else if (event.kind == PointerEventKind.up) {
+                                if (event.button == PointerEventButton.left) {
+                                    DesignerPaneState.canvas-released(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                                }
+                            } else if (event.kind == PointerEventKind.cancel) {
+                                DesignerPaneState.canvas-cancelled();
+                            }
+                        }
+    
+                        scroll-event(event) => {
+                            DesignerPaneState.canvas-wheel(event.delta-y / 1px, event.modifiers.control, event.modifiers.shift);
+                            return accept;
+                        }
+    
+                        double-clicked => {
+                            canvas-focus.focus();
+                            DesignerPaneState.canvas-double-clicked(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                        }
+    
+                        changed has-hover => {
+                            if (!self.has-hover) {
+                                DesignerPaneState.canvas-left();
+                            }
+                        }
+                    }
+    
+                    // 视口尺寸变化：通知 Rust 重算网格/标尺与滚动钳制。
+                    changed width => {
+                        if (self.width > 0px && self.height > 0px) {
+                            DesignerPaneState.canvas-resized(self.width, self.height);
+                        }
+                    }
+                    changed height => {
+                        if (self.width > 0px && self.height > 0px) {
+                            DesignerPaneState.canvas-resized(self.width, self.height);
+                        }
+                    }
                 }
 
-                // 选中框：焦点实线 2px，多选非焦点 1px 半透明（源虚线语义的视觉弱化）。
-                for frame in DesignerPaneState.frames : Rectangle {
-                    x: frame.x;
-                    y: frame.y;
-                    width: frame.width;
-                    height: frame.height;
-                    background: transparent;
-                    border-width: frame.focused ? 2px : 1px;
-                    border-color: Theme.designer-selection;
-                    opacity: frame.focused ? 1.0 : 0.6;
-                    accessible-role: none;
-                }
-
-                // 吸附参考线：垂直跨纸张全高、水平跨纸张全宽。
-                for line in DesignerPaneState.guide-lines : Rectangle {
-                    x: line.x;
-                    y: line.y;
-                    width: line.width;
-                    height: line.height;
-                    background: Theme.designer-guide;
-                    accessible-role: none;
-                }
-
-                // 吸附游标十字：红色短线，随指针更新。
-                for line in DesignerPaneState.cursor-lines : Rectangle {
-                    x: line.x;
-                    y: line.y;
-                    width: line.width;
-                    height: line.height;
-                    background: Theme.designer-cursor;
-                    accessible-role: none;
-                }
-
-                // 橡皮筋框选：细边 + 极淡填充。
-                if DesignerPaneState.marquee-visible : Rectangle {
-                    x: DesignerPaneState.marquee-x;
-                    y: DesignerPaneState.marquee-y;
-                    width: DesignerPaneState.marquee-width;
-                    height: DesignerPaneState.marquee-height;
-                    background: Theme.designer-marquee.with-alpha(0.08);
-                    border-width: 1px;
-                    border-color: Theme.designer-marquee;
-                    accessible-role: none;
-                }
-
-                // 纸张右下缩放柄（纸张选中时可见）。
-                if DesignerPaneState.paper-handle-visible : Rectangle {
-                    x: DesignerPaneState.paper-handle-x;
-                    y: DesignerPaneState.paper-handle-y;
-                    width: DesignerPaneState.paper-handle-size;
-                    height: DesignerPaneState.paper-handle-size;
-                    background: Theme.designer-selection;
-                    border-width: 1px;
-                    border-color: Theme.on-primary;
-                    accessible-role: none;
-                }
-
-                // 单选焦点组件 8 向缩放手柄。
-                for handle in DesignerPaneState.handles : Rectangle {
-                    x: handle.x;
-                    y: handle.y;
-                    width: handle.size;
-                    height: handle.size;
-                    background: Theme.designer-selection;
-                    border-width: 1px;
-                    border-color: Theme.on-primary;
-                    accessible-role: none;
-                }
-
-                // 指针事件层：置顶透明，全部手势/坐标/滚轮转发给 Rust 状态机。
-                touch := TouchArea {
+                // 焦点环：画布获得键盘焦点时叠加主色 2px 边框。
+                if canvas-focus.has-focus : Rectangle {
                     width: 100%;
                     height: 100%;
-                    enabled: DesignerPaneState.editable;
+                    background: transparent;
+                    border-width: 2px;
+                    border-color: Theme.primary;
                     accessible-role: none;
-
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down) {
-                            if (event.button == PointerEventButton.left) {
-                                root.focus-requested();
-                                DesignerPaneState.canvas-pressed(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, event.modifiers.shift);
-                            } else if (event.button == PointerEventButton.right) {
-                                DesignerPaneState.canvas-context-menu(touch.mouse-x / 1px, touch.mouse-y / 1px);
-                            }
-                        } else if (event.kind == PointerEventKind.move) {
-                            DesignerPaneState.canvas-moved(touch.mouse-x / 1px, touch.mouse-y / 1px, event.modifiers.control, touch.pressed);
-                        } else if (event.kind == PointerEventKind.up) {
-                            if (event.button == PointerEventButton.left) {
-                                DesignerPaneState.canvas-released(touch.mouse-x / 1px, touch.mouse-y / 1px);
-                            }
-                        } else if (event.kind == PointerEventKind.cancel) {
-                            DesignerPaneState.canvas-cancelled();
-                        }
-                    }
-
-                    scroll-event(event) => {
-                        DesignerPaneState.canvas-wheel(event.delta-y / 1px, event.modifiers.control, event.modifiers.shift);
-                        return accept;
-                    }
-
-                    double-clicked => {
-                        root.focus-requested();
-                        DesignerPaneState.canvas-double-clicked(touch.mouse-x / 1px, touch.mouse-y / 1px);
-                    }
-
-                    changed has-hover => {
-                        if (!self.has-hover) {
-                            DesignerPaneState.canvas-left();
-                        }
-                    }
-                }
-
-                // 视口尺寸变化：通知 Rust 重算网格/标尺与滚动钳制。
-                changed width => {
-                    if (self.width > 0px && self.height > 0px) {
-                        DesignerPaneState.canvas-resized(self.width, self.height);
-                    }
-                }
-                changed height => {
-                    if (self.width > 0px && self.height > 0px) {
-                        DesignerPaneState.canvas-resized(self.width, self.height);
-                    }
                 }
             }
 

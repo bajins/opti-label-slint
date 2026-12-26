@@ -35,7 +35,7 @@ component DesignerToolEntry inherits Rectangle {
         y: 2px;
         width: parent.width - 8px;
         height: parent.height - 4px;
-        border-radius: 5px;
+        border-radius: Theme.designer-radius-lg;
         background: touch.has-hover && root.interactive ? Theme.surface : transparent;
         border-width: scope.has-focus ? 2px : 0px;
         border-color: Theme.primary;
@@ -46,7 +46,7 @@ component DesignerToolEntry inherits Rectangle {
             y: (parent.height - 20px) / 2;
             width: 20px;
             height: 20px;
-            border-radius: 3px;
+            border-radius: Theme.designer-radius-sm;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
@@ -126,7 +126,7 @@ component DesignerLayerEntry inherits Rectangle {
         y: 1px;
         width: parent.width - 8px;
         height: parent.height - 2px;
-        border-radius: 4px;
+        border-radius: Theme.designer-radius-md;
         background: root.entry.selected ? Theme.primary.with-alpha(0.12) : (touch.has-hover && root.interactive ? Theme.surface : transparent);
         border-width: scope.has-focus ? 2px : 0px;
         border-color: Theme.primary;

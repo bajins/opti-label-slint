@@ -12,6 +12,10 @@ use serde_json::Value;
 use slint::{Color, ComponentHandle};
 
 use crate::app::{AppWindow, Theme};
+use crate::designer::view::{
+    DEFAULT_HEIGHT_PX, DEFAULT_WIDTH_PX, LEFT_PANEL_WIDTH_PX, RIGHT_PANEL_WIDTH_PX,
+    RULER_FONT_SIZE_PX, RULER_SIZE_PX, STATUS_BAR_HEIGHT_PX,
+};
 
 /// 颜色类型别名：统一使用 Slint 的 RGBA 表示，可直接注入 Slint 全局属性。
 pub type Rgba = Color;
@@ -196,6 +200,14 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_designer_marquee(tokens.designer_marquee);
     theme.set_designer_ruler_bg(tokens.designer_ruler_bg);
     theme.set_designer_ruler_text(tokens.designer_ruler_text);
+    // 设计器布局尺寸与 Rust 视图模型常量保持单一来源（Slint 默认值仅作预览兜底）。
+    theme.set_designer_default_width(DEFAULT_WIDTH_PX);
+    theme.set_designer_default_height(DEFAULT_HEIGHT_PX);
+    theme.set_designer_left_pane_width(LEFT_PANEL_WIDTH_PX);
+    theme.set_designer_right_pane_width(RIGHT_PANEL_WIDTH_PX);
+    theme.set_designer_ruler_size(RULER_SIZE_PX);
+    theme.set_designer_ruler_font(RULER_FONT_SIZE_PX);
+    theme.set_designer_status_height(STATUS_BAR_HEIGHT_PX);
 }
 
 /// 主题令牌集合：颜色、圆角与基础字号。

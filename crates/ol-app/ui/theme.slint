@@ -35,9 +35,14 @@ export global Theme {
     in-out property <color> designer-ruler-text: #808080;
     // 纸张阴影（黑 30% 透明）。
     in-out property <color> designer-paper-shadow: #0000004d;
-    // 左侧「控件/图层」与右侧「属性/数据」TabPane 固定宽度。
+    // 设计器默认面板尺寸、两侧 TabPane 固定宽度与圆角令牌。
+    in-out property <length> designer-default-width: 1100px;
+    in-out property <length> designer-default-height: 640px;
     in-out property <length> designer-left-pane-width: 218px;
     in-out property <length> designer-right-pane-width: 240px;
+    in-out property <length> designer-radius-sm: 3px;
+    in-out property <length> designer-radius-md: 4px;
+    in-out property <length> designer-radius-lg: 5px;
     // 四条标尺条宽度、标尺刻度字号与底部状态栏高度。
     in-out property <length> designer-ruler-size: 20px;
     in-out property <length> designer-ruler-font: 9px;

@@ -3,16 +3,18 @@
 //! 核心逻辑：把设计器状态（文档、选中集、画布交互预览）折算为 Slint 可直接渲染的
 //! 屏幕像素几何——工作区逻辑像素经 `zoom` 缩放并叠加滚动偏移得到视口坐标；纸张、选中框、
 //! 8 向手柄、纸张柄、框选矩形、吸附参考线、网格线、四条标尺刻度与图层行全部在此计算。
-//! 画布位图由 `ol_print::preview::render_preview` 生成：渲染面板把 `[纸张] + 组件` 拼回
-//! `modelList`、同步纸张宽高与打印属性纸尺寸，位图 DPI 取 `96 × zoom`，因此位图尺寸恒为
-//! `round(毫米 × 96 × zoom ÷ 25.4)`。
+//! 画布位图由 `ol_print::preview::render_preview_with_background` 生成：渲染面板把
+//! `[纸张] + 组件` 拼回 `modelList`、同步纸张宽高与打印属性纸尺寸（单标签 1×1、零页边距、
+//! 方向 0、面板缩放 1），页面底色取面板 `bg_color`；正常尺寸下位图 DPI 为 `96 × zoom`
+//! （`round(毫米 × 96 × zoom ÷ 25.4)`），超过 16M 像素时按比例降低 DPI 避免超大内存。
 //!
 //! 设计意图：Slint 只画几何、不参与命中与坐标换算；所有布局/叠层函数可在无界面下单元
 //! 测试，保证 mm↔px 换算、滚动偏移、旋转视觉盒与画布交互状态机（`canvas`）的口径一致。
 
+use ol_core::error::AppError;
 use ol_core::javacompat::floatdec::java_round;
-use ol_core::print::model::PrintModel;
-use ol_core::print::model::PrintPanel;
+use ol_core::javacompat::str::{java_is_blank, java_trim};
+use ol_core::print::model::{PrintModel, PrintPanel};
 
 use super::canvas::{self, CanvasInteraction, CanvasTarget, CanvasView};
 use super::context::{DesignerContext, DesignerSelection, SelectionFocus};
@@ -34,8 +36,14 @@ pub const RIGHT_PANEL_WIDTH_PX: f32 = 240.0;
 pub const RULER_SIZE_PX: f32 = 20.0;
 /// 底部状态栏高度（逻辑像素）。
 pub const STATUS_BAR_HEIGHT_PX: f32 = 28.0;
+/// 标尺刻度字号（像素，源绘制为 8px，主题化后取 9px）。
+pub const RULER_FONT_SIZE_PX: f32 = 9.0;
 /// 画布预览基准 DPI：位图 DPI = 96 × zoom。
 pub const PREVIEW_BASE_DPI: f32 = 96.0;
+/// 单张画布预览位图的像素上限（约 64MB RGBA），超出时按比例降低渲染 DPI 后拉伸显示。
+pub const MAX_PREVIEW_PIXELS: u64 = 16_000_000;
+/// 面板背景色缺省/非法时的纸张底色（不透明白色，对齐源 `paperFillColor` 回退）。
+pub const PAPER_FILL_WHITE: [u8; 4] = [255, 255, 255, 255];
 /// 吸附参考线视觉粗细（屏幕像素）。
 pub const GUIDE_THICKNESS_PX: f32 = 2.0;
 /// 吸附游标十字总长（毫米，源 `SnapGuide.CURSOR_MARK_MM`）。
@@ -449,6 +457,91 @@ pub fn page_px(paper_mm: f32, zoom: f32) -> u32 {
     java_round(paper_mm * PREVIEW_BASE_DPI * zoom / 25.4).max(0) as u32
 }
 
+/// 按纸张尺寸限制像素数的画布渲染 DPI：正常纸张/缩放下等于 `96 × zoom`，
+/// 超出 [`MAX_PREVIEW_PIXELS`] 时按比例降低并向下取整，避免大纸张高倍率占用数百 MB。
+///
+/// 形参 `paper_w`：纸张宽度（毫米）；
+/// 形参 `paper_h`：纸张高度（毫米）；
+/// 形参 `zoom`：画布缩放倍数。
+pub fn render_dpi_for_paper(paper_w: f32, paper_h: f32, zoom: f32) -> f32 {
+    let dpi = render_dpi(zoom);
+    if !paper_w.is_finite() || !paper_h.is_finite() || paper_w <= 0.0 || paper_h <= 0.0 {
+        return dpi;
+    }
+    let pixels = |candidate: f32| -> u64 {
+        let width = u64::from(page_px_from_dpi(paper_w, candidate));
+        let height = u64::from(page_px_from_dpi(paper_h, candidate));
+        width.saturating_mul(height)
+    };
+    if pixels(dpi) <= MAX_PREVIEW_PIXELS {
+        return dpi;
+    }
+    let ratio = (MAX_PREVIEW_PIXELS as f64 / pixels(dpi) as f64).sqrt() as f32;
+    let mut lowered = (dpi * ratio).max(1.0);
+    while lowered > 1.0 && pixels(lowered) > MAX_PREVIEW_PIXELS {
+        lowered = (lowered * 0.98).max(1.0);
+    }
+    lowered
+}
+
+/// 按 DPI 计算页面像素边长（与 `render_preview` 页宽 `round(pt×dpi/72)` 同口径）。
+///
+/// 形参 `paper_mm`：纸张边长（毫米）；
+/// 形参 `dpi`：渲染 DPI。
+fn page_px_from_dpi(paper_mm: f32, dpi: f32) -> u32 {
+    if !paper_mm.is_finite() || paper_mm <= 0.0 || !dpi.is_finite() || dpi <= 0.0 {
+        return 0;
+    }
+    java_round(paper_mm * dpi / 25.4).max(1) as u32
+}
+
+/// 解析面板背景色为纸张底色 RGBA：空白/非法回退白色；支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`
+/// 与 `0x` 前缀十六进制（对齐源 `DesignerCanvasPane.paperFillColor()` 的 `Color.web` 口径子集）。
+///
+/// 形参 `panel`：面板级属性（`bg_color` 来源）。
+pub fn paper_fill_rgba(panel: &PrintPanel) -> [u8; 4] {
+    let Some(raw) = panel.bg_color.as_deref() else {
+        return PAPER_FILL_WHITE;
+    };
+    if java_is_blank(raw) {
+        return PAPER_FILL_WHITE;
+    }
+    parse_web_hex(java_trim(raw)).unwrap_or(PAPER_FILL_WHITE)
+}
+
+/// 解析 `#RGB`/`#RRGGBB`/`#RRGGBBAA` 或 `0x` 前缀的十六进制颜色为 RGBA。
+///
+/// 形参 `text`：已去除 Java 空白的颜色文本。
+fn parse_web_hex(text: &str) -> Option<[u8; 4]> {
+    let hex = text
+        .strip_prefix('#')
+        .or_else(|| text.strip_prefix("0x"))
+        .or_else(|| text.strip_prefix("0X"))?;
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digit = |index: usize| -> Option<u8> {
+        let byte = hex.as_bytes().get(index)?;
+        char::from(*byte).to_digit(16).map(|value| value as u8)
+    };
+    match hex.len() {
+        3 => Some([digit(0)? * 17, digit(1)? * 17, digit(2)? * 17, 255]),
+        6 => Some([
+            digit(0)? * 16 + digit(1)?,
+            digit(2)? * 16 + digit(3)?,
+            digit(4)? * 16 + digit(5)?,
+            255,
+        ]),
+        8 => Some([
+            digit(0)? * 16 + digit(1)?,
+            digit(2)? * 16 + digit(3)?,
+            digit(4)? * 16 + digit(5)?,
+            digit(6)? * 16 + digit(7)?,
+        ]),
+        _ => None,
+    }
+}
+
 /// 构造画布渲染用的面板副本：`[纸张] + 组件` 按序写回 `modelList` 并重排 zIndex，
 /// 纸张宽高同步为纸模型值；打印属性收敛为「单张标签」口径（页尺寸=纸张、1×1 槽位、
 /// 零页边距、方向 0、面板缩放 1），与设计器画布的单纸张呈现一致。入参文档不被修改。
@@ -820,7 +913,7 @@ pub fn wheel_zoom_factor(slint_delta_y: f32) -> Option<f32> {
 pub fn add_tool_model(
     ctx: &mut DesignerContext,
     classify: &str,
-) -> Result<AddToolOutcome, ol_core::error::AppError> {
+) -> Result<AddToolOutcome, AppError> {
     // 表格绑定面板级表结构（表头/表数据/行列），多表格会让打印链数据源歧义。
     if classify == "table"
         && ctx
@@ -984,22 +1077,27 @@ fn axis_grid_lines(
 
 #[cfg(test)]
 mod tests {
-    use ol_core::print::model::PrintPanel;
+    use ol_core::javacompat::floatdec::java_round;
+    use ol_core::print::context::PdfPrintContext;
+    use ol_core::print::model::{PrintAttribute, PrintModel, PrintPanel};
     use ol_print::fonts::{FontConfig, FontRegistry};
+    use ol_print::preview::{render_preview, render_preview_with_background};
 
     use super::{
         AddToolOutcome, CanvasLayout, TOOLBOX_ENTRIES, add_tool_model, blank_template_doc,
-        grid_lines, layer_rows, overlay_scene, page_px, render_dpi, render_panel, rescraped_paper,
-        ruler_axis_ticks, target_at_screen, wheel_zoom_factor,
+        grid_lines, layer_rows, overlay_scene, page_px, paper_fill_rgba, render_dpi,
+        render_dpi_for_paper, render_panel, rescraped_paper, ruler_axis_ticks, target_at_screen,
+        wheel_zoom_factor,
     };
     use crate::designer::canvas::{
-        CanvasEvent, CanvasInteraction, CanvasTarget, Modifiers, handle_rect_px,
+        CanvasEvent, CanvasInteraction, CanvasTarget, CanvasView, Modifiers, handle_rect_px,
         paper_handle_rect_px,
     };
     use crate::designer::context::DesignerContext;
     use crate::designer::geometry::{self, RulerTickType, mm_to_px};
     use crate::designer::model::DesignerDoc;
     use crate::designer::snap::Axis;
+    use crate::designer::toolbox::TOOLBOX_CLASSIFIES;
 
     /// 毫米/像素断言容差。
     const EPS: f32 = 1e-3;
@@ -1023,7 +1121,7 @@ mod tests {
     /// 形参 `paper_left`：纸张左偏移（毫米）；
     /// 形参 `paper_top`：纸张上偏移（毫米）。
     fn doc_with(
-        models: Vec<ol_core::print::model::PrintModel>,
+        models: Vec<PrintModel>,
         paper_w: i32,
         paper_h: i32,
         paper_left: i32,
@@ -1037,13 +1135,13 @@ mod tests {
         panel.model_list = Some(models.clone());
         DesignerDoc {
             panel,
-            paper: ol_core::print::model::PrintModel {
+            paper: PrintModel {
                 classify: Some("paper".to_owned()),
                 left: paper_left,
                 top: paper_top,
                 width: paper_w,
                 height: paper_h,
-                ..ol_core::print::model::PrintModel::default()
+                ..PrintModel::default()
             },
             models,
         }
@@ -1064,8 +1162,8 @@ mod tests {
         width: i32,
         height: i32,
         rotate: i32,
-    ) -> ol_core::print::model::PrintModel {
-        ol_core::print::model::PrintModel {
+    ) -> PrintModel {
+        PrintModel {
             classify: Some(classify.to_owned()),
             title: Some(classify.to_owned()),
             left,
@@ -1073,7 +1171,7 @@ mod tests {
             width,
             height,
             rotate,
-            ..ol_core::print::model::PrintModel::default()
+            ..PrintModel::default()
         }
     }
 
@@ -1084,6 +1182,7 @@ mod tests {
         assert_eq!(super::LEFT_PANEL_WIDTH_PX, 218.0);
         assert_eq!(super::RIGHT_PANEL_WIDTH_PX, 240.0);
         assert_eq!(super::RULER_SIZE_PX, 20.0);
+        assert_eq!(super::RULER_FONT_SIZE_PX, 9.0);
         assert_eq!(super::STATUS_BAR_HEIGHT_PX, 28.0);
         assert_eq!(TOOLBOX_ENTRIES.len(), 19);
         let labels: Vec<&str> = TOOLBOX_ENTRIES.iter().map(|entry| entry.label).collect();
@@ -1116,7 +1215,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.classify)
                 .collect::<Vec<_>>(),
-            crate::designer::toolbox::TOOLBOX_CLASSIFIES.to_vec()
+            TOOLBOX_CLASSIFIES.to_vec()
         );
     }
 
@@ -1137,6 +1236,50 @@ mod tests {
     }
 
     #[test]
+    fn should_cap_render_dpi_for_large_paper_and_high_zoom() {
+        assert_eq!(render_dpi_for_paper(60.0, 50.0, 1.0), 96.0);
+        assert_eq!(render_dpi_for_paper(60.0, 50.0, 5.0), 480.0);
+        let capped = render_dpi_for_paper(210.0, 297.0, 5.0);
+        assert!(capped < 480.0, "A4@5x 超出像素上限应降低 DPI");
+        let width = u64::from(super::page_px_from_dpi(210.0, capped));
+        let height = u64::from(super::page_px_from_dpi(297.0, capped));
+        assert!(width * height <= super::MAX_PREVIEW_PIXELS);
+    }
+
+    #[test]
+    fn should_parse_paper_fill_from_panel_bg_color() {
+        let panel = |bg: Option<&str>| PrintPanel {
+            bg_color: bg.map(str::to_owned),
+            ..PrintPanel::default()
+        };
+        assert_eq!(paper_fill_rgba(&panel(None)), super::PAPER_FILL_WHITE);
+        assert_eq!(paper_fill_rgba(&panel(Some("  "))), super::PAPER_FILL_WHITE);
+        assert_eq!(
+            paper_fill_rgba(&panel(Some("#FFFFFF"))),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(paper_fill_rgba(&panel(Some("#000000"))), [0, 0, 0, 255]);
+        assert_eq!(paper_fill_rgba(&panel(Some("#f00"))), [255, 0, 0, 255]);
+        assert_eq!(
+            paper_fill_rgba(&panel(Some(" #ff000080 "))),
+            [255, 0, 0, 128]
+        );
+        assert_eq!(paper_fill_rgba(&panel(Some("0x00FF00"))), [0, 255, 0, 255]);
+        assert_eq!(
+            paper_fill_rgba(&panel(Some("not-a-color"))),
+            super::PAPER_FILL_WHITE
+        );
+        assert_eq!(
+            paper_fill_rgba(&panel(Some("#12"))),
+            super::PAPER_FILL_WHITE
+        );
+        assert_eq!(
+            paper_fill_rgba(&panel(Some("#GGGGGG"))),
+            super::PAPER_FILL_WHITE
+        );
+    }
+
+    #[test]
     fn should_build_render_panel_with_paper_first_and_synced_attributes() {
         let mut doc = doc_with(
             vec![
@@ -1149,11 +1292,11 @@ mod tests {
             0,
         );
         doc.models[0].z_index = 99;
-        doc.panel.print_attribute = Some(ol_core::print::model::PrintAttribute {
+        doc.panel.print_attribute = Some(PrintAttribute {
             print_paper_width: Some(100.0),
             print_paper_height: Some(120.0),
             print_copy_num: Some(3),
-            ..ol_core::print::model::PrintAttribute::default()
+            ..PrintAttribute::default()
         });
 
         let panel = render_panel(&doc);
@@ -1207,11 +1350,13 @@ mod tests {
 
     #[test]
     fn should_render_blank_panel_at_paper_pixel_size() {
-        let doc = blank_template_doc(Some(60), Some(50));
+        let mut doc = blank_template_doc(Some(60), Some(50));
         assert_eq!((doc.paper.width, doc.paper.height), (60, 50));
         assert_eq!(doc.panel.paper_width, 60.0);
         assert_eq!(doc.panel.paper_height, 50.0);
+        doc.panel.bg_color = Some("#102030".to_owned());
         let panel = render_panel(&doc);
+        assert_eq!(paper_fill_rgba(&panel), [16, 32, 48, 255]);
         let attribute = panel
             .print_attribute
             .as_ref()
@@ -1228,20 +1373,26 @@ mod tests {
             system_font_dirs: Vec::new(),
             ..FontConfig::default()
         });
-        let image = ol_print::preview::render_preview(
+        let image = render_preview_with_background(
             &panel,
             &[],
-            &ol_core::print::context::PdfPrintContext::create_default(),
+            &PdfPrintContext::create_default(),
             &fonts,
             true,
             render_dpi(1.0),
+            paper_fill_rgba(&panel),
         )
         .expect("空白面板应渲染");
         assert_eq!(image.dimensions(), (page_px(60.0, 1.0), page_px(50.0, 1.0)));
-        let image2 = ol_print::preview::render_preview(
+        assert_eq!(
+            image.get_pixel(0, 0).0,
+            [16, 32, 48, 255],
+            "应使用面板背景色"
+        );
+        let image2 = render_preview(
             &panel,
             &[],
-            &ol_core::print::context::PdfPrintContext::create_default(),
+            &PdfPrintContext::create_default(),
             &fonts,
             true,
             render_dpi(2.0),
@@ -1876,21 +2027,21 @@ mod tests {
     }
 
     /// 构造画布交互测试视口。
-    fn ctx_view() -> crate::designer::canvas::CanvasView {
-        crate::designer::canvas::CanvasView::new((400.0, 300.0))
+    fn ctx_view() -> CanvasView {
+        CanvasView::new((400.0, 300.0))
     }
 
     /// Java `Math.round` 测试副本。
     ///
     /// 形参 `value`：浮点值。
     fn java_round_f32(value: f32) -> i32 {
-        ol_core::javacompat::floatdec::java_round(value)
+        java_round(value)
     }
 
     /// 纸张构造辅助（避免多次写全字段）。
     struct PrintModelPaper {
         /// 纸张模型。
-        model: ol_core::print::model::PrintModel,
+        model: PrintModel,
     }
 
     impl PrintModelPaper {
@@ -1902,19 +2053,19 @@ mod tests {
         /// 形参 `height`：高（毫米）。
         fn new(left: i32, top: i32, width: i32, height: i32) -> Self {
             Self {
-                model: ol_core::print::model::PrintModel {
+                model: PrintModel {
                     classify: Some("paper".to_owned()),
                     left,
                     top,
                     width,
                     height,
-                    ..ol_core::print::model::PrintModel::default()
+                    ..PrintModel::default()
                 },
             }
         }
 
         /// 返回纸张模型引用。
-        fn as_model(&self) -> &ol_core::print::model::PrintModel {
+        fn as_model(&self) -> &PrintModel {
             &self.model
         }
     }

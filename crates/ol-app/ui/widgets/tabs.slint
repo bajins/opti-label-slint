@@ -5,6 +5,8 @@ import { Theme } from "../theme.slint";
 export component Tabs inherits Rectangle {
     in property <[string]> tabs;
     in-out property <int> current: 0;
+    // 是否允许切换与键盘导航；禁用时保留视觉呈现（设计器 VIEW 只读整树禁用）。
+    in property <bool> interactive: true;
     callback changed(int);
 
     accessible-role: tab-list;
@@ -18,7 +20,7 @@ export component Tabs inherits Rectangle {
 
     // 选中指定标签并通知外部；重复选中当前标签不触发回调。
     function select(index: int) {
-        if index >= 0 && index < root.tabs.length && index != root.current {
+        if root.interactive && index >= 0 && index < root.tabs.length && index != root.current {
             root.current = index;
             root.changed(index);
         }
@@ -77,6 +79,7 @@ export component Tabs inherits Rectangle {
             }
 
             tab-touch := TouchArea {
+                enabled: root.interactive;
                 mouse-cursor: pointer;
                 clicked => {
                     focus-scope.focus();
@@ -91,6 +94,7 @@ export component Tabs inherits Rectangle {
         y: 0;
         width: 0;
         height: 0;
+        enabled: root.interactive;
         key-pressed(event) => {
             if event.text == Key.LeftArrow {
                 root.select(root.current - 1);

@@ -16,7 +16,7 @@ use ol_core::print::defaults::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, normal
 use ol_core::print::model::PrintPanel;
 
 use crate::fonts::FontRegistry;
-use crate::raster::render_plan;
+use crate::raster::{DEFAULT_PAGE_BACKGROUND, render_plan_with_background};
 use crate::render::plan::{POINTS_PER_MM, PagePlan, RenderInput, RenderPlan};
 use crate::render::{build_plan_graphics, build_plan_legacy};
 
@@ -49,6 +49,35 @@ pub fn render_preview(
     content_to_pdf: bool,
     dpi: f32,
 ) -> Result<RgbaImage, AppError> {
+    render_preview_with_background(
+        panel,
+        datas,
+        ctx,
+        fonts,
+        content_to_pdf,
+        dpi,
+        DEFAULT_PAGE_BACKGROUND,
+    )
+}
+
+/// 渲染打印预览首页并指定页面背景色 RGBA。
+///
+/// 形参 `panel`：打印模板面板（组件、纸张与打印属性）；
+/// 形参 `datas`：打印数据行（空列表按 1 个占位标签渲染）；
+/// 形参 `ctx`：打印渲染上下文（DPI/方向/份数等，透传给分页与绘制项）；
+/// 形参 `fonts`：字体注册表（文本排版与条码码文字度量）；
+/// 形参 `content_to_pdf`：true 走 LegacyPdf 分页（PDF 预览口径），false 走 Graphics 分页；
+/// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96；
+/// 形参 `background`：页面底色 RGBA（设计器画布按面板背景色传入，默认白色）。
+pub fn render_preview_with_background(
+    panel: &PrintPanel,
+    datas: &[PrintData],
+    ctx: &PdfPrintContext,
+    fonts: &FontRegistry,
+    content_to_pdf: bool,
+    dpi: f32,
+    background: [u8; 4],
+) -> Result<RgbaImage, AppError> {
     let (page_width_mm, page_height_mm) = if content_to_pdf {
         // LegacyPdf 的页面尺寸由打印属性决定；预先归一化只为给 RenderInput 一个与实际
         // 页面一致的值（分页器内部仍按同一规则计算）。
@@ -72,18 +101,32 @@ pub fn render_preview(
     } else {
         build_plan_graphics(&input, fonts)?
     };
-    first_page_image(&mut plan, dpi)
+    first_page_image_with_background(&mut plan, dpi, background)
 }
 
 /// 光栅化 plan 首页；空计划补一张白底单页。
 ///
-/// 先截断到首页再交给 [`render_plan`]：该后端会把传入计划的每一页都光栅化并同时持有
+/// 先截断到首页再交给 [`render_plan_with_background`]：该后端会把传入计划的每一页都光栅化并同时持有
 /// 全部页面图像，多页预览若直接渲染会按页数累积内存与耗时（后续页的图片复制、页缓冲
 /// 与字形栅格化都不应发生在预览首页）。
 ///
 /// 形参 `plan`：渲染计划（可能没有页面）；
 /// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96。
+#[cfg(test)]
 fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppError> {
+    first_page_image_with_background(plan, dpi, DEFAULT_PAGE_BACKGROUND)
+}
+
+/// 光栅化 plan 首页并指定页面背景色；空计划补一张该底色单页。
+///
+/// 形参 `plan`：渲染计划（可能没有页面）；
+/// 形参 `dpi`：预览 DPI，`<= 0` 或非有限值按 96；
+/// 形参 `background`：页面底色 RGBA。
+fn first_page_image_with_background(
+    plan: &mut RenderPlan,
+    dpi: f32,
+    background: [u8; 4],
+) -> Result<RgbaImage, AppError> {
     // 只保留首页；truncate 同时释放后续页的绘制项（图片/文本等）。
     plan.pages.truncate(1);
     if plan.pages.is_empty() {
@@ -97,7 +140,7 @@ fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppErr
     } else {
         DEFAULT_PREVIEW_DPI
     };
-    render_plan(plan, dpi)?
+    render_plan_with_background(plan, dpi, background)?
         .into_iter()
         .next()
         .ok_or_else(|| AppError::internal("预览渲染未产出页面".to_owned()))
@@ -105,7 +148,7 @@ fn first_page_image(plan: &mut RenderPlan, dpi: f32) -> Result<RgbaImage, AppErr
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_PREVIEW_DPI, first_page_image};
+    use super::{DEFAULT_PREVIEW_DPI, first_page_image, first_page_image_with_background};
     use crate::render::DrawItem;
     use crate::render::plan::{CoordinateMode, PagePlan, RectPt, RenderPlan};
     use image::{Rgba, RgbaImage};
@@ -123,6 +166,24 @@ mod tests {
         assert_eq!(image.dimensions(), (100, 50));
         assert!(image.pixels().all(|pixel| pixel.0 == [255, 255, 255, 255]));
         assert_eq!(plan.pages.len(), 1, "空计划应补一张占位页");
+    }
+
+    /// 指定背景色应铺满整页，默认白底行为保持不变。
+    #[test]
+    fn should_fill_custom_page_background() {
+        let mut plan = RenderPlan {
+            mode: CoordinateMode::LegacyPdf,
+            page_width_pt: 100.0,
+            page_height_pt: 50.0,
+            pages: Vec::new(),
+        };
+        let image = first_page_image_with_background(&mut plan, 72.0, [10, 20, 30, 255])
+            .expect("自定义底色应渲染");
+        assert_eq!(image.dimensions(), (100, 50));
+        assert!(
+            image.pixels().all(|pixel| pixel.0 == [10, 20, 30, 255]),
+            "整页应按指定 RGBA 填充"
+        );
     }
 
     /// 多页计划只光栅化首页：后续页若被渲染，会复制其大图并额外分配页缓冲。
