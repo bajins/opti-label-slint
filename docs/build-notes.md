@@ -421,6 +421,10 @@ graphics plan 1（9）；legacy plan 7；source 8；pdfium 绑定失败 1；text
      生成帧含 `^XA` 与绑定数据 `ABC-123`；发送失败为 `打印服务异常:端口被占用` 单层前缀。
 - 一并修正 `execute_with_retry` 最后一次失败仍记录「退避后重试」的日志文案（改为
   「重试耗尽」；Task 5 审查结转，不影响返回值）。
+- 审查修复（Task 12 复审）：`PrintDispatcher::print` 在路由前调用
+  `PrintRequest::validate_ingress`，模板 10 MiB/内容 50 MiB/`filePath`/`tempPath` 元数据
+  上限与 YAML 别名 50 对 REST/WS/桌面统一生效；`engine::dispatcher` 新增「超限拒绝且
+  未触达 Provider」测试，`engine::request` 新增 `filePath`/`tempPath` 元数据分类测试。
 
 **Java 线协议夹具（8 个，源项目只读）**
 
@@ -471,9 +475,9 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 | --- | --- | --- |
 | `cargo fmt --all -- --check` | 通过 | 1s |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 10s |
-| `cargo test --workspace` | **1311 passed / 0 failed / 9 ignored** | 78s |
-| `cargo test -p ol-print` | **458 passed / 0 failed / 0 ignored** | — |
-| `cargo build --workspace` | 通过 | 60s |
+| `cargo test --workspace` | **1313 passed / 0 failed / 9 ignored** | 82s |
+| `cargo test -p ol-print` | **460 passed / 0 failed / 0 ignored** | — |
+| `cargo build --workspace` | 通过 | 18s（增量；首轮 60s） |
 | `powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify` | PASS（8 夹具） | 4s |
 | `git diff --exit-code -- crates/ol-print/tests/fixtures/wire` | 无差异 | — |
 | `git status --porcelain`（源项目，前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
