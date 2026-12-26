@@ -3,7 +3,8 @@
 //! 核心逻辑：`ol-print` 只定义平台无关的端口 trait，Windows FFI 实现位于 `ol-app::winspool`，
 //! 测试注入内存假后端即可覆盖策略路由与参数传递：
 //! - [`PrintPage`]：单页 RGBA8 位图（行优先，长度 = 宽 × 高 × 4）；
-//! - [`BitmapPrinterBackend`]：自绘式策略统一出口（逐份逐页打印位图 + 打印机 DPI 查询）；
+//! - [`BitmapPrinterBackend`]：自绘式策略统一出口（批量打印、可选流式逐页打印与 DPI 查询）；
+//! - [`BitmapPrintJob`]：流式打印作业（PDF 等逐页渲染来源按页提交，内存只驻留当前页）；
 //! - [`DocPrinterBackend`]：文档投递式策略出口（按 datatype 发送原始文档字节）；
 //! - [`PrinterCatalog`]：系统打印机枚举端口；
 //! - [`HtmlRenderer`]：HTML 渲染端口，P3c 提供 [`UnavailableHtmlRenderer`] 占位实现。
@@ -66,6 +67,21 @@ impl PrintPage {
     }
 }
 
+/// 流式位图打印作业：后端在一个打印作业内逐页接收页面。
+///
+/// 调用方按物理页序提交页面（多份打印时按份重复提交），全部页面提交成功后必须调用
+/// [`BitmapPrintJob::finish`]；未 finish 即丢弃作业视为中止，由后端 RAII 清理已打开的
+/// 文档/页面层级。该接口用于 PDF 等逐页渲染来源，避免一次持有全部页面位图。
+pub trait BitmapPrintJob {
+    /// 在作业内打印一页；调用顺序即物理页序。
+    ///
+    /// 形参 `page`：待打印位图页。
+    fn print_page(&mut self, page: PrintPage) -> Result<(), PrintError>;
+
+    /// 成功结束打印作业（结束文档并刷新到打印队列）。
+    fn finish(&mut self) -> Result<(), PrintError>;
+}
+
 /// 位图打印后端：自绘式策略把渲染结果统一交给该端口打印。
 pub trait BitmapPrinterBackend: Send + Sync {
     /// 按份数与页序打印位图页；空页列表或 0 份视为空操作。
@@ -79,6 +95,25 @@ pub trait BitmapPrinterBackend: Send + Sync {
         pages: &[PrintPage],
         copies: u32,
     ) -> Result<(), PrintError>;
+
+    /// 是否支持 [`BitmapPrinterBackend::begin_print_job`] 流式打印。
+    ///
+    /// 默认不支持；内存假后端与不关心峰值内存的调用方沿用聚合接口。
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// 打开一个流式打印作业（单作业内逐页提交）。
+    ///
+    /// 默认实现返回系统错误；支持流式的后端（GDI）在作业内复用同一设备上下文与文档，
+    /// 内存只驻留当前页。
+    ///
+    /// 形参 `printer`：目标打印机名。
+    fn begin_print_job(&self, printer: &str) -> Result<Box<dyn BitmapPrintJob>, PrintError> {
+        Err(PrintError::system(format!(
+            "位图后端不支持流式打印: {printer}"
+        )))
+    }
 
     /// 查询打印机横向分辨率（DPI）；无法获取时返回 `None`。
     ///

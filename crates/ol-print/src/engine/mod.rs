@@ -17,6 +17,7 @@ pub mod strategy;
 pub mod task;
 pub mod task_types;
 
+pub use backend::BitmapPrintJob;
 pub use backend::BitmapPrinterBackend;
 pub use backend::DocPrinterBackend;
 pub use backend::HtmlRenderer;

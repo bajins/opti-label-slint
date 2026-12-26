@@ -365,7 +365,7 @@ pub(crate) mod test_support {
 
     use super::RenderBackends;
     use crate::engine::backend::{
-        BitmapPrinterBackend, DocPrinterBackend, HtmlRenderer, PrintPage,
+        BitmapPrintJob, BitmapPrinterBackend, DocPrinterBackend, HtmlRenderer, PrintPage,
     };
     use crate::engine::error::PrintError;
     use crate::fonts::FontRegistry;
@@ -382,22 +382,47 @@ pub(crate) mod test_support {
         pub copies: u32,
     }
 
+    /// 一次流式打印作业的记录。
+    #[derive(Debug, Clone)]
+    pub(crate) struct StreamRecord {
+        /// 目标打印机名。
+        pub printer: String,
+        /// 作业内按调用顺序提交的页面（多份时为各份依次提交）。
+        pub pages: Vec<PrintPage>,
+        /// 是否调用了 `finish`。
+        pub finished: bool,
+    }
+
     /// 记录位图打印调用的假后端。
     pub(crate) struct FakeBitmap {
         /// 已记录的调用。
         pub records: Mutex<Vec<BitmapRecord>>,
         /// `printer_dpi` 的返回值。
         pub dpi: Option<u32>,
+        /// 是否声明支持流式打印。
+        pub streaming: bool,
+        /// 流式作业记录（共享给作业对象写入）。
+        pub stream_records: Arc<Mutex<Vec<StreamRecord>>>,
     }
 
     impl FakeBitmap {
-        /// 创建指定 DPI 返回值的假后端。
+        /// 创建指定 DPI 返回值的假后端（默认不支持流式打印）。
         ///
         /// 形参 `dpi`：`printer_dpi` 的返回值。
         pub(crate) fn new(dpi: Option<u32>) -> Self {
             Self {
                 records: Mutex::new(Vec::new()),
                 dpi,
+                streaming: false,
+                stream_records: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        /// 切换为支持流式打印的假后端。
+        pub(crate) fn with_streaming(self) -> Self {
+            Self {
+                streaming: true,
+                ..self
             }
         }
 
@@ -411,6 +436,46 @@ pub(crate) mod test_support {
             let records = self.records();
             assert_eq!(records.len(), 1, "应恰好有一次位图打印调用");
             records[0].pages.clone()
+        }
+
+        /// 取出全部流式作业记录。
+        pub(crate) fn stream_records(&self) -> Vec<StreamRecord> {
+            self.stream_records.lock().expect("测试锁不应毒化").clone()
+        }
+    }
+
+    /// 记录页面与 finish 状态的假流式作业。
+    struct FakePrintJob {
+        /// 共享的作业记录。
+        records: Arc<Mutex<Vec<StreamRecord>>>,
+        /// 本作业在记录表中的下标。
+        index: usize,
+    }
+
+    impl FakePrintJob {
+        /// 取得本作业的记录并执行修改。
+        ///
+        /// 形参 `f`：对记录执行的修改。
+        fn with_record<R>(&self, f: impl FnOnce(&mut StreamRecord) -> R) -> R {
+            let mut records = self.records.lock().expect("测试锁不应毒化");
+            let record = records.get_mut(self.index).expect("作业记录应存在");
+            f(record)
+        }
+    }
+
+    impl BitmapPrintJob for FakePrintJob {
+        /// 记录一页。
+        ///
+        /// 形参 `page`：待打印位图页。
+        fn print_page(&mut self, page: PrintPage) -> Result<(), PrintError> {
+            self.with_record(|record| record.pages.push(page));
+            Ok(())
+        }
+
+        /// 标记作业完成。
+        fn finish(&mut self) -> Result<(), PrintError> {
+            self.with_record(|record| record.finished = true);
+            Ok(())
         }
     }
 
@@ -431,6 +496,33 @@ pub(crate) mod test_support {
                     copies,
                 });
             Ok(())
+        }
+
+        /// 返回构造时指定的流式支持能力。
+        fn supports_streaming(&self) -> bool {
+            self.streaming
+        }
+
+        /// 为支持流式的假后端创建记录作业；否则返回默认错误。
+        fn begin_print_job(&self, printer: &str) -> Result<Box<dyn BitmapPrintJob>, PrintError> {
+            if !self.streaming {
+                return Err(PrintError::system(format!(
+                    "位图后端不支持流式打印: {printer}"
+                )));
+            }
+            let index = {
+                let mut records = self.stream_records.lock().expect("测试锁不应毒化");
+                records.push(StreamRecord {
+                    printer: printer.to_owned(),
+                    pages: Vec::new(),
+                    finished: false,
+                });
+                records.len() - 1
+            };
+            Ok(Box::new(FakePrintJob {
+                records: Arc::clone(&self.stream_records),
+                index,
+            }))
         }
 
         /// 返回构造时指定的 DPI。

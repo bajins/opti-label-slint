@@ -27,7 +27,8 @@ mod platform {
     use ol_core::error::AppError;
     use ol_core::print::dispatch::RawPrinterBackend;
     use ol_print::engine::{
-        BitmapPrinterBackend, DocPrinterBackend, PrintError, PrintPage, PrinterCatalog,
+        BitmapPrintJob, BitmapPrinterBackend, DocPrinterBackend, PrintError, PrintPage,
+        PrinterCatalog,
     };
     use tracing::warn;
     use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
@@ -429,6 +430,141 @@ mod platform {
         fn printer_dpi(&self, printer: &str) -> Option<u32> {
             try_printer_dpi(printer)
         }
+
+        /// GDI 支持在单作业内逐页打印，供 PDF 等逐页渲染来源限制内存峰值。
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        /// 打开流式 GDI 打印作业。
+        ///
+        /// 形参 `printer`：目标打印机名。
+        fn begin_print_job(&self, printer: &str) -> Result<Box<dyn BitmapPrintJob>, PrintError> {
+            begin_bitmap_print_job(printer)
+                .map(|job| Box::new(job) as Box<dyn BitmapPrintJob>)
+                .map_err(|error| PrintError::System(error.to_string()))
+        }
+    }
+
+    /// 流式 GDI 位图打印作业：单打印作业内逐页 `StartPage`/`StretchDIBits`/`EndPage`。
+    ///
+    /// 内存只驻留调用方提交的当前页与一块复用 BGRA 缓冲；调用方须在全部页面成功后
+    /// 调用 [`BitmapPrintJob::finish`]，未 finish 即丢弃由 RAII 结束已打开的文档。
+    pub struct WinBitmapPrintJob {
+        /// 目标打印机名（错误文案）。
+        printer: String,
+        /// 已打开的文档会话；Drop 时结束未关闭的页面/文档。
+        session: GdiDocSession,
+        /// 设备上下文；声明在会话之后，保证 Drop 时先结束文档再 `DeleteDC`。
+        _device: DeviceContext,
+        /// 复用的 BGRA 转换缓冲。
+        bgra: Vec<u8>,
+    }
+
+    impl BitmapPrintJob for WinBitmapPrintJob {
+        /// 在作业内打印一页。
+        ///
+        /// 形参 `page`：待打印位图页。
+        fn print_page(&mut self, page: PrintPage) -> Result<(), PrintError> {
+            draw_bitmap_page(&mut self.session, &self.printer, &page, &mut self.bgra)
+                .map_err(|error| PrintError::System(error.to_string()))
+        }
+
+        /// 结束页面与文档，把作业提交给打印队列。
+        fn finish(&mut self) -> Result<(), PrintError> {
+            self.session.end_page().map_err(|code| {
+                PrintError::System(send_error("结束打印页面", &self.printer, code).to_string())
+            })?;
+            self.session.end_doc().map_err(|code| {
+                PrintError::System(send_error("结束打印文档", &self.printer, code).to_string())
+            })
+        }
+    }
+
+    /// 打开 GDI 流式打印作业：`CreateDCW` → `StartDocW`，返回逐页提交句柄。
+    ///
+    /// 空打印机名返回与 RAW 发送一致的错误；`StartDocW` 失败时设备上下文由 RAII 释放。
+    ///
+    /// 形参 `printer_name`：目标打印机名。
+    pub fn begin_bitmap_print_job(printer_name: &str) -> Result<WinBitmapPrintJob, AppError> {
+        if printer_name.is_empty() {
+            return Err(AppError::internal(EMPTY_PRINTER_NAME));
+        }
+        let device = open_printer_dc(printer_name)?;
+        let doc_name = wide_nul(DOC_NAME);
+        let doc_info = DOCINFOW {
+            cbSize: size_of::<DOCINFOW>() as i32,
+            lpszDocName: PCWSTR(doc_name.as_ptr()),
+            lpszOutput: PCWSTR::null(),
+            lpszDatatype: PCWSTR::null(),
+            fwType: 0,
+        };
+        // SAFETY: device 来自成功的 CreateDCW；doc_info 及其指向的宽字符串在调用期间有效。
+        let job_id = unsafe { StartDocW(device.0, &doc_info) };
+        if job_id <= 0 {
+            return Err(send_error("开始打印文档", printer_name, last_error_code()));
+        }
+        Ok(WinBitmapPrintJob {
+            printer: printer_name.to_owned(),
+            session: GdiDocSession {
+                hdc: device.0,
+                doc_open: true,
+                page_open: false,
+            },
+            _device: device,
+            bgra: Vec::new(),
+        })
+    }
+
+    /// 在已打开的 GDI 文档内打印一页：`StartPage` → `StretchDIBits` → `EndPage`。
+    ///
+    /// 进入 FFI 前校验页面像素长度与 DIB 尺寸；任一步失败返回带步骤与错误码的
+    /// [`AppError`]，已打开的页面由调用方（作业 Drop）清理。
+    ///
+    /// 形参 `session`：已 `StartDocW` 的文档会话；
+    /// 形参 `printer_name`：目标打印机名（错误文案）；
+    /// 形参 `page`：待打印位图页；
+    /// 形参 `bgra`：复用的 BGRA 转换缓冲。
+    fn draw_bitmap_page(
+        session: &mut GdiDocSession,
+        printer_name: &str,
+        page: &PrintPage,
+        bgra: &mut Vec<u8>,
+    ) -> Result<(), AppError> {
+        validate_page(page)?;
+        let info = dib_info(page.width_px, page.height_px)?;
+        // SAFETY: hdc 来自成功的 CreateDCW，当前处于已开始的文档层级。
+        let started = unsafe { StartPage(session.hdc) };
+        if started <= 0 {
+            return Err(send_error("开始打印页面", printer_name, last_error_code()));
+        }
+        session.page_open = true;
+        rgba_to_bgra(&page.rgba, bgra);
+        // SAFETY: hdc 与页面层级有效；bgra 缓冲长度由 validate_page 保证覆盖整页；
+        // info 指向本函数栈上的 DIB 头；源与目标矩形一致（整页 1:1）。
+        let drawn = unsafe {
+            StretchDIBits(
+                session.hdc,
+                0,
+                0,
+                page.width_px as i32,
+                page.height_px as i32,
+                0,
+                0,
+                page.width_px as i32,
+                page.height_px as i32,
+                Some(bgra.as_ptr().cast::<c_void>()),
+                &info,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            )
+        };
+        if drawn == GDI_ERROR || drawn == 0 {
+            return Err(send_error("绘制页面", printer_name, last_error_code()));
+        }
+        session
+            .end_page()
+            .map_err(|code| send_error("结束打印页面", printer_name, code))
     }
 
     /// 校验位图页像素长度与尺寸一致。
@@ -894,6 +1030,9 @@ pub use platform::{WinBitmapPrinterBackend, WinDocPrinterBackend, WinRawPrinterB
 pub use platform::{send_raw, try_list_printer_names, try_print_bitmap_pages, try_printer_dpi};
 
 #[cfg(all(test, windows))]
+pub use platform::begin_bitmap_print_job;
+
+#[cfg(all(test, windows))]
 pub use platform::{dib_info, print_bitmap_pages_with_output, rgba_to_bgra};
 
 #[cfg(all(test, windows))]
@@ -915,8 +1054,8 @@ mod tests {
 
     use super::{
         WinBitmapPrinterBackend, WinDocPrinterBackend, WinPrinterLister, WinRawPrinterBackend,
-        dib_info, print_bitmap_pages_with_output, rgba_to_bgra, send_raw, try_list_printer_names,
-        try_print_bitmap_pages, try_printer_dpi,
+        begin_bitmap_print_job, dib_info, print_bitmap_pages_with_output, rgba_to_bgra, send_raw,
+        try_list_printer_names, try_print_bitmap_pages, try_printer_dpi,
     };
     use crate::ports::PrinterLister;
 
@@ -1028,6 +1167,27 @@ mod tests {
             .print_pages("__optilabel_missing_printer__", &[], 1)
             .expect("空页列表应为空操作");
         assert_eq!(bitmap.printer_dpi("__optilabel_missing_printer__"), None);
+
+        // GDI 后端声明支持流式打印；空名与不存在的打印机在打开作业时返回错误。
+        assert!(bitmap.supports_streaming());
+        let error = bitmap
+            .begin_print_job("")
+            .err()
+            .expect("空打印机名应被拒绝");
+        assert_eq!(error, PrintError::System("打印机名称不能为空".to_owned()));
+        let error = begin_bitmap_print_job("")
+            .err()
+            .expect("空打印机名应被拒绝");
+        assert_eq!(error, AppError::internal("打印机名称不能为空"));
+        let error = begin_bitmap_print_job("__optilabel_missing_printer__")
+            .err()
+            .expect("不存在的打印机应打开作业失败");
+        let message = error.to_string();
+        assert!(
+            message.contains("__optilabel_missing_printer__"),
+            "错误应包含打印机名: {message}"
+        );
+        assert!(message.contains("失败:"), "错误应包含失败步骤: {message}");
 
         let doc = WinDocPrinterBackend;
         let error = doc

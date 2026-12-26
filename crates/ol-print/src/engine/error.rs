@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use ol_core::error::AppError;
+
 /// 参数必填校验失败的错误码（对齐源 `PrintDispatcher.CODE_PARAM_REQUIRED`）。
 pub const CODE_PARAM_REQUIRED: i32 = 4001;
 
@@ -77,6 +79,15 @@ impl fmt::Display for PrintError {
 }
 
 impl std::error::Error for PrintError {}
+
+impl From<AppError> for PrintError {
+    /// 把底层错误折算为打印系统异常，保留诊断文案（对齐系统异常仅内部诊断的口径）。
+    ///
+    /// 形参 `error`：底层 `AppError`。
+    fn from(error: AppError) -> Self {
+        Self::System(error.to_string())
+    }
+}
 
 #[cfg(test)]
 mod tests {

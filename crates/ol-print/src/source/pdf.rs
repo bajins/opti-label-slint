@@ -5,6 +5,10 @@
 //! 自动应用页面 `/Rotate`。单文档页数上限 100（源打印场景的标签页数远低于此），
 //! 单页像素上限 1 亿（约 400MB RGBA），超限返回错误而非分配。
 //!
+//! 两个入口共用同一渲染循环：[`rasterize_pdf`] 聚合返回全部页面（预览等小文档场景），
+//! [`rasterize_pdf_visit`] 每渲染完一页立即交给调用方（打印路径按页打印，内存只驻留
+//! 当前页，避免多页大文档全量驻留导致 OOM）。
+//!
 //! 错误文案：动态库缺失/绑定失败为 `pdfium 动态库未找到: {path}`；解析、页数超限、
 //! 渲染失败为 `PDF 渲染失败: {msg}`；全部为 [`AppError::internal`]，不 panic。
 //! `dpi` 非有限或非正时回退 96（与光栅后端及源预览默认值一致）。
@@ -26,7 +30,7 @@ const MAX_PDF_PAGES: i32 = 100;
 /// 单页最大像素数（100M 像素 ≈ 400MB RGBA）。
 const MAX_PAGE_PIXELS: u64 = 100_000_000;
 
-/// 把 PDF 字节逐页光栅化为 RGBA 图像。
+/// 把 PDF 字节逐页光栅化为 RGBA 图像（聚合返回全部页面）。
 ///
 /// 页面尺寸按 `dpi` 从 pt 换算为像素；pdfium 负责白底清屏与页面 `/Rotate`。
 /// pdfium 绑定为进程级一次性动作：首次成功绑定后所有调用复用同一动态库，后续传入的
@@ -40,6 +44,33 @@ pub fn rasterize_pdf(
     dpi: f32,
     pdfium_dir: Option<&Path>,
 ) -> Result<Vec<RgbaImage>, AppError> {
+    let mut pages = Vec::new();
+    rasterize_pdf_visit::<AppError, _>(pdf, dpi, pdfium_dir, |_index, image| {
+        pages.push(image);
+        Ok(())
+    })?;
+    Ok(pages)
+}
+
+/// 逐页光栅化 PDF 并在每页完成后立即回调（打印路径避免全量驻留页面）。
+///
+/// 页面尺寸/页数/单页像素限制与 [`rasterize_pdf`] 相同；回调按页序收到 0 基页号与
+/// RGBA 图像，返回错误时立即中止并原样传播该错误。
+///
+/// 形参 `pdf`：PDF 文件字节；
+/// 形参 `dpi`：目标 DPI，`<=0` 或非有限时按 96 处理；
+/// 形参 `pdfium_dir`：pdfium 动态库目录；`None` 时按平台库名从系统搜索路径加载；
+/// 形参 `visit`：每页回调（页号, 图像），可返回任意实现了 `From<AppError>` 的错误类型。
+pub fn rasterize_pdf_visit<E, F>(
+    pdf: &[u8],
+    dpi: f32,
+    pdfium_dir: Option<&Path>,
+    mut visit: F,
+) -> Result<(), E>
+where
+    E: From<AppError>,
+    F: FnMut(u32, RgbaImage) -> Result<(), E>,
+{
     let dpi = normalize_dpi(dpi);
     let pdfium = pdfium::bind(pdfium_dir)?;
     let document = pdfium
@@ -47,7 +78,6 @@ pub fn rasterize_pdf(
         .map_err(|error| render_error(format!("文档解析失败：{error}")))?;
     let page_count = document.pages().len();
     ensure_page_count(page_count)?;
-    let mut pages = Vec::with_capacity(page_count as usize);
     for index in 0..page_count {
         let page = document
             .pages()
@@ -63,16 +93,16 @@ pub fn rasterize_pdf(
         let (width, height) = (bitmap.width(), bitmap.height());
         if width <= 0 || height <= 0 {
             debug!("pdfium 返回非法位图尺寸：{width}×{height}");
-            return Err(render_error(format!("第 {} 页像素尺寸非法", index + 1)));
+            return Err(render_error(format!("第 {} 页像素尺寸非法", index + 1)).into());
         }
         let bytes = bitmap.as_rgba_bytes();
         let image = RgbaImage::from_raw(width as u32, height as u32, bytes).ok_or_else(|| {
             debug!("pdfium 位图缓冲与尺寸不一致：{width}×{height}");
             render_error(format!("第 {} 页像素缓冲尺寸不一致", index + 1))
         })?;
-        pages.push(image);
+        visit(index as u32, image)?;
     }
-    Ok(pages)
+    Ok(())
 }
 
 /// 归一化 DPI：非有限或非正回退 [`DEFAULT_DPI`]。

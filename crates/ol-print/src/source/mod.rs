@@ -14,5 +14,6 @@ mod pdfium;
 mod svg;
 
 pub use pdf::rasterize_pdf;
+pub use pdf::rasterize_pdf_visit;
 pub use svg::rasterize_svg;
 pub use svg::rasterize_svg_with_fallback;
