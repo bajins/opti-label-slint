@@ -5,3 +5,5 @@ crates/ol-print/tests/fixtures/render/** -text
 crates/ol-print/tests/fixtures/text/** -text
 # 条码 PNG 自建基线为逐字节基线（含 MANIFEST.sha256），禁止换行转换。
 crates/ol-print/tests/fixtures/barcode_image/** -text
+# P3c 线协议 Java 夹具（紧凑 JSON + LF、MANIFEST.sha256），禁止换行转换。
+crates/ol-print/tests/fixtures/wire/** -text

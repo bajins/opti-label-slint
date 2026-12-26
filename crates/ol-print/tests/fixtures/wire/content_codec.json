@@ -1,0 +1,1 @@
+{"plain":"hello 世界","base64":"hello 世界","padded_base64":"hi","no_pad_base64":"abc","short":"ab","non_multiple_of_4":"abcde","invalid_padding":"A===","with_space":"YW Jj","trailing_bits":"\u0000","invalid_utf8":"�m�","array_numbers":"[72, 105]","array_mixed":"[72, a, null, true]","object":"{b=2, a=x}","number":"72","double":"1.5","bool":"���","null":null}
