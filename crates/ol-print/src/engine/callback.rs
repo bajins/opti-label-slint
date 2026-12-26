@@ -6,7 +6,8 @@
 //!   使慢回调或失败回调不占用打印线程、不并发冲击调用方；
 //! - 线程内惰性构造阻塞 HTTP 客户端（连接超时 5 秒、请求总超时 10 秒），
 //!   以 `POST` + `Content-Type: application/json` 发送 `PrintTaskResult` JSON；
-//! - 回调失败（序列化、网络、非 2xx 响应）仅 `warn!` 记录，不抛异常、不影响后续回调；
+//! - 回调失败（序列化、网络、非 2xx 响应）仅 `error!` 记录（对齐源 `logger.error`），
+//!   不抛异常、不影响后续回调；
 //! - 线程句柄在析构时直接脱离（不 join），不阻塞进程退出。
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,14 +17,15 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 use reqwest::header::CONTENT_TYPE;
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::engine::task_types::PrintTaskResult;
 
 /// 回调连接超时：建立 TCP 连接最多等待 5 秒（对齐源 `setConnectTimeout(5000)`）。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 回调请求总超时：等待响应最多 10 秒（对齐源 `setReadTimeout(10000)`）。
+/// 回调请求总超时：约束整次请求（连接+发送+读取）最多 10 秒；
+/// 源为单次读取超时，语义差异见 `docs/parity/README.md`。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 回调工作线程名称，便于线程转储与诊断。
@@ -59,7 +61,7 @@ impl PrintCallbackExecutor {
 
     /// 异步回调打印结果；URL 为空/`None` 或结果 `None` 时直接忽略。
     ///
-    /// 消息入队后立即返回，不阻塞调用方；回调串行执行，失败仅记录警告。
+    /// 消息入队后立即返回，不阻塞调用方；回调串行执行，失败仅记录错误日志。
     /// 形参 `callback_url`：回调目标地址，`None` 或空串表示不回调；
     /// 形参 `result`：待回调的打印任务结果，`None` 表示无可回调结果。
     pub fn callback(&self, callback_url: Option<&str>, result: Option<&PrintTaskResult>) {
@@ -70,7 +72,7 @@ impl PrintCallbackExecutor {
             return;
         };
         let Some(sender) = self.sender.as_ref() else {
-            warn!(url, "打印回调执行器不可用，忽略回调, url={url}");
+            error!(url, "打印回调执行器不可用，忽略回调");
             return;
         };
         let message = CallbackMessage {
@@ -79,7 +81,7 @@ impl PrintCallbackExecutor {
         };
         if let Err(error) = sender.send(message) {
             // 工作线程已退出（仅在进程退出或线程启动失败等异常情况下出现）。
-            warn!(url, error = %error, "提交打印回调失败, url={url}");
+            error!(url, %error, "提交打印回调失败");
         }
     }
 
@@ -200,7 +202,7 @@ impl HttpPoster {
     }
 }
 
-/// 单线程工作循环：串行取出回调消息，序列化后投递，失败仅记录警告。
+/// 单线程工作循环：串行取出回调消息，序列化后投递，失败仅记录错误日志。
 ///
 /// 形参 `receiver`：回调消息队列接收端，发送端全部释放后循环结束；
 /// 形参 `poster`：实际执行投递的闭包。
@@ -209,26 +211,22 @@ fn worker_loop(receiver: Receiver<CallbackMessage>, poster: Poster) {
         let body = match serde_json::to_string(&message.result) {
             Ok(body) => body,
             Err(error) => {
-                warn!(
+                error!(
                     url = %message.url,
                     task_id = ?message.result.task_id,
-                    error = %error,
-                    "打印结果回调序列化失败, url={}, taskId={:?}",
-                    message.url,
-                    message.result.task_id
+                    %error,
+                    "打印结果回调序列化失败"
                 );
                 continue;
             }
         };
         if let Err(error) = poster(&message.url, &body) {
-            // 回调失败属外部系统异常，仅记录警告，不中断后续回调。
-            warn!(
+            // 回调失败属外部系统异常，仅记录错误日志，不中断后续回调。
+            error!(
                 url = %message.url,
                 task_id = ?message.result.task_id,
-                error = %error,
-                "打印结果回调失败, url={}, taskId={:?}",
-                message.url,
-                message.result.task_id
+                %error,
+                "打印结果回调失败"
             );
         }
     }

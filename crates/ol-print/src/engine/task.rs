@@ -112,23 +112,26 @@ impl PrintTaskManager {
         }
         let now = (self.now_ms)();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let expired = match state.tasks.get(task_id) {
-            Some(result) => is_expired(result, now),
-            None => return,
+        let snapshot = {
+            let Some(result) = state.tasks.get_mut(task_id) else {
+                return;
+            };
+            if is_expired(result, now) {
+                None
+            } else {
+                result.status = status;
+                result.result_msg = result_msg.map(str::to_owned);
+                result.finish_time = now;
+                Some(result.clone())
+            }
         };
-        if expired {
+        let Some(snapshot) = snapshot else {
             // 过期任务按不存在处理，惰性移除后忽略本次更新。
             state.tasks.remove(task_id);
             return;
-        }
-        let Some(result) = state.tasks.get_mut(task_id) else {
-            return;
         };
-        result.status = status;
-        result.result_msg = result_msg.map(str::to_owned);
-        result.finish_time = now;
         // 广播更新后的最新快照；无订阅者时 send 返回错误，按源事件总线语义忽略。
-        let _ = self.events.send(result.clone());
+        let _ = self.events.send(snapshot);
     }
 
     /// 查询任务结果快照。
@@ -141,12 +144,12 @@ impl PrintTaskManager {
         }
         let now = (self.now_ms)();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let expired = is_expired(state.tasks.get(task_id)?, now);
-        if expired {
+        let result = state.tasks.get(task_id)?.clone();
+        if is_expired(&result, now) {
             state.tasks.remove(task_id);
             return None;
         }
-        state.tasks.get(task_id).cloned()
+        Some(result)
     }
 
     /// 订阅任务状态变更事件。
@@ -165,6 +168,9 @@ impl Default for PrintTaskManager {
 }
 
 /// 判断任务在 `now` 时刻是否已过期：自写入起满 [`TASK_TTL_MS`] 即过期。
+///
+/// 形参 `result`：待判断的任务结果快照（读取 `create_time` 作为写入时间）；
+/// 形参 `now`：当前 epoch 毫秒。
 fn is_expired(result: &PrintTaskResult, now: i64) -> bool {
     now.saturating_sub(result.create_time) >= TASK_TTL_MS
 }
