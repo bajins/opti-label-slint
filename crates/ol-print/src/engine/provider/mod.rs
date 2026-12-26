@@ -35,8 +35,10 @@ use crate::engine::task::PrintTaskManager;
 use crate::fonts::FontRegistry;
 
 pub mod instruction;
+pub mod optilabel;
 
 pub use instruction::InstructionPrintProvider;
+pub use optilabel::OptiLabelPrintProvider;
 
 /// 一次打印运行期所需的端口与资源集合。
 ///

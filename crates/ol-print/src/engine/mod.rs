@@ -40,6 +40,7 @@ pub use optilabel_utils::generate_pdf_file_name;
 pub use optilabel_utils::pdf_output_dir;
 pub use optilabel_utils::print_by_template;
 pub use provider::InstructionPrintProvider;
+pub use provider::OptiLabelPrintProvider;
 pub use provider::PrintProvider;
 pub use provider::PrintRuntime;
 pub use provider::check_label_temp_data;

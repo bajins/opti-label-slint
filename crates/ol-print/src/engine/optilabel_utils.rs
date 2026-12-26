@@ -445,7 +445,7 @@ mod tests {
 
     use super::{
         AssembledContent, assemble_content, build_pdf_path, enqueue_optilabel,
-        generate_pdf_file_name, pdf_output_dir, print_by_template,
+        generate_pdf_file_name, pdf_output_dir, print_by_template, random_short_hex,
     };
     use crate::engine::backend::{BitmapPrinterBackend, PrintPage, PrinterCatalog};
     use crate::engine::callback::PrintCallbackExecutor;
@@ -564,6 +564,31 @@ mod tests {
         assert!(output.is_dir(), "应按日期创建 PDF 输出目录");
         // 目录已存在时重复调用不报错。
         assert_eq!(pdf_output_dir(dir.path(), date), output);
+    }
+
+    #[test]
+    fn should_generate_unique_file_names_with_prefix_and_hex_short_code() {
+        // 移植源 OptiLabelPrintUtilsTest：同毫秒多次生成不冲突、前缀与 .pdf 后缀正确。
+        let mut names = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let short = random_short_hex();
+            assert_eq!(short.len(), 8);
+            assert!(
+                short
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            );
+            let name = generate_pdf_file_name("AR", 1_700_000_000_000, &short);
+            assert!(name.starts_with("AR"));
+            assert!(name.ends_with(".pdf"));
+            assert!(name.contains('-'));
+            assert!(names.insert(name.clone()), "文件名应唯一: {name}");
+        }
+        // 无前缀时以时间戳开头（源断言去掉 .pdf 后含 '-' 分隔的短码）。
+        assert_eq!(
+            generate_pdf_file_name("", 123, "deadbeef"),
+            "123-deadbeef.pdf"
+        );
     }
 
     #[test]
