@@ -27,6 +27,7 @@ import { LabelTplPage } from "label_tpl.slint";
 import { OcrLogPage } from "ocr_log.slint";
 import { OcrMatchPage } from "ocr_match.slint";
 import { PrinterTplPage } from "printer_tpl.slint";
+import { PrinterQueryPage } from "printer_query.slint";
 import { SupPage } from "sup.slint";
 import { SupMtrlPage } from "sup_mtrl.slint";
 import { FieldPage } from "field.slint";
@@ -863,7 +864,7 @@ export component Shell inherits Rectangle {
                     }
                 }
 
-                // 内容区：按当前页面渲染业务页组件，未接入页面显示「页面施工中」。
+                // 内容区：按当前页面渲染业务页组件。
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 100%;
@@ -909,6 +910,10 @@ export component Shell inherits Rectangle {
                             width: 100%;
                             height: 100%;
                         }
+                        if root.current-page == 7 : PrinterQueryPage {
+                            width: 100%;
+                            height: 100%;
+                        }
                         if root.current-page == 8 : UserPage {
                             width: 100%;
                             height: 100%;
@@ -920,33 +925,6 @@ export component Shell inherits Rectangle {
                         if root.current-page == 10 : SystemConfigPage {
                             width: 100%;
                             height: 100%;
-                        }
-
-                        // 打印机查询在 P1 仍为占位页。
-                        if root.current-page == 7 : Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            background: Theme.bg;
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 8px;
-
-                                Text {
-                                    text: root.page-title;
-                                    color: Theme.text;
-                                    font-size: 20px;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                }
-
-                                Text {
-                                    text: "页面施工中";
-                                    color: Theme.muted;
-                                    font-size: Theme.font-size-md;
-                                    horizontal-alignment: center;
-                                }
-                            }
                         }
                     }
                 }

@@ -1,9 +1,10 @@
-//! 外部能力端口：文件夹监控与打印机枚举的显式抽象。
+//! 外部能力端口：文件夹监控、打印机枚举与远程打印机发现的显式抽象。
 //!
 //! 通过端口让系统配置页面向稳定接口编程：文件夹监控由 [`SwappableFolderWatch`] 在服务
 //! 装配完成后绑定真实监控服务，未就绪期间明确返回未接入错误；打印机枚举在 P3a 起由
 //! `crate::winspool::WinPrinterLister` 提供真实 Winspool 实现，[`EmptyPrinterLister`]
-//! 仅保留给测试注入与未装配场景，避免启动早期误报能力已完成。
+//! 仅保留给测试注入与未装配场景，避免启动早期误报能力已完成；远程打印机发现在发现
+//! 模块接入前由 [`DisabledDiscovery`] 明确返回未启用。
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -139,6 +140,41 @@ impl PrinterLister for EmptyPrinterLister {
     }
 }
 
+/// 远程打印机行：局域网发现服务返回的对端客户端及其可用打印机。
+///
+/// P5 发现模块接入前由 [`DiscoveryPeersPort`] 的默认实现恒返回未启用；接入后把发现
+/// 服务的 `PeerInfo` 映射为本结构，打印机查询页无需改动。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePrinterRow {
+    /// 客户端名称。
+    pub client_name: String,
+    /// 客户端 IP 地址。
+    pub ip: String,
+    /// 客户端服务端口。
+    pub port: i32,
+    /// 客户端可用打印机名称列表。
+    pub printers: Vec<String>,
+}
+
+/// 远程打印机发现端口：返回局域网内发现服务收集的对端打印机列表。
+pub trait DiscoveryPeersPort: Send + Sync {
+    /// 返回远程打印机行列表；`None` 表示发现模块未启用。
+    fn discover_peers(&self) -> Option<Vec<RemotePrinterRow>>;
+}
+
+/// 发现模块未启用时的默认端口：恒返回 `None`。
+///
+/// P5 接入真实发现服务后以映射 `PeerInfo` 的实现替换；打印机查询页在此前始终按
+/// 「远程发现未启用」提示与占位展示。
+pub struct DisabledDiscovery;
+
+impl DiscoveryPeersPort for DisabledDiscovery {
+    /// 发现模块未启用：返回 `None`。
+    fn discover_peers(&self) -> Option<Vec<RemotePrinterRow>> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -152,8 +188,8 @@ mod tests {
     use ol_ocr::watch::{FolderWatchService, WatchArchive, WatchDedup, WatchPipeline};
 
     use super::{
-        EmptyPrinterLister, FolderWatchPort, PrinterLister, SwappableFolderWatch,
-        UnavailableFolderWatch,
+        DisabledDiscovery, DiscoveryPeersPort, EmptyPrinterLister, FolderWatchPort, PrinterLister,
+        SwappableFolderWatch, UnavailableFolderWatch,
     };
 
     /// 创建本测试独占的临时目录。
@@ -282,5 +318,11 @@ mod tests {
     fn should_return_empty_printer_list() {
         let lister = EmptyPrinterLister;
         assert!(lister.list_printer_names().is_empty());
+    }
+
+    #[test]
+    fn should_report_discovery_disabled_by_default() {
+        // 发现模块未启用：端口恒返回 `None`，页面按「远程发现未启用」提示。
+        assert_eq!(DisabledDiscovery.discover_peers(), None);
     }
 }

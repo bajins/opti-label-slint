@@ -26,7 +26,9 @@ use ol_ocr::engine::{OneOcrPool, PaddlePool};
 use tracing::warn;
 
 use crate::ocr_services::{OcrServices, build_ocr_services};
-use crate::ports::{FolderWatchPort, PrinterLister, SwappableFolderWatch};
+use crate::ports::{
+    DisabledDiscovery, DiscoveryPeersPort, FolderWatchPort, PrinterLister, SwappableFolderWatch,
+};
 use crate::print_services::PrintServices;
 use crate::session::Session;
 use crate::tasks::{SessionEpoch, TaskRunner};
@@ -81,6 +83,8 @@ pub struct AppContext {
     pub watch: Arc<SwappableFolderWatch>,
     /// 打印机枚举端口；生产使用 Winspool 真实枚举，测试可注入空实现。
     pub printer_lister: Arc<dyn PrinterLister>,
+    /// 远程打印机发现端口；发现模块接入前为 [`DisabledDiscovery`]（恒为未启用）。
+    pub discovery_peers: Arc<dyn DiscoveryPeersPort>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
     /// OCR 识别日志审计人：登录写入用户名，登出、授权到期与退出恢复为系统操作人。
@@ -135,7 +139,8 @@ pub fn build_context(
     fingerprint: String,
 ) -> Result<Arc<AppContext>, AppError> {
     // 生产路径下 `watch_port` 与 `watch` 指向同一实例，服务就绪后即可切换到真实监控；
-    // 打印机枚举使用 Winspool，枚举失败由端口内部告警并退化为空列表。
+    // 打印机枚举使用 Winspool，枚举失败由端口内部告警并退化为空列表；远程发现端口
+    // 固定为未启用，接入发现服务后在同一装配入口替换实现。
     let watch = Arc::new(SwappableFolderWatch::new());
     build_context_inner(
         config,
@@ -222,6 +227,8 @@ fn build_context_inner(
         watch_port,
         watch,
         printer_lister,
+        // 发现模块尚未接入：端口明确返回未启用，接入后替换为映射 PeerInfo 的实现。
+        discovery_peers: Arc::new(DisabledDiscovery),
         session: RwLock::new(None),
         ocr_actor: Arc::new(RwLock::new(SYSTEM_ACTOR.to_owned())),
         tasks,

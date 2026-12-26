@@ -34,7 +34,7 @@ use crate::nav::{self, PageId};
 use crate::page_host::{PageCache, PageController, is_cacheable};
 use crate::pages::{
     StartupController, database_query, factory, field, label_tpl, license, login, ocr_log,
-    ocr_match, printer_tpl, sup, sup_mtrl, system_config, user,
+    ocr_match, printer_query, printer_tpl, sup, sup_mtrl, system_config, user,
 };
 use crate::session::Session;
 use crate::table;
@@ -346,6 +346,7 @@ pub fn bind_pages(controller: &Rc<StartupController>) {
     user::bind(controller);
     label_tpl::bind(controller);
     printer_tpl::bind(controller);
+    printer_query::bind(controller);
     database_query::bind(controller);
     system_config::bind(controller);
 }
@@ -364,6 +365,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     user::reset_page_globals(window);
     label_tpl::reset_page_globals(window);
     printer_tpl::reset_page_globals(window);
+    printer_query::reset_page_globals(window);
     database_query::reset_page_globals(window);
     system_config::reset_page_globals(window);
 }

@@ -17,6 +17,7 @@ pub mod license;
 pub mod login;
 pub mod ocr_log;
 pub mod ocr_match;
+pub mod printer_query;
 pub mod printer_tpl;
 pub mod sup;
 pub mod sup_mtrl;
