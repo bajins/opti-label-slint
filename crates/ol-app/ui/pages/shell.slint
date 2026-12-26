@@ -20,9 +20,13 @@ import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
 import { OcrLogDetailDialog } from "../dialogs/ocr_log_detail_dialog.slint";
+import { PrinterTplCreateDialog } from "../dialogs/printer_tpl_create_dialog.slint";
+import { PrinterTplFileDialog } from "../dialogs/printer_tpl_file_dialog.slint";
+import { PrinterTplPrintDialog } from "../dialogs/printer_tpl_print_dialog.slint";
 import { LabelTplPage } from "label_tpl.slint";
 import { OcrLogPage } from "ocr_log.slint";
 import { OcrMatchPage } from "ocr_match.slint";
+import { PrinterTplPage } from "printer_tpl.slint";
 import { SupPage } from "sup.slint";
 import { SupMtrlPage } from "sup_mtrl.slint";
 import { FieldPage } from "field.slint";
@@ -901,6 +905,10 @@ export component Shell inherits Rectangle {
                             width: 100%;
                             height: 100%;
                         }
+                        if root.current-page == 6 : PrinterTplPage {
+                            width: 100%;
+                            height: 100%;
+                        }
                         if root.current-page == 8 : UserPage {
                             width: 100%;
                             height: 100%;
@@ -914,8 +922,8 @@ export component Shell inherits Rectangle {
                             height: 100%;
                         }
 
-                        // 打印模板、打印机查询在 P1 仍为占位页。
-                        if root.current-page == 6 || root.current-page == 7 : Rectangle {
+                        // 打印机查询在 P1 仍为占位页。
+                        if root.current-page == 7 : Rectangle {
                             width: 100%;
                             height: 100%;
                             background: Theme.bg;
@@ -1075,6 +1083,15 @@ export component Shell inherits Rectangle {
             }
             // kind == 11 识别日志详情弹窗。
             if DialogState.kind == 11 : OcrLogDetailDialog {
+            }
+            // kind == 12 打印模板新建弹窗。
+            if DialogState.kind == 12 : PrinterTplCreateDialog {
+            }
+            // kind == 13 打印模板文件弹窗。
+            if DialogState.kind == 13 : PrinterTplFileDialog {
+            }
+            // kind == 14 打印模板测试打印弹窗。
+            if DialogState.kind == 14 : PrinterTplPrintDialog {
             }
         }
 

@@ -205,7 +205,7 @@ pub fn limit_error_lines(message: &str, max_lines: usize) -> String {
     format!("{shown}\n...共 {} 条错误", lines.len())
 }
 
-/// 弹窗层级：对应 `DialogState.kind` 的 1..=11，0 表示无弹窗。
+/// 弹窗层级：对应 `DialogState.kind` 的 1..=14，0 表示无弹窗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogLayer {
     /// 通用消息弹窗。
@@ -230,10 +230,16 @@ pub enum DialogLayer {
     RuleGenPlaceholder,
     /// 识别日志详情弹窗。
     OcrLogDetail,
+    /// 打印模板新建弹窗。
+    PrinterTplCreate,
+    /// 打印模板文件弹窗（查看/编辑/复制）。
+    PrinterTplFile,
+    /// 打印模板测试打印弹窗。
+    PrinterTplPrint,
 }
 
 impl DialogLayer {
-    /// 返回传给 Slint `DialogState.kind` 的层级编号（1..=11）。
+    /// 返回传给 Slint `DialogState.kind` 的层级编号（1..=14）。
     pub fn kind(self) -> i32 {
         match self {
             DialogLayer::Message => 1,
@@ -247,6 +253,9 @@ impl DialogLayer {
             DialogLayer::About => 9,
             DialogLayer::RuleGenPlaceholder => 10,
             DialogLayer::OcrLogDetail => 11,
+            DialogLayer::PrinterTplCreate => 12,
+            DialogLayer::PrinterTplFile => 13,
+            DialogLayer::PrinterTplPrint => 14,
         }
     }
 }
@@ -541,6 +550,9 @@ mod tests {
             (DialogLayer::About, 9),
             (DialogLayer::RuleGenPlaceholder, 10),
             (DialogLayer::OcrLogDetail, 11),
+            (DialogLayer::PrinterTplCreate, 12),
+            (DialogLayer::PrinterTplFile, 13),
+            (DialogLayer::PrinterTplPrint, 14),
         ];
         for (layer, kind) in kinds {
             assert_eq!(layer.kind(), kind);

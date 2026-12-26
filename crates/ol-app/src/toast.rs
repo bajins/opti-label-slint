@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     /// 普通信息。
-    #[cfg_attr(not(test), expect(dead_code, reason = "P1 公开契约，供后续阶段使用"))]
     Info,
     /// 成功提示。
     Success,

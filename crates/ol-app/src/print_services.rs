@@ -87,19 +87,19 @@ impl PrintPorts {
 pub struct PrintServices {
     /// 打印调度器（按工具类型路由 Provider）。
     pub dispatcher: Arc<PrintDispatcher>,
-    /// 打印任务表（状态查询与 WebSocket 广播）；打印模板页的任务追踪在后续任务读取。
-    #[allow(dead_code, reason = "打印模板页与设计器打印在后续任务读取任务表")]
+    /// 打印任务表（状态查询与 WebSocket 广播）；打印模板设计器预览在后续阶段读取。
+    #[allow(dead_code, reason = "打印模板设计器预览/任务追踪在后续阶段读取任务表")]
     pub tasks: Arc<PrintTaskManager>,
     /// 打印队列服务（per-printer FIFO）。
     pub queue: Arc<PrintQueueService>,
-    /// 打印结果回调执行器；打印模板页测试打印在后续任务复用。
-    #[allow(dead_code, reason = "打印模板页测试打印在后续任务复用回调执行器")]
+    /// 打印结果回调执行器；打印模板设计器预览在后续阶段复用。
+    #[allow(dead_code, reason = "打印模板设计器打印流程在后续阶段复用回调执行器")]
     pub callback: Arc<PrintCallbackExecutor>,
-    /// 字体注册表（自绘渲染与队列共用）；打印模板页预览在后续任务复用。
-    #[allow(dead_code, reason = "打印模板页预览在后续任务复用字体注册表")]
+    /// 字体注册表（自绘渲染与队列共用）；打印模板设计器预览在后续阶段复用。
+    #[allow(dead_code, reason = "打印模板设计器预览在后续阶段复用字体注册表")]
     pub fonts: Arc<FontRegistry>,
-    /// 运行期打印设置；打印模板页测试打印在后续任务读取。
-    #[allow(dead_code, reason = "打印模板页测试打印在后续任务读取打印设置")]
+    /// 运行期打印设置；打印模板设计器预览在后续阶段读取。
+    #[allow(dead_code, reason = "打印模板设计器预览在后续阶段读取打印设置")]
     pub settings: Arc<PrintSettings>,
     /// HTTP 打印状态（REST/WebSocket 共用）。
     pub api_state: Arc<PrintApiState>,

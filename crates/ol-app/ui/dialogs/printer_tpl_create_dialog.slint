@@ -1,0 +1,326 @@
+// 新建打印模板弹窗（宽 520）：引擎类型、名称、宽高、模板文件（非 OPTI_LABEL）与备注。
+// 选择文件后由 Rust 复制到数据目录 templates 并回填文件名；提交时由 Rust 按引擎分流：
+// 非 OPTI_LABEL 直接保存，OPTI_LABEL 显示设计器占位提示（后续版本接入）。
+// 单行输入 Enter 走框架默认动作，Tab/Shift+Tab 在字段与框架按钮间循环，初始焦点落在主按钮。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { Button } from "../widgets/button.slint";
+import { PrinterTplCreateState } from "../pages/printer_tpl.slint";
+
+export component PrinterTplCreateDialog inherits Rectangle {
+    // 选中非 OPTI_LABEL 引擎时显示模板文件行（OPTI_LABEL 下标为 0）。
+    property <bool> file-visible: PrinterTplCreateState.engine-index > 0;
+    // 文件按钮聚焦请求序号：条件分支内监听递增并让「选择文件」按钮取焦。
+    property <int> file-focus-request: 0;
+    // 「选择文件」按钮当前是否持有焦点（由条件分支内镜像回写）。
+    property <bool> file-button-focused: false;
+    // Tab 焦点循环当前下标（按字段与按钮声明顺序）。
+    property <int> focus-index: 0;
+
+    // 当前可聚焦控件数量：文件行可见时多一个「选择文件」按钮。
+    function focus-count() -> int {
+        return root.file-visible ? 8 : 7;
+    }
+
+    // 把焦点移到焦点循环中的第 index 个控件。
+    function focus-item(index: int) {
+        if index == 0 {
+            engine-combo.take-focus();
+            return;
+        }
+        if index == 1 {
+            name-input.take-focus();
+            return;
+        }
+        if index == 2 {
+            width-input.take-focus();
+            return;
+        }
+        if index == 3 {
+            height-input.take-focus();
+            return;
+        }
+        if root.file-visible {
+            if index == 4 {
+                // 条件分支内的按钮无法直接取焦：递增请求序号，由分支内监听器执行取焦。
+                root.file-focus-request = root.file-focus-request + 1;
+                return;
+            }
+            if index == 5 {
+                remark-input.take-focus();
+                return;
+            }
+            if index == 6 {
+                frame.focus-item(0);
+                return;
+            }
+            if index == 7 {
+                frame.focus-item(1);
+                return;
+            }
+            return;
+        }
+        if index == 4 {
+            remark-input.take-focus();
+            return;
+        }
+        if index == 5 {
+            frame.focus-item(0);
+            return;
+        }
+        if index == 6 {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际键盘焦点位置返回焦点循环下标；焦点不在循环控件上时返回 -1。
+    function focused-item() -> int {
+        if engine-combo.has-focus {
+            return 0;
+        }
+        if name-input.has-focus {
+            return 1;
+        }
+        if width-input.has-focus {
+            return 2;
+        }
+        if height-input.has-focus {
+            return 3;
+        }
+        if root.file-visible && root.file-button-focused {
+            return 4;
+        }
+        if remark-input.has-focus {
+            return root.file-visible ? 5 : 4;
+        }
+        if frame.primary-has-focus {
+            return root.file-visible ? 6 : 5;
+        }
+        if frame.secondary-has-focus {
+            return root.file-visible ? 7 : 6;
+        }
+        return -1;
+    }
+
+    // 解析 Tab 起算下标：优先采用实际焦点位置，其余夹在有效范围内。
+    function current-index() -> int {
+        let detected = root.focused-item();
+        if detected >= 0 {
+            return detected;
+        }
+        return Math.min(Math.max(root.focus-index, 0), root.focus-count() - 1);
+    }
+
+    // Tab 前进 / Shift+Tab 后退并首尾循环；以实际焦点控件为基准，兼容鼠标点击聚焦后的 Tab。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let current = root.current-index();
+        if backwards {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 文件行隐藏时复位按钮焦点镜像，避免切回 OPTI_LABEL 后误判焦点位置。
+    changed file-visible => {
+        if (!root.file-visible) {
+            root.file-button-focused = false;
+        }
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "新建模板";
+
+        // 捕获阶段拦截 Tab/Backtab，避免焦点逃出弹窗。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 520px;
+            title: "新建模板";
+            error-text: "";
+
+            confirm => {
+                PrinterTplCreateState.confirm();
+            }
+            cancel => {
+                PrinterTplCreateState.cancel();
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "引擎类型";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    engine-combo := ComboBox {
+                        items: PrinterTplCreateState.engine-items;
+                        selected-index <=> PrinterTplCreateState.engine-index;
+                        placeholder: "选择引擎类型";
+                        label: "引擎类型";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "模板名称";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    name-input := Input {
+                        text <=> PrinterTplCreateState.name;
+                        placeholder: "模板名称";
+                        label: "模板名称";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "纸张宽度";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    width-input := Input {
+                        text <=> PrinterTplCreateState.paper-width;
+                        placeholder: "宽度(mm)";
+                        label: "纸张宽度";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "纸张高度";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    height-input := Input {
+                        text <=> PrinterTplCreateState.paper-height;
+                        placeholder: "高度(mm)";
+                        label: "纸张高度";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                // 模板文件行：仅在选中非 OPTI_LABEL 引擎时显示。
+                if root.file-visible : VerticalLayout {
+                    spacing: 4px;
+
+                    // 条件分支内的焦点镜像与取焦监听：让根级焦点循环间接访问按钮。
+                    property <bool> file-focus-mirror: select-file-button.has-focus;
+                    property <int> focus-request-mirror: root.file-focus-request;
+
+                    changed file-focus-mirror => {
+                        root.file-button-focused = file-focus-mirror;
+                    }
+
+                    changed focus-request-mirror => {
+                        select-file-button.take-focus();
+                    }
+
+                    Text {
+                        text: "模板文件";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: PrinterTplCreateState.file-label;
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+
+                        select-file-button := Button {
+                            text: "选择文件";
+                            variant: 2;
+                            clicked => {
+                                PrinterTplCreateState.select-file();
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "备注";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    remark-input := TextArea {
+                        text <=> PrinterTplCreateState.remark;
+                        rows: 2;
+                        placeholder: "选填，最多 500 字符";
+                        label: "备注";
+                    }
+                }
+
+                // 校验错误列表：逐条展示，随下一次提交刷新。
+                for error in PrinterTplCreateState.errors : Text {
+                    text: error;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // 初始焦点落在主按钮（文件行默认隐藏，主按钮为第 5 个可聚焦项）。
+    init => {
+        root.focus-index = 5;
+        frame.take-focus();
+    }
+}

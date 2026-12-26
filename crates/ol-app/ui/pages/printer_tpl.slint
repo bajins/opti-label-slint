@@ -1,0 +1,237 @@
+// 打印模板页：工具栏（新增/删除/测试打印）+ 分页表格（引擎类型与审计列）。
+// 页面、弹窗状态全部由 Rust 视图模型驱动：PrinterTplPageState 承载分页表格与选中联动，
+// PrinterTplCreateState/PrinterTplFileState/PrinterTplPrintState 分别承载新建模板、文件弹窗与
+// 测试打印弹窗的表单草稿与错误列表；本文件只负责渲染与转发。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { ComboItem } from "../widgets/types.slint";
+import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+
+// 打印模板分页表格全局状态：与 Rust PagedTableState 一一对应。
+export global PrinterTplPageState {
+    // 列定义（不含表格内置勾选列）。
+    in-out property <[TableColumn]> columns;
+    // 当前页行模型。
+    in-out property <[TableRow]> rows;
+    // 满足条件的总记录数。
+    in-out property <int> total-elements: 0;
+    // 当前页索引（0 起始）。
+    in-out property <int> page-index: 0;
+    // 每页条数。
+    in-out property <int> page-size: 20;
+    // 总页数（至少 1）。
+    in-out property <int> total-pages: 1;
+    // 底栏左侧选中文案。
+    in-out property <string> selection-text: "未选中";
+    // 表头三态：0 未选、1 部分选中、2 全选。
+    in-out property <int> select-all-state: 0;
+    // 当前排序键；空串表示默认排序（仓储回落 updated_at DESC）。
+    in-out property <string> sort-key;
+    // 当前是否升序。
+    in-out property <bool> sort-asc: true;
+    // 是否正在加载。
+    in-out property <bool> loading: false;
+    // 删除按钮是否可用（存在勾选行时可用）。
+    in-out property <bool> can-delete: false;
+    // 测试打印按钮是否可用（仅选中一行时可用）。
+    in-out property <bool> can-test-print: false;
+
+    // 工具栏：新增。
+    callback add-clicked();
+    // 工具栏：批量删除。
+    callback delete-clicked();
+    // 工具栏：测试打印。
+    callback test-print-clicked();
+    // 勾选/取消勾选指定行。
+    callback select-row(int);
+    // 切换当前页全选。
+    callback select-all();
+    // 点击列头切换排序。
+    callback sort-requested(string);
+    // 翻页请求（0 起始）。
+    callback page-requested(int);
+    // 每页条数变化。
+    callback page-size-changed(int);
+    // 页码输入跳转（1 起始原始文本）。
+    callback jump-requested(string);
+    // 双击行查看。
+    callback row-view(int);
+    // 右键菜单编辑。
+    callback row-edit(int);
+    // 右键菜单复制。
+    callback row-copy(int);
+}
+
+// 新建模板弹窗全局状态：引擎下拉、元信息、模板文件与错误列表。
+export global PrinterTplCreateState {
+    // 引擎类型下拉选项（7 项枚举名，顺序与编码一致）。
+    in-out property <[ComboItem]> engine-items;
+    // 当前引擎下标；-1 表示未选择。
+    in-out property <int> engine-index: -1;
+    // 模板名称输入。
+    in-out property <string> name;
+    // 纸张宽度输入。
+    in-out property <string> paper-width;
+    // 纸张高度输入。
+    in-out property <string> paper-height;
+    // 已复制模板文件名或「未选择文件」。
+    in-out property <string> file-label: "未选择文件";
+    // 备注输入。
+    in-out property <string> remark;
+    // 校验错误列表（逐条展示）。
+    in-out property <[string]> errors;
+
+    // 确认提交。
+    callback confirm();
+    // 取消关闭。
+    callback cancel();
+    // 选择模板文件。
+    callback select-file();
+}
+
+// 文件弹窗全局状态（VIEW/EDIT/COPY）：引擎只读，其余字段按模式可编辑。
+export global PrinterTplFileState {
+    // 弹窗标题：查看/编辑/复制。
+    in-out property <string> title;
+    // 是否处于查看（只读）模式。
+    in-out property <bool> view-mode: false;
+    // 只读引擎类型文本。
+    in-out property <string> engine-text;
+    // 模板名称输入。
+    in-out property <string> name;
+    // 纸张宽度输入。
+    in-out property <string> paper-width;
+    // 纸张高度输入。
+    in-out property <string> paper-height;
+    // 备注输入。
+    in-out property <string> remark;
+    // 已持久化或新选择的模板文件名，或「未选择文件」。
+    in-out property <string> file-label: "未选择文件";
+    // 校验错误列表（逐条展示）。
+    in-out property <[string]> errors;
+
+    // 确认提交。
+    callback confirm();
+    // 取消或查看态关闭。
+    callback cancel();
+    // 选择模板文件（查看态禁用）。
+    callback select-file();
+}
+
+// 测试打印弹窗全局状态：打印机下拉与打印数据 JSON。
+export global PrinterTplPrintState {
+    // 弹窗标题：测试打印 - {name}。
+    in-out property <string> title;
+    // 本机打印机下拉选项（按名称排序）。
+    in-out property <[ComboItem]> printer-items;
+    // 当前打印机下标；-1 表示未选择。
+    in-out property <int> printer-index: -1;
+    // 打印数据 JSON 多行文本。
+    in-out property <string> data-json;
+    // 校验错误列表（逐条展示）。
+    in-out property <[string]> errors;
+
+    // 确认打印。
+    callback confirm();
+    // 取消关闭。
+    callback cancel();
+}
+
+export component PrinterTplPage inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // 顶部工具栏：新增、删除、测试打印与弹性空白。
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            Button {
+                text: "新增";
+                small: true;
+                clicked => {
+                    PrinterTplPageState.add-clicked();
+                }
+            }
+
+            Button {
+                text: "删除";
+                small: true;
+                variant: 3;
+                enabled: PrinterTplPageState.can-delete;
+                clicked => {
+                    PrinterTplPageState.delete-clicked();
+                }
+            }
+
+            Button {
+                text: "测试打印";
+                small: true;
+                variant: 2;
+                enabled: PrinterTplPageState.can-test-print;
+                clicked => {
+                    PrinterTplPageState.test-print-clicked();
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+        }
+
+        // 分页表格：勾选列内置 40px，双击查看、右键编辑/复制。
+        PaginatedTableView {
+            vertical-stretch: 1;
+            columns: PrinterTplPageState.columns;
+            rows: PrinterTplPageState.rows;
+            total-elements: PrinterTplPageState.total-elements;
+            page-index: PrinterTplPageState.page-index;
+            page-size: PrinterTplPageState.page-size;
+            total-pages: PrinterTplPageState.total-pages;
+            selection-text: PrinterTplPageState.selection-text;
+            select-all-state: PrinterTplPageState.select-all-state;
+            sort-key: PrinterTplPageState.sort-key;
+            sort-asc: PrinterTplPageState.sort-asc;
+            loading: PrinterTplPageState.loading;
+            allow-edit: true;
+            allow-copy: true;
+            edit-label: "编辑";
+            copy-label: "复制";
+
+            select-row(id) => {
+                PrinterTplPageState.select-row(id);
+            }
+            select-all => {
+                PrinterTplPageState.select-all();
+            }
+            sort-requested(key) => {
+                PrinterTplPageState.sort-requested(key);
+            }
+            page-requested(page) => {
+                PrinterTplPageState.page-requested(page);
+            }
+            page-size-changed(size) => {
+                PrinterTplPageState.page-size-changed(size);
+            }
+            jump-requested(text) => {
+                PrinterTplPageState.jump-requested(text);
+            }
+            row-view(id) => {
+                PrinterTplPageState.row-view(id);
+            }
+            row-edit(id) => {
+                PrinterTplPageState.row-edit(id);
+            }
+            row-copy(id) => {
+                PrinterTplPageState.row-copy(id);
+            }
+        }
+    }
+}

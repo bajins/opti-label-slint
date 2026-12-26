@@ -1,0 +1,159 @@
+// 测试打印弹窗（宽 520）：打印机下拉（本机名称排序）+ 打印数据 JSON 多行输入。
+// 提交时由 Rust 校验打印机选择、解析 JSON 并关闭弹窗后经打印调度器后台执行；
+// 未选打印机保留弹窗并显示表单错误，JSON 解析失败以通知提示并中止。
+// Tab/Shift+Tab 在打印机、打印数据与框架按钮间循环，初始焦点落在主按钮。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { PrinterTplPrintState } from "../pages/printer_tpl.slint";
+
+export component PrinterTplPrintDialog inherits Rectangle {
+    // Tab 焦点循环当前下标（按控件声明顺序）。
+    property <int> focus-index: 0;
+
+    // 把焦点移到焦点循环中的第 index 个控件。
+    function focus-item(index: int) {
+        if index == 0 {
+            printer-combo.take-focus();
+            return;
+        }
+        if index == 1 {
+            data-input.take-focus();
+            return;
+        }
+        if index == 2 {
+            frame.focus-item(0);
+            return;
+        }
+        if index == 3 {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际键盘焦点位置返回焦点循环下标；焦点不在循环控件上时返回 -1。
+    function focused-item() -> int {
+        if printer-combo.has-focus {
+            return 0;
+        }
+        if data-input.has-focus {
+            return 1;
+        }
+        if frame.primary-has-focus {
+            return 2;
+        }
+        if frame.secondary-has-focus {
+            return 3;
+        }
+        return -1;
+    }
+
+    // 解析 Tab 起算下标：优先采用实际焦点位置，其余夹在有效范围内。
+    function current-index() -> int {
+        let detected = root.focused-item();
+        if detected >= 0 {
+            return detected;
+        }
+        return Math.min(Math.max(root.focus-index, 0), 3);
+    }
+
+    // Tab 前进 / Shift+Tab 后退并首尾循环；以实际焦点控件为基准，兼容鼠标点击聚焦后的 Tab。
+    function cycle-focus(backwards: bool) {
+        let current = root.current-index();
+        if backwards {
+            root.focus-index = Math.mod(current + 3, 4);
+        } else {
+            root.focus-index = Math.mod(current + 1, 4);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: PrinterTplPrintState.title;
+
+        // 捕获阶段拦截 Tab/Backtab，避免焦点逃出弹窗。
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 520px;
+            title: PrinterTplPrintState.title;
+            error-text: "";
+
+            confirm => {
+                PrinterTplPrintState.confirm();
+            }
+            cancel => {
+                PrinterTplPrintState.cancel();
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "打印机";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    printer-combo := ComboBox {
+                        items: PrinterTplPrintState.printer-items;
+                        selected-index <=> PrinterTplPrintState.printer-index;
+                        placeholder: "选择打印机";
+                        label: "打印机";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "打印数据";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    data-input := TextArea {
+                        text <=> PrinterTplPrintState.data-json;
+                        rows: 4;
+                        placeholder: "打印数据 JSON 数组(可选)，如 [{\"name\":\"test\"}]";
+                        label: "打印数据";
+                    }
+                }
+
+                // 校验错误列表：逐条展示，随下一次提交刷新。
+                for error in PrinterTplPrintState.errors : Text {
+                    text: error;
+                    color: Theme.danger;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // 初始焦点落在主按钮。
+    init => {
+        root.focus-index = 2;
+        frame.take-focus();
+    }
+}
