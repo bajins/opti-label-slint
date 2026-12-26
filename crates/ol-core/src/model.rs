@@ -1,5 +1,6 @@
 //! 领域模型：用户角色、窗口关闭行为、可空文本归一、OCR 引擎与模型档位枚举、
-//! 用户实体、打印模板选项、配置域实体（经 [`label`] 导出）与 OCR 识别域模型（经 [`ocr`] 导出）。
+//! 用户实体、打印工具类型与打印模板实体/选项、配置域实体（经 [`label`] 导出）与
+//! OCR 识别域模型（经 [`ocr`] 导出）。
 
 use std::fmt;
 
@@ -285,6 +286,116 @@ impl fmt::Debug for User {
     }
 }
 
+/// 打印工具类型；存储值与界面后缀均使用枚举名（如 `OPTI_LABEL`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrtToolType {
+    /// OptiLabel 自研标签打印引擎。
+    OptiLabel,
+    /// Bartender 打印工具。
+    Bartender,
+    /// CodeSoft 打印工具。
+    CodeSoft,
+    /// ZPL 指令打印工具。
+    Zpl,
+    /// TSPL 指令打印工具。
+    Tspl,
+    /// EPL 指令打印工具。
+    Epl,
+    /// ESC/POS 热敏小票指令打印工具。
+    EscPos,
+}
+
+impl PrtToolType {
+    /// 全部工具类型，按编码升序排列。
+    pub const ALL: [Self; 7] = [
+        Self::OptiLabel,
+        Self::Bartender,
+        Self::CodeSoft,
+        Self::Zpl,
+        Self::Tspl,
+        Self::Epl,
+        Self::EscPos,
+    ];
+
+    /// 返回工具类型编码（1..7，与源项目 `PrtToolType` 编码一致）。
+    pub fn code(self) -> i32 {
+        match self {
+            Self::OptiLabel => 1,
+            Self::Bartender => 2,
+            Self::CodeSoft => 3,
+            Self::Zpl => 4,
+            Self::Tspl => 5,
+            Self::Epl => 6,
+            Self::EscPos => 7,
+        }
+    }
+
+    /// 按编码解析工具类型；无匹配值返回 `None`。
+    ///
+    /// 形参 `code`：工具类型编码。
+    pub fn from_code(code: i32) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tool_type| tool_type.code() == code)
+    }
+
+    /// 按枚举名解析工具类型；区分大小写，未知名称返回 `None`。
+    ///
+    /// 形参 `name`：数据库 `engine_type` 列或界面中的枚举名称。
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "OPTI_LABEL" => Some(Self::OptiLabel),
+            "BARTENDER" => Some(Self::Bartender),
+            "CODESOFT" => Some(Self::CodeSoft),
+            "ZPL" => Some(Self::Zpl),
+            "TSPL" => Some(Self::Tspl),
+            "EPL" => Some(Self::Epl),
+            "ESCPOS" => Some(Self::EscPos),
+            _ => None,
+        }
+    }
+
+    /// 返回存储与展示用的枚举名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OptiLabel => "OPTI_LABEL",
+            Self::Bartender => "BARTENDER",
+            Self::CodeSoft => "CODESOFT",
+            Self::Zpl => "ZPL",
+            Self::Tspl => "TSPL",
+            Self::Epl => "EPL",
+            Self::EscPos => "ESCPOS",
+        }
+    }
+}
+
+/// 打印模板实体，对应 `printer_tpl` 表；`engine_type` 为 `None` 表示库中枚举名非法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrinterTpl {
+    /// 自增主键。
+    pub id: i64,
+    /// 模板名称。
+    pub name: String,
+    /// 打印引擎类型；库中枚举名无法识别时为 `None`。
+    pub engine_type: Option<PrtToolType>,
+    /// 纸张宽度（mm）。
+    pub paper_width: Option<i32>,
+    /// 纸张高度（mm）。
+    pub paper_height: Option<i32>,
+    /// 模板内容：OPTI_LABEL 为 PrintPanel JSON，其他引擎为模板文件路径。
+    pub template_content: Option<String>,
+    /// 备注。
+    pub remark: Option<String>,
+    /// 创建人（审计列）。
+    pub created_by: String,
+    /// 创建时间（`YYYY-MM-DD HH:MM:SS`）。
+    pub created_at: String,
+    /// 更新人（审计列）。
+    pub updated_by: String,
+    /// 更新时间（`YYYY-MM-DD HH:MM:SS`）。
+    pub updated_at: String,
+}
+
 /// 打印模板下拉选项：仅含主键与名称。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrinterTplOption {
@@ -297,8 +408,8 @@ pub struct PrinterTplOption {
 #[cfg(test)]
 mod tests {
     use super::{
-        CloseAction, ModelTier, OcrEngineType, Role, SYSTEM_ACTOR, User, close_action_from_key,
-        normalize_empty_text, normalize_trimmed_text,
+        CloseAction, ModelTier, OcrEngineType, PrtToolType, Role, SYSTEM_ACTOR, User,
+        close_action_from_key, normalize_empty_text, normalize_trimmed_text,
     };
 
     #[test]
@@ -441,5 +552,40 @@ mod tests {
         assert_eq!(ModelTier::V6Tiny.oneocr_dir_name(), None);
         assert_eq!(ModelTier::V6Small.oneocr_dir_name(), None);
         assert_eq!(ModelTier::V6Medium.oneocr_dir_name(), None);
+    }
+
+    #[test]
+    fn should_map_tool_type_codes_and_names() {
+        let expected = [
+            (PrtToolType::OptiLabel, 1, "OPTI_LABEL"),
+            (PrtToolType::Bartender, 2, "BARTENDER"),
+            (PrtToolType::CodeSoft, 3, "CODESOFT"),
+            (PrtToolType::Zpl, 4, "ZPL"),
+            (PrtToolType::Tspl, 5, "TSPL"),
+            (PrtToolType::Epl, 6, "EPL"),
+            (PrtToolType::EscPos, 7, "ESCPOS"),
+        ];
+        assert_eq!(PrtToolType::ALL.len(), expected.len());
+        for (tool_type, code, name) in expected {
+            assert_eq!(tool_type.code(), code);
+            assert_eq!(tool_type.as_str(), name);
+            assert_eq!(PrtToolType::from_code(code), Some(tool_type));
+            assert_eq!(PrtToolType::from_name(name), Some(tool_type));
+            assert!(PrtToolType::ALL.contains(&tool_type));
+        }
+        for invalid_code in [0, 8, -1, i32::MAX] {
+            assert_eq!(PrtToolType::from_code(invalid_code), None);
+        }
+        for invalid_name in [
+            "",
+            "OPTI LABEL",
+            "opti_label",
+            "zpl",
+            " ZPL",
+            "ZPL ",
+            "UNKNOWN",
+        ] {
+            assert_eq!(PrtToolType::from_name(invalid_name), None);
+        }
     }
 }
