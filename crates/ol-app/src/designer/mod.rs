@@ -5,12 +5,17 @@
 //! 画布交互状态机（预览与释放一次提交）、快捷键映射与状态栏文本。后续画布渲染、
 //! 属性、数据与详情页任务只消费这里的接口，Slint 视图不直接拼装或改写打印模型 JSON。
 
+pub mod calc_field;
 pub mod canvas;
 pub mod commands;
 pub mod context;
+pub mod data;
+pub mod dataset_fetch;
+pub mod datasource;
 pub mod geometry;
 pub mod history;
 pub mod model;
+pub mod password;
 pub mod print_model_util;
 pub mod property;
 pub mod shortcuts;

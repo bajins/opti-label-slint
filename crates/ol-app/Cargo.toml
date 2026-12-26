@@ -22,10 +22,22 @@ open = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
 pinyin = { workspace = true }
+# 设计器数据页取数：Excel 缓存值、JSON URL、SQLite/MySQL/PostgreSQL。
+calamine = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+# rusqlite 复用工作区 SQLCipher 构建；hooks 提供 progress_handler 实现 10s 查询超时。
+rusqlite = { workspace = true, features = ["hooks"] }
+futures-util = { workspace = true }
+# 数据源密码混淆的 Java 兼容 Base64 解码。
+base64 = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 rand = { workspace = true }
 rsa = { workspace = true }
+# 测试内生成临时 Excel 夹具（不读外部文件）。
+rust_xlsxwriter = { workspace = true }
 
 # 托盘与原生窗口行为依赖 Win32 后端，只在 Windows 目标下编译。
 [target.'cfg(windows)'.dependencies]

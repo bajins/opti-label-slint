@@ -111,6 +111,17 @@ fn replacement_for_substr(
     false
 }
 
+/// 按 exp4j 0.4.8 语义求值纯数学表达式（供设计器计算字段复用）。
+///
+/// 仅做解析与求值，不处理 `[...]` 方括号或变量替换；变量与函数超出本任务用法。
+/// 语法非法、嵌套过深、除零或含未赋值变量时返回 `None`（不 panic）。
+///
+/// 形参 `expression`：待求值的数学表达式。
+pub fn evaluate_expression(expression: &str) -> Option<f64> {
+    let tokens = parser::parse(expression).ok()?;
+    eval::evaluate(&tokens).ok()
+}
+
 /// 求值单个数学表达式，失败时返回带方括号的原文。
 ///
 /// 形参 `expression`：方括号内的表达式原文。

@@ -173,16 +173,8 @@ pub const CHARSET_SUGGESTIONS: [&str; 7] = [
     "Shift_JIS",
     "Big5",
 ];
-/// 系统变量清单（ID → 显示名，顺序对齐源）。
-pub const SYSTEM_VARIABLES: [(&str, &str); 7] = [
-    ("currentPage", "当前页码"),
-    ("totalPage", "总页数"),
-    ("Page X of Y", "页码（第X页/共Y页）"),
-    ("Date", "日期"),
-    ("Time", "时间"),
-    ("Datetime", "日期时间"),
-    ("tableSort", "表格序号"),
-];
+/// 系统变量清单（ID → 显示名，顺序对齐源；权威定义在数据页模块）。
+pub use super::data::SYSTEM_VARIABLES;
 
 /// fx 浮层「普通字段」分组标题。
 pub const FX_GROUP_FIELDS: &str = "普通字段";
@@ -825,7 +817,7 @@ fn orientation_value(value: Option<&str>) -> String {
 /// 读取 text 组件的显示内容：剥除 5 字符前缀与闭合标签，空内容回退标题。
 ///
 /// 形参 `model`：组件模型。
-fn text_display_content(model: &PrintModel) -> String {
+pub(crate) fn text_display_content(model: &PrintModel) -> String {
     let code_text = model.code_text.as_deref().unwrap_or_default();
     if code_text.is_empty() {
         return model.title.clone().unwrap_or_default();

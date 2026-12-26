@@ -95,12 +95,16 @@ oneocr-rs = { path = "vendor/oneocr-rs" }
 notify = "=9.0.0"
 axum = { version = "0.8", features = ["ws"] }
 calamine = "=0.38.0"
+# 设计器取数：MySQL/PostgreSQL 动态 SQL（无 sqlite feature，避免与 rusqlite/SQLCipher 冲突）。
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "mysql", "postgres"] }
 rust_xlsxwriter = "=0.79.4"
 pinyin = "=0.10.0"
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 futures-util = "0.3"
+# 设计器数据源/数据集/字段新增时的唯一 ID（对齐源 UUID.randomUUID 形态）。
+uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.clippy]
 all = "deny"
