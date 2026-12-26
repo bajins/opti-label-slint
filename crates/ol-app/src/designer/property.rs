@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use ol_core::error::{AppError, BusinessCode};
 use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_core::print::model::{PanelField, PrintAttribute, PrintModel, PrintPanel};
+use serde_json::value::RawValue;
 
 use super::commands::AlignAction;
 use super::context::DesignerSelection;
@@ -584,26 +585,48 @@ fn bool_item(
     )
 }
 
+/// 颜色属性的读取回退语义（对齐源 `colorItem` 的 fallback 参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorFallback {
+    /// 背景类字段：空/非法值读取为透明（`PropertyValue::Color(None)`）。
+    Transparent,
+    /// 边框/字体/线条类字段：空/非法值读取为黑色。
+    Black,
+}
+
 /// 构造颜色属性项（模型存 `#RRGGBB` 文本）。
+///
+/// 读取值按源回退：空/非法颜色显示为回退色（背景透明、边框/字体/线条黑色），
+/// 使颜色控件以回退色回填后提交同值可被等值短路吸收（不产生幽灵撤销项）。
 ///
 /// 形参 `key`：稳定属性键；
 /// 形参 `label`：中文显示名；
 /// 形参 `category`：分组；
-/// 形参 `value`：当前颜色文本；
+/// 形参 `value`：模型当前颜色文本；
+/// 形参 `fallback`：空/非法值的显示回退色；
 /// 形参 `description`：消费说明。
 fn color_item(
     key: &str,
     label: &str,
     category: PropertyCategory,
     value: Option<&str>,
+    fallback: ColorFallback,
     description: &str,
 ) -> PropertyItem {
+    let effective = match fallback {
+        ColorFallback::Transparent => value.and_then(normalize_hex),
+        ColorFallback::Black => Some(
+            value
+                .and_then(normalize_hex)
+                .unwrap_or_else(|| "#000000".to_owned()),
+        ),
+    };
     make_item(
         key,
         label,
         category,
         PropertyValueType::Color,
-        PropertyValue::Color(value.map(str::to_owned)),
+        PropertyValue::Color(effective),
         description,
     )
 }
@@ -845,21 +868,32 @@ fn ext_props_json(model: &PrintModel) -> String {
     }
 }
 
-/// JSON 文本 → 扩展属性袋；非对象或含非标量值返回 `None`（保持原值）。
+/// JSON 文本 → 扩展属性袋；非对象、`null` 值或含非标量值返回 `None`（整袋保持原值）。
+///
+/// 标量值按源 Jackson `Map<String,String>` 的字符串化语义读取：字符串反转义、布尔转
+/// `"true"/"false"`、数字保留原始 JSON 词法（`1e3` → `"1e3"`）。源 Jackson 会把 `null`
+/// 读入为 null 值项，但 [`PrintModel::ext_props`] 的 `BTreeMap<String, String>` 无法表达
+/// `null`，故含 `null` 的整袋按非法 JSON 处理（保持原值，差异见 parity）。
 ///
 /// 形参 `text`：整袋 JSON 文本。
 fn parse_ext_props(text: &str) -> Option<BTreeMap<String, String>> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let object = value.as_object()?;
+    let raw: BTreeMap<String, Box<RawValue>> = serde_json::from_str(text).ok()?;
     let mut props = BTreeMap::new();
-    for (key, value) in object {
-        let text = match value {
-            serde_json::Value::String(text) => text.clone(),
-            serde_json::Value::Number(number) => number.to_string(),
-            serde_json::Value::Bool(flag) => flag.to_string(),
-            _ => return None,
+    for (key, value) in raw {
+        let token = value.get().trim();
+        let stored = if token == "null" {
+            return None;
+        } else if token.starts_with('"') {
+            serde_json::from_str::<String>(token).ok()?
+        } else if token == "true" || token == "false" {
+            token.to_owned()
+        } else if token.starts_with('{') || token.starts_with('[') {
+            return None;
+        } else {
+            // 数字保留原始词法（1e3 不归一为 1000.0，对齐源 getValueAsString）。
+            token.to_owned()
         };
-        props.insert(key.clone(), text);
+        props.insert(key, stored);
     }
     Some(props)
 }
@@ -1093,6 +1127,7 @@ fn push_appearance_items(groups: &mut Vec<PropertyGroup>, model: &PrintModel) {
             "背景色",
             PropertyCategory::Appearance,
             model.background.as_deref(),
+            ColorFallback::Transparent,
             "填充背景色（#RRGGBB）",
         ),
     );
@@ -1123,6 +1158,7 @@ fn push_appearance_items(groups: &mut Vec<PropertyGroup>, model: &PrintModel) {
             "边框颜色",
             PropertyCategory::Appearance,
             model.border_color.as_deref(),
+            ColorFallback::Black,
             "边框颜色（#RRGGBB）",
         ),
     );
@@ -1202,6 +1238,7 @@ fn push_text_items(groups: &mut Vec<PropertyGroup>, model: &PrintModel) {
             "颜色",
             PropertyCategory::Text,
             model.font_color.as_deref(),
+            ColorFallback::Black,
             "字体颜色（#RRGGBB）",
         ),
     );
@@ -1254,6 +1291,7 @@ fn push_line_style_items(groups: &mut Vec<PropertyGroup>, model: &PrintModel, so
             "线条颜色",
             PropertyCategory::Line,
             model.border_color.as_deref(),
+            ColorFallback::Black,
             "线条颜色（#RRGGBB）",
         ),
     );
@@ -1734,6 +1772,7 @@ fn push_paper_items(groups: &mut Vec<PropertyGroup>, doc: &DesignerDoc) {
             "背景色",
             PropertyCategory::Panel,
             panel.bg_color.as_deref(),
+            ColorFallback::Transparent,
             "画布纸张背景色（仅设计器消费，打印引擎不读取，序列化保留）",
         ),
     );
@@ -2081,7 +2120,36 @@ pub fn apply_property(
     }
 }
 
+/// 判断文本是否符合源数值编辑器的整型输入形态：可选前导负号 + 数字。
+///
+/// 源过滤器 `-?\d*` 拒绝加号、前后空白与科学计数法；空串与单独的 `-` 属于中间态，
+/// 由提交阶段解析结果决定（空串按 0，`-` 解析失败报错）。
+///
+/// 形参 `text`：待校验的编辑框文本。
+fn is_integer_input(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    digits.chars().all(|character| character.is_ascii_digit())
+}
+
+/// 判断文本是否符合源数值编辑器的浮点输入形态：可选负号 + 数字 + 可选小数点与小数位。
+///
+/// 源过滤器 `-?\d*(\.\d*)?` 接受 `.5`/`1.` 等 Java `Float.parseFloat` 可解析形态，
+/// 拒绝加号、前后空白与科学计数法；`.`/`-` 等中间态由提交阶段解析失败处理。
+///
+/// 形参 `text`：待校验的编辑框文本。
+fn is_decimal_input(text: &str) -> bool {
+    let body = text.strip_prefix('-').unwrap_or(text);
+    let mut parts = body.splitn(2, '.');
+    let integer = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    integer.chars().all(|character| character.is_ascii_digit())
+        && fraction.is_none_or(|fraction| fraction.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// 解析整型输入：接受整型/整值浮点/文本；空文本按 0（对齐数值编辑器语义）。
+///
+/// 文本输入先按源 `NumericEditor` 的 `-?\d*` 形态校验（不接受加号/空白/科学计数法），
+/// 通过后才解析；越界或中间态返回中文业务错误。
 ///
 /// 形参 `item`：属性行（错误提示用显示名）；
 /// 形参 `value`：新值。
@@ -2095,12 +2163,15 @@ fn expect_integer(item: &PropertyItem, value: PropertyValue) -> Result<i32, AppE
             float as i64
         }
         PropertyValue::Text(text) => {
-            let trimmed = java_trim(&text);
-            if trimmed.is_empty() {
+            if text.is_empty() {
                 0
+            } else if !is_integer_input(&text) {
+                return Err(business_error(format!(
+                    "「{}」必须为整数：{text}",
+                    item.label
+                )));
             } else {
-                trimmed
-                    .parse::<i64>()
+                text.parse::<i64>()
                     .map_err(|_| business_error(format!("「{}」必须为整数：{text}", item.label)))?
             }
         }
@@ -2111,6 +2182,9 @@ fn expect_integer(item: &PropertyItem, value: PropertyValue) -> Result<i32, AppE
 
 /// 解析单精度输入：接受浮点/整型/文本；空文本按 0，非有限值拒绝。
 ///
+/// 文本输入先按源 `NumericEditor` 的 `-?\d*(\.\d*)?` 形态校验（不接受加号/空白/科学计数法），
+/// 通过后才解析；中间态或非有限值返回中文业务错误。
+///
 /// 形参 `item`：属性行（错误提示用显示名）；
 /// 形参 `value`：新值。
 fn expect_float(item: &PropertyItem, value: PropertyValue) -> Result<f32, AppError> {
@@ -2118,12 +2192,15 @@ fn expect_float(item: &PropertyItem, value: PropertyValue) -> Result<f32, AppErr
         PropertyValue::Float(float) => float,
         PropertyValue::Integer(integer) => integer as f64,
         PropertyValue::Text(text) => {
-            let trimmed = java_trim(&text);
-            if trimmed.is_empty() {
+            if text.is_empty() {
                 0.0
+            } else if !is_decimal_input(&text) {
+                return Err(business_error(format!(
+                    "「{}」必须为数字：{text}",
+                    item.label
+                )));
             } else {
-                trimmed
-                    .parse::<f64>()
+                text.parse::<f64>()
                     .map_err(|_| business_error(format!("「{}」必须为数字：{text}", item.label)))?
             }
         }
@@ -3931,7 +4008,8 @@ mod tests {
         let groups = items_for(&doc, &selection);
         assert_eq!(
             item_by_key(&groups, "background").value,
-            PropertyValue::Color(Some("#00ff00".to_owned()))
+            PropertyValue::Color(Some("#00FF00".to_owned())),
+            "颜色读取归一为 #RRGGBB"
         );
         assert_eq!(
             item_by_key(&groups, "fontSize").value,
@@ -4009,6 +4087,122 @@ mod tests {
             .expect("字间距")
         );
         assert_eq!(doc.models[0].letter_spacing, 1.5);
+    }
+
+    #[test]
+    fn should_read_color_fallback_and_short_circuit_backfill() {
+        // 新建 text：字体/边框颜色空值回退黑色，背景空值回退透明（对齐源 colorItem fallback）。
+        let text = model("text");
+        let mut doc = doc_with(vec![text], 60, 40);
+        let selection = select_models(&doc, &[0]);
+        let groups = items_for(&doc, &selection);
+        assert_eq!(
+            item_by_key(&groups, "fontColor").value,
+            PropertyValue::Color(Some("#000000".to_owned()))
+        );
+        assert_eq!(
+            item_by_key(&groups, "borderColor").value,
+            PropertyValue::Color(Some("#000000".to_owned()))
+        );
+        assert_eq!(
+            item_by_key(&groups, "background").value,
+            PropertyValue::Color(None)
+        );
+
+        // 颜色控件以回退色初始化后回填同值：不写模型、不产生撤销项。
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "fontColor",
+                PropertyValue::Text("#000000".to_owned())
+            )
+            .expect("回填字体回退色")
+        );
+        assert_eq!(doc.models[0].font_color, None);
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "borderColor",
+                PropertyValue::Color(Some("#000000".to_owned()))
+            )
+            .expect("回填边框回退色")
+        );
+        assert_eq!(doc.models[0].border_color, None);
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "background",
+                PropertyValue::Color(None)
+            )
+            .expect("回填透明背景")
+        );
+        assert_eq!(doc.models[0].background, None);
+
+        // 非法存色同样按回退色显示：提交回退色不写回（保留原非法文本）。
+        doc.models[0].font_color = Some("red".to_owned());
+        doc.models[0].background = Some("bogus".to_owned());
+        let groups = items_for(&doc, &selection);
+        assert_eq!(
+            item_by_key(&groups, "fontColor").value,
+            PropertyValue::Color(Some("#000000".to_owned()))
+        );
+        assert_eq!(
+            item_by_key(&groups, "background").value,
+            PropertyValue::Color(None)
+        );
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "fontColor",
+                PropertyValue::Color(Some("#000000".to_owned()))
+            )
+            .expect("非法字体色回退短路")
+        );
+        assert_eq!(doc.models[0].font_color.as_deref(), Some("red"));
+
+        // 线条颜色（与箭头共用 borderColor）空值回退黑色。
+        let mut line = model("line");
+        line.border_color = None;
+        let mut line_doc = doc_with(vec![line], 60, 40);
+        let line_selection = select_models(&line_doc, &[0]);
+        let line_groups = items_for(&line_doc, &line_selection);
+        assert_eq!(
+            item_by_key(&line_groups, "borderColor").value,
+            PropertyValue::Color(Some("#000000".to_owned()))
+        );
+        assert!(
+            !apply(
+                &mut line_doc,
+                &line_selection,
+                "borderColor",
+                PropertyValue::Text("#000000".to_owned())
+            )
+            .expect("线条回退短路")
+        );
+        assert_eq!(line_doc.models[0].border_color, None);
+
+        // 纸张背景色空值回退透明。
+        let paper_doc = doc_with(Vec::new(), 60, 40);
+        let paper_selection = select_paper(&paper_doc);
+        let paper_groups = items_for(&paper_doc, &paper_selection);
+        assert_eq!(
+            item_by_key(&paper_groups, "bgColor").value,
+            PropertyValue::Color(None)
+        );
+
+        // 上下文层：回填同值不产生撤销项与脏标记（对齐源属性回填测试）。
+        let mut ctx = DesignerContext::new(doc_with(vec![model("text")], 60, 40));
+        ctx.select_model_only(0);
+        assert!(
+            !ctx.apply_property("fontColor", PropertyValue::Text("#000000".to_owned()))
+                .expect("上下文回填字体回退色")
+        );
+        assert_eq!(ctx.state().history.undo_len(), 0);
+        assert!(!ctx.is_dirty());
     }
 
     #[test]
@@ -4338,6 +4532,68 @@ mod tests {
     }
 
     #[test]
+    fn should_parse_ext_props_scalars_like_jackson() {
+        let mut chart = model("chart");
+        chart.ext_props = Some(Default::default());
+        let mut doc = doc_with(vec![chart], 60, 40);
+        let selection = select_models(&doc, &[0]);
+
+        assert!(
+            apply(
+                &mut doc,
+                &selection,
+                "extProps",
+                PropertyValue::Text("{\"a\":1,\"b\":true,\"c\":\"x\",\"d\":1e3}".to_owned())
+            )
+            .expect("标量扩展属性应写回")
+        );
+        let props = doc.models[0].ext_props.clone().expect("属性袋存在");
+        assert_eq!(props.get("a").map(String::as_str), Some("1"));
+        assert_eq!(props.get("b").map(String::as_str), Some("true"));
+        assert_eq!(props.get("c").map(String::as_str), Some("x"));
+        assert_eq!(
+            props.get("d").map(String::as_str),
+            Some("1e3"),
+            "数字按源词法保留（不归一为 1000.0）"
+        );
+        let groups = items_for(&doc, &selection);
+        assert_eq!(
+            item_by_key(&groups, "extProps").value,
+            PropertyValue::Text(
+                "{\"a\":\"1\",\"b\":\"true\",\"c\":\"x\",\"d\":\"1e3\"}".to_owned()
+            )
+        );
+
+        // null 值：源 Jackson 可读入 null 项，但 BTreeMap<String,String> 无法表达 → 整袋保持原值。
+        let kept = doc.models[0].ext_props.clone();
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "extProps",
+                PropertyValue::Text("{\"a\":null}".to_owned())
+            )
+            .expect("null 值整袋保持原值")
+        );
+        assert_eq!(doc.models[0].ext_props, kept);
+
+        // 嵌套对象/数组：整袋保持原值。
+        for json in ["{\"a\":{\"b\":1}}", "{\"a\":[1]}"] {
+            assert!(
+                !apply(
+                    &mut doc,
+                    &selection,
+                    "extProps",
+                    PropertyValue::Text(json.to_owned())
+                )
+                .expect("嵌套值整袋保持原值"),
+                "json={json}"
+            );
+            assert_eq!(doc.models[0].ext_props, kept, "json={json}");
+        }
+    }
+
+    #[test]
     fn should_apply_image_pick_atomically() {
         let mut image = model("image");
         image.code_text = Some("old.png".to_owned());
@@ -4485,7 +4741,15 @@ mod tests {
                 PropertyValue::Integer(i64::from(i32::MAX) + 1),
                 "宽",
             ),
+            // 源数值编辑器过滤器拒绝加号/前后空白/科学计数法/中间态。
+            ("width", PropertyValue::Text("+1".to_owned()), "宽"),
+            ("width", PropertyValue::Text(" 1".to_owned()), "宽"),
+            ("width", PropertyValue::Text("1e3".to_owned()), "宽"),
+            ("width", PropertyValue::Text("-".to_owned()), "宽"),
             ("fontSize", PropertyValue::Text("NaN".to_owned()), "字号"),
+            ("fontSize", PropertyValue::Text("+1.5".to_owned()), "字号"),
+            ("fontSize", PropertyValue::Text("1e3".to_owned()), "字号"),
+            ("fontSize", PropertyValue::Text(".".to_owned()), "字号"),
             (
                 "background",
                 PropertyValue::Text("red".to_owned()),
@@ -4671,6 +4935,39 @@ mod tests {
             .expect("浮点值")
         );
         assert_eq!(doc.models[0].font_size, 10.25);
+
+        // 源数值编辑器过滤器允许的 Java 解析形态：前导零与省略整数/小数部分。
+        // 「007」解析为 7 与当前显示值相同，按等值短路返回 false（但格式必须被接受）。
+        assert!(
+            !apply(
+                &mut doc,
+                &selection,
+                "width",
+                PropertyValue::Text("007".to_owned())
+            )
+            .expect("前导零应可解析")
+        );
+        assert_eq!(doc.models[0].width, 7);
+        assert!(
+            apply(
+                &mut doc,
+                &selection,
+                "fontSize",
+                PropertyValue::Text(".5".to_owned())
+            )
+            .expect("省略整数部分")
+        );
+        assert_eq!(doc.models[0].font_size, 0.5);
+        assert!(
+            apply(
+                &mut doc,
+                &selection,
+                "fontSize",
+                PropertyValue::Text("1.".to_owned())
+            )
+            .expect("省略小数部分")
+        );
+        assert_eq!(doc.models[0].font_size, 1.0);
     }
 
     #[test]

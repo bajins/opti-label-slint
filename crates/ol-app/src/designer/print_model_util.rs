@@ -10,12 +10,15 @@
 //! URL 修补对齐源解析器的两步修复：文本先 `%`→`%25`、再 `+`→`%2B`（单遍替换），
 //! 保证源 `URLDecoder.decode` 能还原原始字符；源格式对文本中的 `&&` 与结尾 `px` 无转义
 //! （解析器按 `&&` 切键、`getParam` 去尾部 `px`），本模块同样不额外转义，保持逐字一致。
+//! 已知边界：`text`/`varText` 的 `codeText` 自身含 `&&rotate=` 时生成串不可被源解析器读回
+//! （源按首个分隔符切分后对残余文本执行 `Float.parseFloat` 会抛 `NumberFormatException`）；
+//! 本模块不引入额外转义方言，该边界登记于 parity。
 //!
 //! 设计意图：字符串格式只在服务端兼容场景使用（服务端按源 `PrintModelUtil` 解读），
 //! 生成器不引入任何模板/转义方言；样式串始终按源键序输出 z-index/width/height/top/left/
 //! color/font-weight/font-style/text-decoration/font-family/font-size/text-align/
-//! background/border，可选文本字段（颜色/字体族/水平对齐）仅在模型有值时输出，避免把
-//! `null` 归一为空串。
+//! background/border，可选文本字段（颜色/字体族/水平对齐）仅在模型字段为 `Some` 时输出
+//! （空串仍输出 `color:;` 等，保持 `Some("")` 与缺失可区分），避免把 `null` 归一为空串。
 
 use ol_core::print::model::PrintModel;
 
@@ -27,6 +30,8 @@ const ROTATE_KEY: &str = "&&rotate=";
 /// 键序与源解析器的读取顺序一致；`image`/`dynImage` 直接输出净值，`line`/`arrow`
 /// 输出 `codeFormat`，无内容规则的 classify（形状/表格/纸张等）输出空串。
 /// 文本类 URL 修补使用单遍替换（`%`→`%25`、`+`→`%2B`），与源解析器的两步修复互逆。
+/// `text`/`varText` 的 `codeText` 自身含 `&&rotate=` 时生成串无法被源解析器读回
+/// （源对首个分隔符后的残余文本执行数值解析），保持逐字输出、不做额外转义。
 ///
 /// 形参 `model`：待序列化的打印模型。
 pub fn content(model: &PrintModel) -> String {
@@ -65,7 +70,8 @@ pub fn content(model: &PrintModel) -> String {
 ///
 /// 键序固定为 z-index/width/height/top/left/color/font-weight/font-style/
 /// text-decoration/font-family/font-size/text-align/background/border；
-/// 可选文本字段（颜色/字体族/水平对齐）仅在模型有值时输出，避免 `null` 归一为空串；
+/// 可选文本字段（颜色/字体族/水平对齐）仅在字段为 `Some` 时输出（空串仍输出
+/// `color:;` 等，保持 `Some("")` 与缺失可区分），避免 `null` 归一为空串；
 /// 背景缺省输出 `none`、无边框输出 `border:none;`（源解析器据此跳过写入）。
 ///
 /// 形参 `model`：待序列化的打印模型。
