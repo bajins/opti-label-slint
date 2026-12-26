@@ -23,7 +23,8 @@
 > - **DevTools 按钮**：替换为「诊断」入口（显示日志路径/版本/API 状态），非 ADMIN 隐藏。
 > - **会话域**：登出/授权到期采用单窗口清空全部会话态（页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`、`watch_port.stop_async()`），不销毁重建窗口；导航树按新会话角色重建（见 `06-ui-capabilities.md` §9）。
 > - **P1 裁决（配置域，2026-12-21）**：页面切换淡入由原 500 毫秒调整为 150–300ms（实现 200ms）；导航搜索匹配标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母（Rust 使用 `pinyin`，未包含源 Java 全限定类名）；弹窗按钮顺序为从左到右确认/编辑在前、取消/关闭在后，危险确认危险按钮在左、取消在右且取消为默认/初始焦点，查看可编辑 Enter=编辑，ImagePreview `persistent=true` 仅头部关闭按钮可关闭（Esc/遮罩不关闭）；供应商物料库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 按行级错误阻止整批导入（见 A5）；可空文本仅零长度空串写 NULL，表达式/标识/特征不 trim（见 A5）。
-> - **P2 识别中心/识别日志实现细节（2026-12-21）**：打印走 `UnavailablePrintPort` 占位（提示 `打印模块尚未接入`），仅校验打印机/模板/至少一个非空字段值，引擎类型、模板内容与模板文件存在性校验延后 P3c（P-37）；打印模板下拉仅显示模板名称，缺 `名称（ENGINE_TYPE）` 后缀（P-38）；识别完成事件对识别中心缓存页统一应用，页面不在前台也刷新并提示失败（P-39）；二维码输入框回车提交后未全选，下一枪覆盖体验不同（P-43）；识别日志表格仅「打印时间」列可排序（P-42）；日志详情只读字段不参与 Tab 焦点循环（P-51）；打印机与打印模板选项同任务加载，任一失败两者一起留空（P-50）。
+> - **P2 识别中心/识别日志实现细节（2026-12-21；打印部分 2026-12-26 由 P3c 更新）**：打印已改走真实链路 `PrintServices::RealPrintPort → PrintDispatcher`，校验顺序与文案逐字对齐源 `onPrint`（打印机→模板→引擎→内容→文件存在→字段值，P-37 已关闭）；打印模板下拉显示 `名称（ENGINE_TYPE）`，库中引擎值非法时仅显示名称（P-38 已关闭，见 P-154）；识别完成事件对识别中心缓存页统一应用，页面不在前台也刷新并提示失败（P-39）；二维码输入框回车提交后未全选，下一枪覆盖体验不同（P-43）；识别日志表格仅「打印时间」列可排序（P-42）；日志详情只读字段不参与 Tab 焦点循环（P-51）；打印机与打印模板选项同任务加载，任一失败两者一起留空（P-50）。
+> - **P3c 打印链（2026-12-26）**：`ol-print::engine` 承载请求/错误/渲染策略/任务/回调/队列/Dispatcher 与五类 Provider，`ol-app::winspool` 提供 RAW/GDI/Doc 后端；识别中心与打印模板页均经真实链路打印。入口上限（模板 10 MiB、内容 50 MiB、请求体 64 MiB、YAML 别名 50）与线协议差异见 `docs/specs/03-print-domain.md` 与 parity P-124～P-167；打印模板设计器仍为占位（P-157）。
 > - **快捷键/UI 缩放/控件契约**：见 `06-ui-capabilities.md`。
 > - **从图生成工作台**：见 `07-rulegen-workbench.md`（footer 为 测试/恢复/添加/取消/确认；viewOnly 仅 测试+关闭）。
 
@@ -122,14 +123,14 @@
 5. LoginView（卡片宽 380）：应用名标题、副标题「产品标签OCR识别与打印系统」、用户名、密码（眼睛）、错误红字（`用户名或密码错误` 并清空密码）、「登录」；trialMode 右上返回许可证箭头；隐藏入口开发者页（卡片 380）：「开发人员验证」/「请输入开发人员密码」/密码框/「验证」，密码=`SecurityKey.deriveKey().substring(0,8)`，错误 `密码错误`；通过后显示「数据库连接信息（已解密）」：数据库名称/账户/密码/文件密码/JDBC URL（Rust 版显示 SQLite 路径与配置）。
 
 ### B3 OCR 业务页
-- **OcrMatchView（识别中心，cacheable）**：顶部工具栏：[打印机下拉(180, 提示「选择打印机」)] [打印模板下拉(180, 提示「选择打印模板」，项显示 `名称（ENGINE_TYPE）`；P2 仅显示名称，P-38)] [打印(ACCENT)] Spacer [选择图片(ACCENT)] [重新识别(OUTLINED，无 currentImagePath 禁用)]。主体 SplitPane 0.6/0.4：
+- **OcrMatchView（识别中心，cacheable）**：顶部工具栏：[打印机下拉(180, 提示「选择打印机」)] [打印模板下拉(180, 提示「选择打印模板」，项显示 `名称（ENGINE_TYPE）`)] [打印(ACCENT)] Spacer [选择图片(ACCENT)] [重新识别(OUTLINED，无 currentImagePath 禁用)]。主体 SplitPane 0.6/0.4：
   - 左栏：「图片预览」标题；ImageView fitWidth=面板宽-40 保持比例，透明 ScrollPane（无缩放/拖拽）；「二维码」标题+多行可编辑 TextArea(3 行, 提示「扫描或输入二维码内容后按回车」，点击全选，Enter 拦截换行；P2 未实现点击/回车全选，P-43)；折叠「识别内容」（默认收起）：metaLabel（`等待识别` / `命中模板: 名称 (code)\n匹配分数: %.2f` / `未识别到任何模板` / `识别失败: 原因` + `\nOCR 字符数: N`）+ 只读 OCR 原文 TextArea（提示「OCR 识别原文将显示在此，可与右侧提取字段对照」）。
   - 右栏：「匹配数据」标题；识别号行 `识别号:` + 可点击复制 Label + 复制按钮（toast `已复制: xxx`）；`供应商编码:` + ComboBox(220，候选≥2 才启用)；`供应商名称:` + 只读 TextField(220)；字段滚动区。
   - 事件：订阅 OcrDoneEvent 与 OcrLabelFieldChangedEvent；挂载时重取字段字典、后台重载打印机/模板选项（保留原选）、后台 getLatestResult 恢复最近记录。识别失败：错误 toast + 显示图/OCR 原文/清空二维码/清空供应商/字段空状态。历史恢复：元信息 `最近识别记录(历史)\nOCR 字符数: N`，供应商下拉禁用。P2 事件对识别中心缓存页统一应用（页面不在前台也刷新并提示失败，P-39）。
   - 字段回填：以全部启用目标字段按 fieldCode 升序渲染 `编码（名称）` 标签+可编辑 TextField；按 targetField 回填（显示值：qrcodeValue 非空优先否则 ocrValue，控制字符转义显示为 `\x{XX}`）；字典外/禁用但有提取值字段追加末尾；无字段显示「无目标字段」。
   - 二维码展示：优先 selectedQrcode，否则 qrcode_result 全部 content 以 `"; "` 拼接；显示层转义。回车提交：反转义后，有 OCR 原文→`recognizeQrcode(content, ocrText, currentImagePath)`；无原文→`registerPendingScannedQrcode(content)`；异常弹 `二维码匹配失败: ...`。
   - 选择图片：过滤 `*.png;*.jpg;*.jpeg;*.bmp;*.tiff;*.tif`；先 invalidateCache，后台 archiveIfEnabled → recognize。重新识别：对 currentImagePath 同流程。
-  - 打印流程：启用=已选打印机且已选模板且非打印中；校验：无打印机/无模板/模板无引擎/内容空/非 OPTI_LABEL 且 templateContent 非存在文件/无任何字段输入非空 → 各自错误 toast；打印数据：`ocr_no`、`sup_code`、`sup_name`、`qrcode`(反转义)、全部字段输入(键=fieldCode)；别名：`lpn_qty`←`qty`、`rebo_old_mtrl_code`←`sup_mtrl_code`（仅目标为空时）；缺省补 `lpn=""`, `mtrl_name=""`, `mtrl_code=""`；后台用 `sup_mtrl_code` 在供应商范围（选中供应商否则全部候选）反查 `mtrl_code`（已有非空不覆盖）；调 `PrinterTplService.print(template, printer, [printData], ocrNo)`；成功后 `markPrinted(ocrNo)`；成功 toast=返回消息，失败 `打印失败: ...`。P2 使用 `UnavailablePrintPort` 占位（提示「打印模块尚未接入」），仅校验打印机/模板/至少一个非空字段值，引擎类型、模板内容与模板文件校验延后 P3c（P-37）。
+  - 打印流程：启用=已选打印机且已选模板且非打印中；校验：无打印机/无模板/模板无引擎/内容空/非 OPTI_LABEL 且 templateContent 非存在文件/无任何字段输入非空 → 各自错误 toast；打印数据：`ocr_no`、`sup_code`、`sup_name`、`qrcode`(反转义)、全部字段输入(键=fieldCode)；别名：`lpn_qty`←`qty`、`rebo_old_mtrl_code`←`sup_mtrl_code`（仅目标为空时）；缺省补 `lpn=""`, `mtrl_name=""`, `mtrl_code=""`；后台用 `sup_mtrl_code` 在供应商范围（选中供应商否则全部候选）反查 `mtrl_code`（已有非空不覆盖）；调 `PrinterTplService.print(template, printer, [printData], ocrNo)`；成功后 `markPrinted(ocrNo)`；成功 toast=返回消息，失败 `打印失败: ...`。P3c 已接入真实打印：经 `PrintServices::RealPrintPort → PrintDispatcher` 调用对应引擎 Provider（OPTI_LABEL 走队列与批次 PDF，指令类走占位符/生成帧），校验顺序为打印机→模板→引擎→内容→非 OPTI_LABEL 模板文件存在→字段值（P-37 已关闭）；同步成功 toast 为 Provider 返回的 `打印成功`，失败 `打印失败: {message}`（P-156），`mark_printed` 回写失败仅告警（P-41）。
 - **OcrLabelTplView（cacheable）**：StackPane 列表+详情，sticky toolbar 按状态切换。
   - ListView：toolbar [新增][删除(DANGER)] Spacer；列：勾选、编码、名称、参考图（文件名 Hyperlink→ImagePreviewDialog）、规则数、供应商数、启用、备注、审计；双击查看/右键编辑/复制；删除确认 `确定要删除选中的 N 个标签模板吗?`/`此操作不可恢复`。
   - DetailView：基本信息卡+模板参考图卡+TabPane[规则|关联供应商]，状态机 VIEW/ADD/COPY/EDIT。toolbar：[新增][复制][编辑][保存][放弃][删除] Spacer [返回]；VIEW：新增/复制/编辑/删除可用；非 VIEW：保存/放弃可用，返回恒可用。
@@ -146,13 +147,13 @@
 
 ### B4 打印业务页
 - **PrinterTplView（cacheable）**：StackPane 列表+详情。
-  - ListView：toolbar [新增][删除][测试打印(选 1 行才启用)] Spacer；列：勾选、模板名称、引擎类型、纸张宽度(mm)、纸张高度(mm)、备注、审计。OPTI_LABEL 双击/右键→设计器；其他引擎→文件弹窗。
+  - ListView：toolbar [新增][删除][测试打印(选 1 行才启用)] Spacer；列：勾选、模板名称、引擎类型、纸张宽度(mm)、纸张高度(mm)、备注、审计。OPTI_LABEL 双击/右键→设计器（P3c 为占位提示「打印模板设计器将在后续版本提供」，P-157）；其他引擎→文件弹窗。
   - 新建弹窗「新建模板」(宽 520)：引擎类型下拉(7 枚举)、模板名称、纸张宽度/高度(整数)、模板文件(仅非 OPTI_LABEL：复制到 `./data/templates/{name}` 返回路径)、备注；非 OPTI_LABEL 必选文件且直接保存；OPTI_LABEL 带预填对象进详情 ADD。
   - 文件弹窗（VIEW/EDIT/COPY，宽 520）：引擎类型只读、模板名称、纸张宽高、模板文件、备注；COPY 名称加 `（副本）`；toast `模板保存成功`。
-  - 测试打印弹窗 `测试打印 - 名称`：打印机下拉、打印数据 JSON TextArea（提示 `打印数据 JSON 数组(可选)，如 [{"name":"test"}]`）；toast `打印结果: ...`/`打印失败: ...`。
+  - 测试打印弹窗 `测试打印 - 名称`：打印机下拉、打印数据 JSON TextArea（提示 `打印数据 JSON 数组(可选)，如 [{"name":"test"}]`）；toast `打印结果: ...`/`打印失败: ...`。P3c：确认后立即关闭弹窗并在后台任务调度（P-161）；打印数据 JSON 的空值/顶层 null 边界见 P-159。
   - DetailView：toolbar [新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]；VIEW 只读提示条 `只读模式：点击工具栏「编辑」后可修改模板`；放弃确认 `确认放弃当前内容并X?`；保存校验（名称空/引擎空/内容空/`validateForSave`：纸张宽高、动态表格唯一、inTable 与 `$T{}` 表变量包含关系）失败弹窗「模板校验失败」；成功 toast `模板保存成功，可继续编辑`；删除确认 `确认删除打印模板「名称」?`。
   - 设计器布局：Top=工具栏（撤销/重做/编辑/对齐/文本/层级分组）；Left=TabPane[控件|图层] 固定 218px；Center=画布+底部状态栏（缩放%/坐标/选中信息+缩放控件）；Right=TabPane[属性|数据] 固定 240px。加载时迁移 `rect→box`、`roundedRect→circleRectangle`；无 paper 自动补 paper(默认 60×50mm)；单纸张、表格全局唯一；text 内容存储为 `<div>净文本</div>`；保存：纸张宽高取 paper 模型、modelList=[paper]+models 并回写 zIndex 1..n、序列化 PrintPanel JSON 到 templateContent。打印按钮→打印弹窗（Chrome 式：左参数右预览；EDIT 时参数写回 printAttribute；VIEW 只读会话打印不落模板）。
-- **PrinterQueryView**：toolbar [刷新(ACCENT)]；上表「本机打印机」单列 `本机打印机名称`（占位 `未发现本机打印机`）；下表「远程打印机」列 `客户端名称/客户端 IP/端口/打印机列表`（占位 `发现模块未启用或无远程打印机`）；刷新成功 `已刷新:本机 N 台,远程 M 台` / 无发现 `已刷新: 本机 N 台(远程发现未启用)`。
+- **PrinterQueryView**：toolbar [刷新(ACCENT)]；上表「本机打印机」单列 `本机打印机名称`（占位 `未发现本机打印机`）；下表「远程打印机」列 `客户端名称/客户端 IP/端口/打印机列表`（占位 `发现模块未启用或无远程打印机`）；刷新成功 `已刷新:本机 N 台,远程 M 台` / 无发现 `已刷新: 本机 N 台(远程发现未启用)`。P3c：首次加载与刷新在后台执行，加载期间「刷新」禁用、空表显示「加载中...」，离开页面或重建实例后迟到结果丢弃（P-163）；远程列表来自 `DiscoveryPeersPort` 占位实现（P-164）。
 
 ### B5 系统管理页
 - **UserManageView（ADMIN）**：列：勾选、用户名、角色、启用、备注、审计；弹窗宽 560：新增=用户名(必填)、密码(必填, 眼睛)、角色(默认 OPERATOR)、备注；编辑=用户名、密码(`留空表示不修改`)、启用、备注；查看=只读，密码 `********`，可切编辑；toast `用户 X 创建成功`/`用户 X 更新成功`。

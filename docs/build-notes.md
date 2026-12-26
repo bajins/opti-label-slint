@@ -399,6 +399,91 @@ tiny-skia 0.12.0；条码 rxing 0.9.4 / barcoders 2.0.0 / image 0.25.10。依赖
 graphics plan 1（9）；legacy plan 7；source 8；pdfium 绑定失败 1；text layout 1。
 工作区 9 ignored 为此前既有的真实 OCR/引擎/打印机/文档用例，与 P3b 无关。
 
+### 3.12 P3c 打印引擎与接口验收（2026-12-27）
+
+> 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-26-p3c-print-engine-plan.md` Task 1–12；
+> 差异台账见 `docs/parity/README.md` P-124～P-167，线协议夹具说明见
+> `crates/ol-print/tests/fixtures/wire/README.md`。
+
+**端到端验收（Task 12）**
+
+- `crates/ol-print/tests/p3c_acceptance.rs`（4 项，全内存假后端，不触达真实打印机）：
+  1. OPTI_LABEL：含文本/CODE_128 条码/表格的 PrintPanel JSON 经打印模板页请求形状
+     （`prtToolType=1`、`jsonData`、同步模式）→ `PrintDispatcher` → per-printer 队列 →
+     `printByTemplate`：假位图后端收到 1 页×2 份（60×40mm@72dpi = 170×113 像素）；
+     `user_dir/pdf/yyyy-MM-dd/{timestamp}-{hex}_0.pdf` 写出，printpdf/lopdf 回读 1 页、
+     媒体框约 170.08×113.39pt、含条码图片 XObject。
+  2. OPTI_LABEL 模板解析失败（contentToPdf=false）：业务错误 5000
+     `打印失败: 模板解析失败, format=json, taskId=...`，不打印、不写批次 PDF。
+  3. OPTI_LABEL 位图打印失败：PDF 先写盘再打印，业务错误 5000 `2条数据打印失败`，
+     批次 PDF 仍可回读。
+  4. ZPL：打印模板页 `tempPath` 文件占位符帧 `ZPL_Tom`；显式 `templateFormat=json`
+     生成帧含 `^XA` 与绑定数据 `ABC-123`；发送失败为 `打印服务异常:端口被占用` 单层前缀。
+- 一并修正 `execute_with_retry` 最后一次失败仍记录「退避后重试」的日志文案（改为
+  「重试耗尽」；Task 5 审查结转，不影响返回值）。
+
+**Java 线协议夹具（8 个，源项目只读）**
+
+| 项目 | 取值 |
+| --- | --- |
+| JDK | `javac 25.0.5.1` / `java 25.0.5.1`（LTS） |
+| 源 fat jar | `target\opti-label-1.0.0-shaded.jar`（220,500,004 B）；SHA256 `aef88bef77b9699b1f84b5be62acc3d9621cf02f29420cb738eaa98149225bcf` |
+| 依赖 | fat jar `BOOT-INF/lib` 137 个 jar；Jackson 3.1.8 / Spring Boot 4.2.0 |
+| 脚本 | `scripts/gen-p3c-goldens.ps1`（Windows PowerShell 5.1 兼容） |
+| 生成器 | `tools/java-golden/PrintWireGoldenGen.java`（默认包，UTF-8 无 BOM） |
+| 夹具 | `connect_test.json`、`content_codec.json`、`print_request_{full,minimal,unknown}.json`、`print_task_result{,_missing,_pending}.json` + `MANIFEST.sha256` |
+
+复现（本机 4s；两次 Java 输出树 SHA256 一致后与仓库夹具/MANIFEST 逐文件比对）：
+
+```powershell
+powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
+# 依赖 jar 数量: 137；jackson=3.1.8；springBoot=4.2.0
+# 生成 wire 夹具文件数: 8
+# VERIFY PASS: wire 夹具与 MANIFEST 全部一致（未改写仓库文件）
+# 源项目 git status 前后一致（只读校验通过）
+```
+
+`MANIFEST.sha256` 固化值：
+
+| 夹具 | SHA256 |
+| --- | --- |
+| `connect_test.json` | `fe7e36677d9bb4622aaf1d8e4bb806b3f03a5a1f1fe862cdb1766c795db11860` |
+| `content_codec.json` | `16c5c0b4b3156f5ffcf9e36a940fd5424cd4da1fc11539765bf2377c3fe1034d` |
+| `print_request_full.json` | `9e816c5988e861851bdb8dbe236fbb2d542b8868705464fd3c43655579b5f23c` |
+| `print_request_minimal.json` | `cb18e8a83ca2b921908e1fc47bbae5cd884d30ea58b946bc527018801338d86b` |
+| `print_request_unknown.json` | `18325ee8e1b0602465ce207c2fe31911b89e51ca2e5ba994261b625a6665f155` |
+| `print_task_result.json` | `e5fb269d446f62eb1d2a35cfa321d9857fd3f1d9b8bf8b1bf4d9ae5247ad899b` |
+| `print_task_result_missing.json` | `d977ab9f806b64e869f670cb3c4aa6bb14ed53286dad15086e4ca3ac4feda378` |
+| `print_task_result_pending.json` | `d0ef52ce6545a6f2cf84527f181f31a88dad7f1c47d36db84a5aa7e6283e3f1a` |
+
+**真实 GDI 冒烟（Task 3，本机）**
+
+- `OL_PRINT_GDI_SMOKE=1 cargo test -p ol-app should_print_bitmap_pages_smoke_to_pdf_when_enabled -- --nocapture`
+  （3.79s，1 passed）：GDI 位图打印到 `Microsoft Print to PDF`，`DOCINFOW.lpszOutput`
+  指向 `%TEMP%` 输出文件，校验文件存在、非空且以 `%PDF` 开头。
+- 未设置环境变量或系统无可用打印机时打印 SKIP 原因并跳过；默认 CI 只验证跳过路径。
+- 该冒烟只证明 GDI 位图出纸路径（CreateDC/StartDoc/StretchDIBits/EndDoc）在 Winspool
+  虚拟打印机上可用，不覆盖指令类 RAW 到物理热敏打印机的实机输出。
+
+**全量命令与结果**
+
+| 命令 | 结果 | 耗时（实测） |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 通过 | 1s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 10s |
+| `cargo test --workspace` | **1311 passed / 0 failed / 9 ignored** | 78s |
+| `cargo test -p ol-print` | **458 passed / 0 failed / 0 ignored** | — |
+| `cargo build --workspace` | 通过 | 60s |
+| `powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify` | PASS（8 夹具） | 4s |
+| `git diff --exit-code -- crates/ol-print/tests/fixtures/wire` | 无差异 | — |
+| `git status --porcelain`（源项目，前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
+
+工作区 9 ignored：真实 OneOCR/Paddle 引擎与整管线 6 项、真实打印机 RAW 1 项、Windows
+指纹 1 项、`ol-server::state` 文档测试 1 项；均为既有 `#[ignore]` 门控，与 P3c 无关。
+本机 `data/pdfium/pdfium.dll` 仍缺失，pdfium 成功路径的 PDF 用例按 SKIP 跳过（P-120，
+见 §3.11）；HTML 打印为端口占位（P-130），REST/WS 与应用装配使用假端口，不触达真实
+打印机/网络。诊断日志保留在 `%TEMP%\ol-p3c-task12-*.log`（不进入仓库）。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |

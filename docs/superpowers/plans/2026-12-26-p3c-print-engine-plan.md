@@ -1,6 +1,6 @@
 # P3c 打印引擎与接口 Implementation Plan
 
-> 状态：待执行（2026-12-26）。验收与门控记录完成后追加至 `docs/build-notes.md`，差异台账见 `docs/parity/README.md`（本阶段编号从 P-124 起续写）。
+> 状态：已完成（2026-12-27，Task 1–12 全部完成并通过审查门）。验收与门控记录见 `docs/build-notes.md` §3.12，差异台账见 `docs/parity/README.md`（P-124～P-167）。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [ ]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试 → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
 
@@ -78,9 +78,9 @@
   - `PrinterTplDraft { pub id: Option<i64>, pub name: String, pub engine_type: PrtToolType, pub paper_width: Option<i32>, pub paper_height: Option<i32>, pub template_content: Option<String>, pub remark: Option<String> }`（`remark` 按现有可空文本口径：零长度空串写 NULL，不 trim 其余字段）
 - 测试：`should_map_tool_type_codes_and_names`（1..7、非法 code/name）；`should_crud_printer_templates_with_audit`（插入/回读/更新审计列/删除）；`should_page_templates_default_updated_desc_and_sort`；`should_find_by_engine_type_and_list_options`；`should_save_draft_insert_and_update`。
 
-- [ ] **Step 1: 写失败测试**（枚举映射、repo CRUD、分页、服务保存/删除）。
-- [ ] **Step 2: 实现模型、仓储与服务**；保持 `list_options` 既有行为不变。
-- [ ] **Step 3: 跑 `cargo test -p ol-core printer_tpl` 与全量检查后提交**：`feat(core): add printer template model repository and service`。
+- [x] **Step 1: 写失败测试**（枚举映射、repo CRUD、分页、服务保存/删除）。
+- [x] **Step 2: 实现模型、仓储与服务**；保持 `list_options` 既有行为不变。
+- [x] **Step 3: 跑 `cargo test -p ol-core printer_tpl` 与全量检查后提交**：`feat(core): add printer template model repository and service`。
 
 **审查门：** `PrtToolType` 编码/名称与源枚举一致；审计列与可空文本口径对齐既有服务；分页默认排序与排序白名单；无唯一校验；既有 `list_options`/system_config 测试不被破坏。
 
@@ -139,9 +139,9 @@
 - Java 探针：编译输出只写 `%TEMP%`，classpath 用源 `target\classes` + `target\opti-label-1.0.0-shaded.jar` 内 `BOOT-INF/lib`（与 P3b `scripts/gen-p3b-goldens.ps1` 相同方式），用 Spring Boot 自动配置的 `tools.jackson.databind.ObjectMapper`（或 `JsonMapper` 等价配置）序列化 `ConnectTestResult`、`PrintTaskResult`、`PrintRequest` 样例并固化到 `fixtures/wire/`；脚本支持 `-Verify`（可选，若探针仅一次性生成则记录命令与 SHA256 于 fixtures README）。
 - 测试：`wire_contract.rs` 读取 fixtures 断言 `ConnectTestResult`/`PrintTaskResult` JSON 与样例逐键一致；`PrintRequest` 反序列化 21 字段样例（含 Base64 `labelTempData`/`pdfData`、`printDatas` 保留键序）、未知字段忽略、`tempDataByte`/`requestTimeZone` 不出现在序列化；`ContentCodec` 明文/Base64/短串/非 4 倍数字符串/数组形态；`RenderMode::from_name` 全别名；`PrintError` 码与消息；`validate_ingress` 边界（10 MiB、50 MiB、YAML 51 个别名）；`ApiResult::fail_code`；`requestTimeZone` 数据绑定（行含 `requestTimeZone` 时 `$P{requestTimeZone}` 输出该字符串、内置日期变量仍按 `env.now`；`Date/Time` 不受影响）。
 
-- [ ] **Step 1: 写失败测试**（先写 `wire_contract.rs` 与 ContentCodec/RenderMode/ingress 单测；探针生成 fixture 后转绿）。
-- [ ] **Step 2: 实现 `engine::error`/`request`/`task_types` 与 `ol-core` 改动**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add print request wire types and error model`（夹具可拆 `test(print): add p3c wire contract fixtures`）。
+- [x] **Step 1: 写失败测试**（先写 `wire_contract.rs` 与 ContentCodec/RenderMode/ingress 单测；探针生成 fixture 后转绿）。
+- [x] **Step 2: 实现 `engine::error`/`request`/`task_types` 与 `ol-core` 改动**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add print request wire types and error model`（夹具可拆 `test(print): add p3c wire contract fixtures`）。
 
 **审查门：** 21+2 字段与 @JsonIgnore 语义；Base64 线格式与 Jackson 兼容；ContentCodec 判定顺序（先 byte[] 再字符串 Base64 判定）；`is_sync_mode` 回调优先；错误码常量；ingress 上限与 YAML 别名预检复用；`requestTimeZone` 不破坏 P3b 数据绑定既有 Golden（全量 `cargo test -p ol-core` 通过）；探针确由源 Java 生成而非手写。
 
@@ -186,9 +186,9 @@
   - `WinBitmapPrinterBackend` 实现 `ol_print::engine::BitmapPrinterBackend`；`WinPrinterLister` 另以薄包装实现 `PrinterCatalog`（或 `ol-app` 侧适配器）。
   - 测试：不依赖真实打印机的纯逻辑（DIB 字节序转换、RGBA→BGRA、页尺寸换算）单测；真实 GDI 打印用例仅在存在打印机且设置环境变量 `OL_PRINT_GDI_SMOKE=1` 时运行，否则跳过并记录原因（打印到 `Microsoft Print to PDF` 时使用 `lpszOutput` 指向 `%TEMP%` 文件，校验文件生成；不伪造通过）。
 
-- [ ] **Step 1: 写失败测试**（矩阵支持/2462 文案、各策略假后端捕获页面尺寸/像素/份数、DocDelivery datatype/TIFF 转码、GDI 纯逻辑）。
-- [ ] **Step 2: 实现策略、端口与 winspool GDI**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add render strategies and gdi bitmap backend`。
+- [x] **Step 1: 写失败测试**（矩阵支持/2462 文案、各策略假后端捕获页面尺寸/像素/份数、DocDelivery datatype/TIFF 转码、GDI 纯逻辑）。
+- [x] **Step 2: 实现策略、端口与 winspool GDI**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add render strategies and gdi bitmap backend`。
 
 **审查门：** 支持矩阵逐项对齐规格 §7；2462 文案；自绘式页面尺寸/DPI/份数/白底/居中/仅首页；PDF 光栅化 DPI 与 pdfium 缺失错误；TIFF 转码魔数；文档投递 datatype 映射；GDI FFI 仅在 `winspool.rs`、RAII 清理、无 panic；`RawPrinterBackend::send_raw` 既有行为不变；`ol-print` 不依赖 `ol-app`/Slint。
 
@@ -221,9 +221,9 @@
   - 测试注入 `poster` 闭包（`Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>`）或本地 HTTP 服务验证：请求方法 POST、路径、JSON body 字段、串行顺序（两次回调不并发）、失败吞掉；超时行为用连接不响应的本地 listener 验证（可缩短测试超时或注入）。
 - 测试：`should_submit_update_query_and_emit_event`（状态/时间戳/事件内容）；`should_ignore_unknown_or_blank_task`；`should_evict_oldest_and_expire_after_two_hours`（假时钟推进）；`should_format_task_id_as_32_lowercase_hex`；`should_callback_post_json_and_swallow_failure`；`should_callback_serialize_in_order`。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现 `PrintTaskManager` 与 `PrintCallbackExecutor`**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add print task manager and callback executor`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现 `PrintTaskManager` 与 `PrintCallbackExecutor`**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add print task manager and callback executor`。
 
 **审查门：** taskId 形态；TTL 2h 与 1 万上限淘汰；update 广播每次触发；回调串行、超时 5s/10s、失败仅日志、URL 空忽略；无阻塞调用方；库代码无 `unwrap/expect`；测试不依赖真实外网。
 
@@ -283,9 +283,9 @@
   - `pub fn print_by_template(queue_ctx, panel_bytes, template_format, datas, pdf_path, printer, ctx) -> usize`（失败条数）：解码模板（失败 → `datas.len()`）；归一化 printAttribute（`ol_core::print::defaults::normalize(panel.print_attribute.clone(), Some(panel), None, None)`）取 `col_num`/`row_num`（`print_paper_col_num`/`print_paper_row_num` 已由 normalize 补 1）；`data_nums = col*row`；`print_nums`：`data_size == 0 || data_nums == 0 → 1`，整除→`data_size/data_nums`，否则 `+1`；`base = pdf_path` 去最后一个 `.` 后缀（`dot > 0` 时截断）；逐批取 `[i*data_nums, (i+1)*data_nums)` 数据，路径 `base_{i}.pdf`；每批：`page_w_mm`/`page_h_mm` 取归一化 printAttribute（`print_paper_width/height`），`RenderInput` + `build_plan_legacy` + `render_pdf` 写 PDF 文件（失败计入该批数据数并 `warn!`）；成功后按有效 DPI（`ctx.dpi > 0 ? ctx.dpi : printer_dpi(printer).unwrap_or(300)`）`render_plan` 得页位图 → `bitmap.print_pages(printer, &pages, copies = max(1, attr.print_copy_num))`（失败计入该批数据数并 `warn!`）；批次失败数累加返回。**注意**：源 `printByTemplate` 使用 `CreatePdfUtil` 的页面旋转与 `PdfPageableI` 方向（`"p"` 忽略大小写→PORTRAIT 否则 LANDSCAPE）；Rust `build_plan_legacy` 已按 `print_orientation` parseInt 设页面旋转并由 `render_plan` 旋转像素；`PdfPageableI` 的方向/缩放语义差异登记 parity（打印位图即模板纸尺寸物理大小）。`embedSubset`/`textToOutlines` 标志源在循环前后设置/清理；Rust 无对应线程级状态（P3b P-123 已登记不接入）。
   - 测试：`should_assemble_content_for_all_sources_and_errors`（各空错误文案）；`should_generate_pdf_file_name_and_dir`（前缀 AR、timestamp、8 位 hex、目录创建）；`should_batch_template_pdf_and_count_failures`（5 条数据 2×2 → 2 批 `base_0.pdf`/`base_1.pdf`，假后端捕获页数/份数；模板解析失败→5 条失败；PDF 生成/打印失败计数）；`should_run_same_printer_fifo_and_different_printers_concurrently`（假后端阻塞验证串行/并行）；`should_update_task_status_and_emit_events`；`should_wait_sync_result_and_timeout`（可注入 60s→短超时或直接测试等待逻辑）；`should_retry_pdf_self_drawn_only`（前两次失败第三次成功；文档投递不重试；业务错误不重试）；`should_call_callback_with_final_result`。
 
-- [ ] **Step 1: 写失败测试**（批次/计数/队列顺序/重试/任务状态/同步等待）。
-- [ ] **Step 2: 实现队列、工具与 `printByTemplate`**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add optilabel print queue and template batching`。
+- [x] **Step 1: 写失败测试**（批次/计数/队列顺序/重试/任务状态/同步等待）。
+- [x] **Step 2: 实现队列、工具与 `printByTemplate`**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add optilabel print queue and template batching`。
 
 **审查门：** 批次公式与路径命名；失败条数统计（生成失败/打印失败按批数据数、模板解析失败按全部）；重试仅 PDF 自绘路径（3 次/200ms 退避/60s 超时）；同打印机 FIFO 串行/跨打印机并行；任务状态 RUNNING→SUCCESS/FAIL 与事件；回调在终态后触发；同步等待成功/失败/超时文案；`user.dir` 与日期目录；`PrintQueue.shutdown` 行为；无 panic/死锁（锁顺序：先队列锁后打印机锁；等待不持锁）。
 
@@ -332,9 +332,9 @@
     - `resolve_target_service(name, tool_name, names) -> Result<String, PrintError>`：`get_print_name_map()` None → business(5000, "未找到打印服务")；`map.get(name)` None → business(5000, "未找到指定的打印机")；遍历 `lookup_print_services()` 找 `printer_name.to_lowercase().contains(&printer.to_lowercase())` 首个 → 返回物理服务名（注意返回的是系统服务名 `printerName`，不是映射值）；找不到 → business(5000, format!("未找到{tool_name}打印机"))。
     - 测试：移植源 `InstructionPrintUtilTest`、`ZplPrintProviderImplTest`、`TsplPrintProviderImplTest`、`EplPrintProviderImplTest`、`EscPosPrintProviderImplTest`、`InstructionGenerationIntegrationTest` 的关键断言（用假 `RawPrinterBackend` 捕获帧）；`tempPath` 文件回退（P-67）；生成路径与占位符路径分流；错误码/文案（4001/2461/5000/模板解析失败/打印服务异常:）；逻辑名解析 TTL 与 contains 匹配；dispatcher 路由与重复 provider 错误。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现 names/provider/dispatcher**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add print dispatcher and instruction providers`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现 names/provider/dispatcher**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add print dispatcher and instruction providers`。
 
 **审查门：** 错误码与文案逐字；`require_print_name` 与 `resolve_target_service` 两套名称解析的区别（OPTI_LABEL 精确 vs 指令 contains）；TTL 60s；模板读取回退与损失性 UTF-8；`templateFormat` 仅显式且已注册才走生成；占位符 `#key#` 字面量与 null；发送错误唯一前缀不重复；无 panic。
 
@@ -365,9 +365,9 @@
     9. 模式分支：`callback_url` 非空（Some 且非空）→ 返回 `task_id`；否则 `print_mode` 忽略大小写等于 `async` → 返回 `task_id`；否则 `await_sync(handle, 60s)`：成功 → `"打印成功"`；失败 → `PrintError::business(5000, result_msg_or("打印失败"))`；超时 → `PrintError::business(5000, "打印超时")`；等待异常 → `PrintError::business(5000, format!("打印失败: {e}"))`。
   - 测试：移植 `OptiLabelPrintProviderImplTiffTest` 与 `OptiLabelPrintUtilsTest` 相关断言；覆盖内容来源优先级（filePath > html > json > xml > pdf > text > image > svg > labelTempData）、文件扩展名嗅探（含不支持文件类型/读取失败/未知扩展名注册格式）、各来源校验错误文案、`prepareTemplateSource`（Base64/明文/空模板）、`resolveRenderMode`/`resolveContentToPdf`/`resolveTemplateFormat` 默认与显式、`buildPrintContext`、三模式（同步成功/失败/超时；async 返回 taskId；callback 返回 taskId 并回调）、打印机不存在 `打印机服务不存在: {name}`、外层错误包装。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现 `OptiLabelPrintProvider`**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add optilabel print provider`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现 `OptiLabelPrintProvider`**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add optilabel print provider`。
 
 **审查门：** 内容来源优先级与 `isPresent` 语义（空串/空字节）；扩展名提取与 `TemplateFormatRegistry` 回退；参数校验文案与错误码（5000/4001）；模式优先级（callback 优先于 async 优先于 sync）；同步超时文案；外层包装不吞业务异常；`print_mode` 空白串按源 `isPresent` 视为未传（空串）还是空白串？源 `isPresent(String)` 为 `!isEmpty()`（非 trim），空白串被视为存在 → `printMode=" "` 不等于 async → sync；对齐。
 
@@ -422,9 +422,9 @@
   - REST 四端点成功与失败分支（connect-test JSON 字段/时间格式；execute 同步成功调用 mark_printed 一次、异步/callback 不调用、Business 透传 code/message、System → 500/50000、空 body 行为；printers；task status 存在/不存在；非 JSON/空 body 状态码）。
   - WS：四个 action 响应；非 JSON/无 action/未知 action 无回复；execute data 缺失/解析失败/成功/业务失败/系统失败；task-status 缺失/存在；任务 update 时所有连接收到广播；序列化失败硬编码（可用不可序列化假状态或直接测试辅助函数）；连接关闭清理。
 
-- [ ] **Step 1: 写失败测试**（先写契约测试；用假 executor/tasks 端口）。
-- [ ] **Step 2: 实现 REST/WS 与合并路由**。
-- [ ] **Step 3: 全量检查后提交**：`feat(server): add print rest and websocket endpoints`。
+- [x] **Step 1: 写失败测试**（先写契约测试；用假 executor/tasks 端口）。
+- [x] **Step 2: 实现 REST/WS 与合并路由**。
+- [x] **Step 3: 全量检查后提交**：`feat(server): add print rest and websocket endpoints`。
 
 **审查门：** 双轨响应（REST 200 vs 500/50000；WS 5000 `打印服务异常`）；`markPrinted` 仅同步成功且仅非空 ocrNo、失败仅 warn；`task-status` 不存在结构（taskId null、FAIL、任务不存在、时间 0）；广播每次 update；硬编码序列化失败 JSON；非 JSON 忽略；请求体上限；不破坏既有 OCR 路由与测试；`/ws/print` 与 `/ws/ocr` 共存同一监听。
 
@@ -461,9 +461,9 @@
 - 停机：`shutdown(context)` 顺序：`watch_port.stop()` → `print_services.shutdown()`（队列停止/等待上限 5s）→ `ocr.shutdown_server()`（HTTP/WS 关闭，上限 5s）→ `checkpoint_wal`；Runtime 关闭：若 `TaskRunner` 提供 `shutdown`（`Runtime::shutdown_timeout` 需所有权；`TaskRunner` 可能为 `Arc` 被多处持有——最小方案：在 `exit_process` 的最后对安装的 `Arc<AppContext>` 检查 `Arc::try_unwrap`/`Weak` 后调用 `tasks.shutdown_timeout(Duration::from_secs(2))`，若仍有强引用则跳过并 warn；实现需保证不阻塞、不 panic、不影响正常退出）。
 - 测试：`should_build_print_services_with_config`（`PrintConfig`→`PrintSettings`/`FontConfig`/dispatcher 5 provider 注册成功）；`should_map_print_error_to_app_error`；`should_build_real_print_request_for_optilabel_and_other_engines`；`should_validate_print_inputs_like_source`（各错误文案）；`should_display_template_name_with_engine_suffix`；`should_shutdown_print_queue_before_http`；`ensure_services` 集成测试（用临时 DB 装配并确认 `print_services` 填充、server 启动含 `/api/print/connect-test` 可访问——若端口 0 可读 handle.addr，验证后关闭）。
 
-- [ ] **Step 1: 写失败测试**（配置转换、请求构造、校验文案、装配/停机）。
-- [ ] **Step 2: 实现 `PrintServices` 与 `ocr_match` 接入、启动/停机改动**。
-- [ ] **Step 3: 全量检查后提交**：`feat(app): wire print services and real ocr match printing`。
+- [x] **Step 1: 写失败测试**（配置转换、请求构造、校验文案、装配/停机）。
+- [x] **Step 2: 实现 `PrintServices` 与 `ocr_match` 接入、启动/停机改动**。
+- [x] **Step 3: 全量检查后提交**：`feat(app): wire print services and real ocr match printing`。
 
 **审查门：** 识别中心校验顺序与文案逐字（源 `onPrint` 顺序：打印机→模板→引擎→内容→文件存在→字段值）；下拉 `名称（ENGINE_TYPE）`；`PrintRequest` 字段映射（OPTI_LABEL jsonData、其他 tempPath、ocrNo）；成功 mark_printed 仅一次且失败不阻断成功提示；错误映射与 UI 显示；HTTP 服务同时提供 OCR 与 print 路由；停机顺序与超时；P-37/P-38 关闭记录；无 UI 线程阻塞（打印走后台任务 `tasks`，打印按钮禁用防重复）。
 
@@ -498,9 +498,9 @@
 - 视图模型纯逻辑（无 Slint 依赖可单测）：`parse_print_datas(&str) -> Result<Vec<PrintData>, String>`（空/空白→空列表；解析为数组且元素均为对象；失败返回错误文案）；`template_display_name(&PrinterTpl)`；`validate_create_form(...)`/`validate_file_form(...)`；`copy_name(&str) -> String`（`{name}（副本）`）；`copy_template_file(source, templates_dir) -> Result<PathBuf, String>`（创建目录、复制覆盖）。
 - 测试：上述纯逻辑单测 + 页面创建/导航注册测试（`factory::create` 返回 `Some`）+ 简短 GUI 冒烟（可选，若环境可运行；不得残留进程）。
 
-- [ ] **Step 1: 写失败测试**（纯逻辑 + 页面注册）。
-- [ ] **Step 2: 实现页面与 Slint UI**（复用现有控件/主题令牌/无障碍属性约定；焦点环/accessible-label 按 06 规格）。
-- [ ] **Step 3: 全量检查后提交**：`feat(app): add printer template list page and dialogs`。
+- [x] **Step 1: 写失败测试**（纯逻辑 + 页面注册）。
+- [x] **Step 2: 实现页面与 Slint UI**（复用现有控件/主题令牌/无障碍属性约定；焦点环/accessible-label 按 06 规格）。
+- [x] **Step 3: 全量检查后提交**：`feat(app): add printer template list page and dialogs`。
 
 **审查门：** 文案逐字（含全角标点）；表格列/工具栏/禁用联动；引擎分流（OPTI_LABEL 占位 vs 文件弹窗）；文件复制目录与同名覆盖；测试打印 JSON 解析与请求构造；分页/排序/刷新；主题令牌与无障碍；无 UI 线程阻塞；无 `unwrap`；不破坏既有页面测试。
 
@@ -528,9 +528,9 @@
   - 纯逻辑函数：`sort_local_printers(Vec<String>) -> Vec<String>`；`build_refresh_summary(local_count, remote: Option<usize>) -> (ToastKind, String)`；远程表格行构造（`PeerInfo` 模型可先在 P5 引入；P3c 用最小 `RemotePrinterRow { client_name, ip, port, printers }` 占位并在 P5 映射 `PeerInfo`）。
 - 测试：排序、摘要文案（启用/未启用）、空态、页面工厂注册。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现页面与 Slint UI**。
-- [ ] **Step 3: 全量检查后提交**：`feat(app): add printer query page`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现页面与 Slint UI**。
+- [x] **Step 3: 全量检查后提交**：`feat(app): add printer query page`。
 
 **审查门：** 列名/占位/文案逐字；本机排序；远程占位与提示；刷新不阻塞 UI；主题/无障碍；工厂注册。
 
@@ -566,9 +566,9 @@
   git diff --exit-code -- crates/ol-print/tests/fixtures/wire
   ```
 
-- [ ] **Step 1: 编写端到端验收测试并跑通**。
-- [ ] **Step 2: 全量验证并记录输出/耗时/跳过原因**。
-- [ ] **Step 3: 更新 parity/build-notes/规格并提交**：`docs(print): record p3c parity and verification`。
+- [x] **Step 1: 编写端到端验收测试并跑通**。
+- [x] **Step 2: 全量验证并记录输出/耗时/跳过原因**。
+- [x] **Step 3: 更新 parity/build-notes/规格并提交**：`docs(print): record p3c parity and verification`。
 
 **审查门：** 全阶段终审；无 Must-Fix 遗留；parity 无漏记且编号连续（从 P-124）；P-37/P-38 等已关闭项状态正确；验收证据可复现；源项目只读；无 `unwrap/expect/panic`；无 `Co-Authored-By`。
 
