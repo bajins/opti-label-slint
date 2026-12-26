@@ -203,7 +203,7 @@ WebSocket `/ws/print`：入站 `{"action":"..."}`（非 JSON/无 action 忽略�
 
 **工具栏**：撤销/重做、复制/粘贴/删除；对齐 左/中/右/顶/垂中/底/等宽/等高（以末位选中为焦点，纸张不参与，<2 不操作）；文本组：加粗/斜体/下划线、字体下拉(`SimSun,SimHei,KaiTi,Microsoft YaHei,Arial,Consolas`)、字号(6-48,步长2)、颜色、水平左/中/右、垂直顶/中/底（仅对 text/varText 焦点）；层级：置顶/上移/下移/置底。**快捷键**：Ctrl+Z/Y、Ctrl+C/V、Ctrl+D(原位复制不改剪贴板)、Delete、Esc(取消选中)、方向键微移 1mm / Shift 5mm；焦点在 TextInputControl/ComboBoxBase 内跳过。
 
-**命令**：复制（不含 paper，深拷贝 JSON+标题加 `_副本`）；粘贴（+2mm，组包围盒钳制回纸张，选中新组件）；删除；微移（单组件视觉盒钳制）；层级移动（focus 组件）；纸张(classify="paper")不参与。**撤销**：runEdit/runDataEdit 快照=panel JSON+paper JSON+selection 索引；上限 50 步/32MB。
+**命令**：复制（不含 paper，深拷贝 JSON+标题加 `_副本`）；粘贴（+2mm，组包围盒钳制回纸张，选中新组件）；删除；微移（单组件视觉盒钳制）；层级移动（focus 组件）；纸张(classify="paper")不参与。批量对齐/等宽/等高以末位选中为焦点、纸张不参与、可对齐组件 <2 不操作；等宽/等高直接取焦点尺寸（源实现无最小尺寸钳制）。**撤销**：runEdit/runDataEdit 快照=panel JSON+paper JSON+selection 索引；上限 50 步/32MB。
 
 **图层**：固定纸张头行+组件行（models 倒序，顶层在上）；行=[图标][title(类型名)][眼睛(切换 needPrint 空=Y)][编辑(重命名)]；拖拽重排（2px 插入线，倒序位次换算正序索引，一次撤销）。
 
