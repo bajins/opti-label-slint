@@ -297,6 +297,19 @@ async fn close(socket: &mut WsClient) {
     socket.close(None).await.expect("关闭客户端");
 }
 
+/// 完成连接握手：发送 `connect-test` 并收到响应。
+///
+/// 服务端在进入读循环前订阅任务广播，收到该响应可确认订阅已建立，避免握手完成后
+/// 立即触发任务更新时广播被漏收的竞态。
+///
+/// 形参 `socket`：WebSocket 客户端。
+async fn handshake(socket: &mut WsClient) {
+    send_text(socket, r#"{"action":"connect-test"}"#).await;
+    let frame = next_json(socket).await;
+    assert_eq!(frame["success"], true);
+    assert_eq!(frame["data"]["msg"], "connect succeed");
+}
+
 #[tokio::test]
 async fn should_answer_connect_test_and_keep_ocr_websocket_on_same_listener() {
     let (handle, _fixture) = start_print_server(Ok("打印成功".to_owned()), Vec::new()).await;
@@ -351,6 +364,30 @@ async fn should_execute_sync_print_and_mark_printed_once() {
     let requests = fixture.executor.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].ocr_no.as_deref(), Some("OCR-WS-1"));
+
+    close(&mut socket).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn should_coerce_scalars_when_deserializing_ws_execute_data() {
+    // WS 直接从已解析的 `data` 引用反序列化（不克隆），标量宽容转换必须同样生效。
+    let (handle, fixture) = start_print_server(Ok("打印成功".to_owned()), Vec::new()).await;
+    let mut socket = connect_ws(handle.addr, "/ws/print").await;
+    send_text(
+        &mut socket,
+        r#"{"action":"execute","data":{"prtToolType":"4","ocrNo":123,"contentToPdf":"true"}}"#,
+    )
+    .await;
+
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["success"], true);
+    let requests = fixture.executor.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].prt_tool_type, Some(4));
+    assert_eq!(requests[0].ocr_no.as_deref(), Some("123"));
+    assert_eq!(requests[0].content_to_pdf, Some(true));
+    assert_eq!(fixture.marker.calls(), vec!["123".to_owned()]);
 
     close(&mut socket).await;
     handle.shutdown().await;
@@ -465,6 +502,38 @@ async fn should_map_system_error_to_5000_on_ws_without_leaking_detail() {
 }
 
 #[tokio::test]
+async fn should_not_mark_printed_when_ws_print_fails_with_business_error() {
+    let (handle, fixture) = start_print_server(
+        Err(PrintError::business(
+            2461,
+            "打印工具类型[99]未找到对应的打印提供者",
+        )),
+        Vec::new(),
+    )
+    .await;
+    let mut socket = connect_ws(handle.addr, "/ws/print").await;
+    send_text(
+        &mut socket,
+        r#"{"action":"execute","data":{"prtToolType":99,"ocrNo":"OCR-WS-FAIL"}}"#,
+    )
+    .await;
+
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["success"], false);
+    assert_eq!(frame["code"], 2461);
+    assert_eq!(frame["message"], "打印工具类型[99]未找到对应的打印提供者");
+    assert_eq!(frame["data"], Value::Null);
+    assert_eq!(fixture.executor.requests().len(), 1);
+    assert!(
+        fixture.marker.calls().is_empty(),
+        "业务失败不应回写打印时间"
+    );
+
+    close(&mut socket).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn should_return_printer_names_on_ws() {
     let (handle, _fixture) = start_print_server(
         Ok("打印成功".to_owned()),
@@ -557,6 +626,9 @@ async fn should_broadcast_task_updates_without_history_and_survive_closed_connec
     let (handle, fixture) = start_print_server(Ok("打印成功".to_owned()), Vec::new()).await;
     let mut first = connect_ws(handle.addr, "/ws/print").await;
     let mut second = connect_ws(handle.addr, "/ws/print").await;
+    // 两连接均先完成握手，确保服务端已订阅广播通道（否则立即更新可能漏收）。
+    handshake(&mut first).await;
+    handshake(&mut second).await;
 
     let task_id = fixture.tasks.manager.submit();
     fixture
@@ -581,10 +653,7 @@ async fn should_broadcast_task_updates_without_history_and_survive_closed_connec
 
     // 连接不推送历史：新连接先收到自身 connect-test 响应。
     let mut third = connect_ws(handle.addr, "/ws/print").await;
-    send_text(&mut third, r#"{"action":"connect-test"}"#).await;
-    let frame = next_json(&mut third).await;
-    assert_eq!(frame["success"], true);
-    assert_eq!(frame["data"]["msg"], "connect succeed");
+    handshake(&mut third).await;
 
     // 关闭一个连接后再次更新，其余在线连接仍收到广播。
     close(&mut first).await;

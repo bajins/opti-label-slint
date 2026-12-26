@@ -24,6 +24,7 @@ use axum::response::Response;
 use axum::routing::get;
 use ol_core::error::{ApiResult, BusinessCode};
 use ol_print::engine::{CODE_UNKNOWN, PrintError, PrintRequest, PrintTaskResult};
+use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -142,7 +143,8 @@ async fn handle_execute(socket: &mut WebSocket, state: &Arc<PrintApiState>, valu
             )
             .await;
         }
-        Some(data) => match serde_json::from_value::<PrintRequest>(data.clone()) {
+        // 直接从已解析的 `data` 引用反序列化，避免为大载荷请求再克隆一份完整 JSON 树。
+        Some(data) => match PrintRequest::deserialize(data) {
             Ok(request) => request,
             Err(error) => {
                 debug!("execute 动作 data 解析失败: {error}");

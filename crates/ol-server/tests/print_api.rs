@@ -18,7 +18,8 @@ use ol_core::error::AppError;
 use ol_core::model::ocr::{OcrLog, OcrResult};
 use ol_core::service::ocr_image::LoadedImage;
 use ol_print::engine::{
-    PrintError, PrintRequest, PrintTaskManager, PrintTaskResult, PrintTaskStatus,
+    MAX_REQUEST_BODY_BYTES, PrintError, PrintRequest, PrintTaskManager, PrintTaskResult,
+    PrintTaskStatus,
 };
 use ol_server::print::routes;
 use ol_server::state::{
@@ -383,6 +384,54 @@ async fn should_reject_json_null_body_with_400() {
         })
     );
     assert!(fixture.executor.requests().is_empty());
+}
+
+#[tokio::test]
+async fn should_reject_body_over_sixty_four_mib_with_413() {
+    let fixture = fixture(Ok("打印成功".to_owned()));
+    // 请求体上限 64 MiB：超过 1 字节即由提取层拒绝，不进入执行端口。
+    let oversized = " ".repeat(MAX_REQUEST_BODY_BYTES + 1);
+    let (status, bytes) = send(&app(&fixture), post_execute(&oversized)).await;
+
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        parse_json(&bytes),
+        serde_json::json!({
+            "success": false,
+            "code": 40002,
+            "message": "请求体无效",
+            "data": null
+        })
+    );
+    assert!(
+        fixture.executor.requests().is_empty(),
+        "超限请求体不应进入执行端口"
+    );
+}
+
+#[tokio::test]
+async fn should_accept_empty_object_and_pass_through_missing_tool_type_4001() {
+    // `{}` 是合法空请求：REST 层不按请求体无效拒绝，交由打印调度器返回 4001。
+    let fixture = fixture(Err(PrintError::business(4001, "参数 prtToolType 不能为空")));
+    let (status, bytes) = send(&app(&fixture), post_execute("{}")).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        parse_json(&bytes),
+        serde_json::json!({
+            "success": false,
+            "code": 4001,
+            "message": "参数 prtToolType 不能为空",
+            "data": null
+        })
+    );
+    let requests = fixture.executor.requests();
+    assert_eq!(requests.len(), 1, "空对象应进入执行端口");
+    assert_eq!(requests[0].prt_tool_type, None);
+    assert!(
+        fixture.marker.calls().is_empty(),
+        "业务失败不应回写打印时间"
+    );
 }
 
 #[tokio::test]
