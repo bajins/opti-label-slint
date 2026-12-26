@@ -14,4 +14,6 @@ mod pdfium;
 mod svg;
 
 pub use pdf::rasterize_pdf;
+pub use svg::MAX_SVG_DIMENSION;
 pub use svg::rasterize_svg;
+pub use svg::svg_intrinsic_size;

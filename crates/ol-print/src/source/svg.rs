@@ -20,7 +20,7 @@ use tiny_skia::{Color, Pixmap, Transform};
 use tracing::debug;
 
 /// 单边像素上限（宽高各自）。
-const MAX_SVG_DIMENSION: u32 = 10_000;
+pub const MAX_SVG_DIMENSION: u32 = 10_000;
 
 /// 统一的渲染失败文案（尺寸非法/画布分配失败/内在尺寸非法等）。
 const RENDER_FAILED: &str = "SVG 渲染失败";
@@ -28,16 +28,10 @@ const RENDER_FAILED: &str = "SVG 渲染失败";
 /// 进程级系统字体解析器：`FontdbResolver` 内部惰性加载系统字体，首次渲染文字时加载一次。
 static FONT_RESOLVER: OnceLock<usvg::FontdbResolver> = OnceLock::new();
 
-/// 把 SVG 字节光栅化为 RGBA 图像。
+/// 加载 SVG 解析树（系统字体解析器 + 仅 data URI 的图片解析器）。
 ///
-/// SVG 解析成功后按内在尺寸（`width`/`height` 或 `viewBox`，缺省 100×100px）两轴独立
-/// 拉伸到请求像素尺寸；背景填充不透明白色。
-///
-/// 形参 `svg`：SVG 文件字节（UTF-8 文本或 svgz）；
-/// 形参 `width_px`：目标画布宽度（像素，1..=10000）；
-/// 形参 `height_px`：目标画布高度（像素，1..=10000）。
-pub fn rasterize_svg(svg: &[u8], width_px: u32, height_px: u32) -> Result<RgbaImage, AppError> {
-    validate_dimensions(width_px, height_px)?;
+/// 形参 `svg`：SVG 文件字节（UTF-8 文本或 svgz）。
+fn load_tree(svg: &[u8]) -> Result<usvg::Tree, AppError> {
     let resolver = FONT_RESOLVER.get_or_init(usvg::FontdbResolver::system);
     // 仅保留 data URI 图片解析：默认 string 解析器会把 href 当作路径读取本地文件
     // （绝对路径/CWD 相对路径），使纯函数具备文件系统副作用；此处一律拒绝。
@@ -49,8 +43,30 @@ pub fn rasterize_svg(svg: &[u8], width_px: u32, height_px: u32) -> Result<RgbaIm
         image_href,
         font: resolver,
     };
-    let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &resolvers)
-        .map_err(|error| AppError::internal(format!("SVG 解析失败: {error}")))?;
+    usvg::Tree::from_data(svg, &usvg::Options::default(), &resolvers)
+        .map_err(|error| AppError::internal(format!("SVG 解析失败: {error}")))
+}
+
+/// 返回 SVG 的内在尺寸（像素，`usvg` 解析后的画布宽高，未取整）。
+///
+/// 形参 `svg`：SVG 文件字节（UTF-8 文本或 svgz）。
+pub fn svg_intrinsic_size(svg: &[u8]) -> Result<(f32, f32), AppError> {
+    let tree = load_tree(svg)?;
+    let size = tree.size();
+    Ok((size.width(), size.height()))
+}
+
+/// 把 SVG 字节光栅化为 RGBA 图像。
+///
+/// SVG 解析成功后按内在尺寸（`width`/`height` 或 `viewBox`，缺省 100×100px）两轴独立
+/// 拉伸到请求像素尺寸；背景填充不透明白色。
+///
+/// 形参 `svg`：SVG 文件字节（UTF-8 文本或 svgz）；
+/// 形参 `width_px`：目标画布宽度（像素，1..=10000）；
+/// 形参 `height_px`：目标画布高度（像素，1..=10000）。
+pub fn rasterize_svg(svg: &[u8], width_px: u32, height_px: u32) -> Result<RgbaImage, AppError> {
+    validate_dimensions(width_px, height_px)?;
+    let tree = load_tree(svg)?;
 
     let size = tree.size();
     let (source_width, source_height) = (size.width(), size.height());
@@ -130,6 +146,16 @@ mod tests {
 
         let again = rasterize_svg(svg, 100, 50).expect("重复渲染");
         assert_eq!(again.as_raw(), image.as_raw());
+    }
+
+    /// 内在尺寸返回 SVG 自身宽高；坏 XML 返回解析错误。
+    #[test]
+    fn should_report_svg_intrinsic_size() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="10" height="10" fill="#000000"/></svg>"##;
+        let (width, height) = svg_intrinsic_size(svg).expect("应解析出内在尺寸");
+        assert_eq!((width, height), (100.0, 50.0));
+        let error = svg_intrinsic_size(b"<svg><rect").expect_err("坏 XML 应报错");
+        assert!(error.to_string().starts_with("SVG 解析失败: "));
     }
 
     /// 坏 XML 与非 UTF-8 字节均返回带底层信息的解析错误。

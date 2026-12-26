@@ -373,12 +373,14 @@ pub fn layout_text(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::Arc;
+    use std::sync::Once;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::javacompat::floatdec;
     use tracing::span::{Attributes, Id, Record};
-    use tracing::subscriber::with_default;
+    use tracing::subscriber::set_global_default;
     use tracing::{Event, Level, Metadata, Subscriber};
 
     use crate::fonts::FontRegistry;
@@ -453,8 +455,20 @@ mod tests {
         );
     }
 
-    /// 只统计 WARN 事件的极简 subscriber。
-    struct WarnCounter(Arc<AtomicUsize>);
+    /// 进程级告警计数 subscriber 安装标记：只安装一次。
+    static INSTALL_WARN_SUBSCRIBER: Once = Once::new();
+
+    thread_local! {
+        /// 当前线程的告警计数槽：仅 `with_warning_count` 执行期间有值。
+        static ACTIVE_WARN_COUNTER: RefCell<Option<Arc<AtomicUsize>>> = const { RefCell::new(None) };
+    }
+
+    /// 统计当前线程 WARN 事件的极简全局 subscriber。
+    ///
+    /// 使用全局默认而非线程局部默认：tracing 的 callsite interest 缓存在并行测试中可能被
+    /// 无线程订阅者的调用线程改写为 never，导致线程局部订阅者漏计事件；全局订阅者让
+    /// interest 恒为 always，事件按线程写入当前活动计数器。
+    struct WarnCounter;
 
     impl Subscriber for WarnCounter {
         fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
@@ -471,7 +485,11 @@ mod tests {
 
         fn event(&self, event: &Event<'_>) {
             if *event.metadata().level() == Level::WARN {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                ACTIVE_WARN_COUNTER.with(|slot| {
+                    if let Some(counter) = slot.borrow().as_ref() {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
             }
         }
 
@@ -484,9 +502,14 @@ mod tests {
     ///
     /// 形参 `run`：待执行的排版闭包。
     fn with_warning_count<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        INSTALL_WARN_SUBSCRIBER.call_once(|| {
+            // 其它测试未安装全局订阅者；安装失败时计数可能为 0，由用例断言显式暴露。
+            let _ = set_global_default(WarnCounter);
+        });
         let counter = Arc::new(AtomicUsize::new(0));
-        let subscriber = WarnCounter(Arc::clone(&counter));
-        let value = with_default(subscriber, run);
+        ACTIVE_WARN_COUNTER.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&counter)));
+        let value = run();
+        ACTIVE_WARN_COUNTER.with(|slot| *slot.borrow_mut() = None);
         (value, counter.load(Ordering::SeqCst))
     }
 

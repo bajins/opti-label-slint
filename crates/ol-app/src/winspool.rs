@@ -18,6 +18,12 @@
 /// Windows 平台实现：Winspool 枚举与 RAW 打印序列。
 #[cfg(windows)]
 mod platform {
+    // P3c 打印 Provider 接入前，RAW/文档/位图后端只由测试覆盖；生产装配后移除模块级豁免。
+    #![cfg_attr(
+        not(test),
+        expect(dead_code, reason = "P3c 打印 Provider 接入前仅由测试覆盖")
+    )]
+
     use std::collections::HashSet;
     use std::ffi::c_void;
     use std::iter::once;
@@ -26,13 +32,21 @@ mod platform {
 
     use ol_core::error::AppError;
     use ol_core::print::dispatch::RawPrinterBackend;
+    use ol_print::engine::{
+        BitmapPrinterBackend, DocPrinterBackend, PrintError, PrintPage, PrinterCatalog,
+    };
     use tracing::warn;
     use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC, GDI_ERROR,
+        GetDeviceCaps, HDC, LOGPIXELSX, LOGPIXELSY, SRCCOPY, StretchDIBits,
+    };
     use windows::Win32::Graphics::Printing::{
         ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumPrintersW, OpenPrinterW,
         PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
         StartDocPrinterW, StartPagePrinter, WritePrinter,
     };
+    use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
     use windows::core::{Error, PCWSTR, PWSTR};
 
     use crate::ports::PrinterLister;
@@ -42,6 +56,15 @@ mod platform {
 
     /// 打印机名称为空时的固定错误文案（不触碰 FFI）。
     const EMPTY_PRINTER_NAME: &str = "打印机名称不能为空";
+
+    /// GDI 打印驱动名（`CreateDCW` 的驱动参数）。
+    const WINSPOOL_DRIVER: &str = "WINSPOOL";
+
+    /// GDI 打印文档名（`DOCINFOW.lpszDocName`）。
+    const DOC_NAME: &str = "Opti-Label";
+
+    /// DIB 头允许的最大单边尺寸（`i32` 表示上限）。
+    const MAX_DIB_DIMENSION: u32 = i32::MAX as u32;
 
     /// 枚举系统打印机名称。
     ///
@@ -130,6 +153,13 @@ mod platform {
         }
     }
 
+    impl PrinterCatalog for WinPrinterLister {
+        /// 返回系统打印机名称列表；枚举失败时记录告警并返回空列表。
+        fn list_printer_names(&self) -> Vec<String> {
+            list_printer_names()
+        }
+    }
+
     /// 以 RAW 数据类型把指令字节投递到指定打印机。
     ///
     /// 序列：`OpenPrinterW` → `StartDocPrinterW`(level 1, `RAW`) → `StartPagePrinter` →
@@ -139,11 +169,24 @@ mod platform {
     ///
     /// 形参 `printer_name`：目标打印机名，空串直接返回错误且不调用 FFI；
     /// 形参 `data`：待发送的原始指令字节。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "P3c 打印 Provider 接入前仅由测试覆盖")
-    )]
     pub fn send_raw(printer_name: &str, data: &[u8]) -> Result<(), AppError> {
+        send_raw_with_datatype(printer_name, "RAW", data)
+    }
+
+    /// 以指定 Winspool 数据类型发送原始字节。
+    ///
+    /// 序列与 [`send_raw`] 相同，仅 `StartDocPrinterW` 的 `pDatatype` 使用调用方给出的
+    /// 数据类型（如 `RAW`/`PDF`/`TEXT`/`PNG`）。任一失败步骤由 RAII 守卫结束已打开的
+    /// 页面/文档并关闭句柄；错误文案与 RAW 发送保持一致。
+    ///
+    /// 形参 `printer_name`：目标打印机名，空串直接返回错误且不调用 FFI；
+    /// 形参 `datatype`：Winspool 数据类型；
+    /// 形参 `data`：待发送的字节。
+    fn send_raw_with_datatype(
+        printer_name: &str,
+        datatype: &str,
+        data: &[u8],
+    ) -> Result<(), AppError> {
         if printer_name.is_empty() {
             return Err(AppError::internal(EMPTY_PRINTER_NAME));
         }
@@ -155,7 +198,7 @@ mod platform {
             return Err(send_error("打开打印机", printer_name, win32_code(&error)));
         }
         let handle = OpenPrinterHandle(opened);
-        let datatype = wide_nul("RAW");
+        let datatype = wide_nul(datatype);
         let doc_info = DOC_INFO_1W {
             // 源使用 JDK DocPrintJob 且未显式命名作业；null 交给假脱机程序生成默认名。
             pDocName: PWSTR::null(),
@@ -191,11 +234,337 @@ mod platform {
         Ok(())
     }
 
+    /// Winspool 文档投递后端：按 datatype 发送原始文档字节。
+    pub struct WinDocPrinterBackend;
+
+    impl DocPrinterBackend for WinDocPrinterBackend {
+        /// 以指定 datatype 发送文档字节。
+        ///
+        /// 形参 `printer_name`：目标打印机名；
+        /// 形参 `datatype`：Winspool 数据类型；
+        /// 形参 `data`：待投递的文档字节。
+        fn send_document(
+            &self,
+            printer_name: &str,
+            datatype: &str,
+            data: &[u8],
+        ) -> Result<(), PrintError> {
+            send_raw_with_datatype(printer_name, datatype, data)
+                .map_err(|error| PrintError::System(error.to_string()))
+        }
+    }
+
+    /// 创建指定打印机的设备上下文；失败返回含 Win32 错误码的内部错误。
+    ///
+    /// 形参 `printer_name`：目标打印机名（调用方已保证非空）。
+    fn open_printer_dc(printer_name: &str) -> Result<DeviceContext, AppError> {
+        let driver = wide_nul(WINSPOOL_DRIVER);
+        let name = wide_nul(printer_name);
+        // SAFETY: driver/name 为 NUL 结尾 UTF-16 缓冲区且生命期覆盖调用；端口为空表示由
+        // 驱动自行选择，DEVMODE 为 None 表示使用设备默认设置。
+        let hdc = unsafe {
+            CreateDCW(
+                PCWSTR(driver.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                PCWSTR::null(),
+                None,
+            )
+        };
+        if hdc.is_invalid() {
+            return Err(send_error(
+                "创建打印设备上下文",
+                printer_name,
+                last_error_code(),
+            ));
+        }
+        Ok(DeviceContext(hdc))
+    }
+
+    /// 查询打印机分辨率（DPI）：同时查询 X/Y，取 X 作为打印 DPI。
+    ///
+    /// 空打印机名、设备上下文创建失败或任一分量非正时返回 `None`。
+    ///
+    /// 形参 `printer_name`：目标打印机名。
+    pub fn try_printer_dpi(printer_name: &str) -> Option<u32> {
+        if printer_name.is_empty() {
+            return None;
+        }
+        let device = open_printer_dc(printer_name).ok()?;
+        // SAFETY: device 来自成功的 CreateDCW，查询期间保持存活。
+        let x = unsafe { GetDeviceCaps(Some(device.0), LOGPIXELSX) };
+        // SAFETY: 同上；纵向分辨率仅用于判定设备是否给出有效分辨率。
+        let y = unsafe { GetDeviceCaps(Some(device.0), LOGPIXELSY) };
+        if x > 0 && y > 0 { Some(x as u32) } else { None }
+    }
+
+    /// 以 GDI 位图打印方式把页面逐份逐页打印到指定打印机。
+    ///
+    /// 空打印机名返回与 RAW 发送一致的错误；空页列表或 0 份为空操作（不创建打印作业）。
+    /// 页面像素长度与尺寸不一致、尺寸为零或超出 `i32` 表示范围时在进入 FFI 前拒绝。
+    ///
+    /// 形参 `printer_name`：目标打印机名；
+    /// 形参 `pages`：待打印位图页（RGBA8，按页序）；
+    /// 形参 `copies`：打印份数。
+    pub fn try_print_bitmap_pages(
+        printer_name: &str,
+        pages: &[PrintPage],
+        copies: u32,
+    ) -> Result<(), AppError> {
+        print_bitmap_pages_with_output(printer_name, pages, copies, None)
+    }
+
+    /// 以 GDI 位图打印方式打印页面，可把作业输出重定向到文件（Microsoft Print to PDF 冒烟）。
+    ///
+    /// 序列：`CreateDCW` → `StartDocW` → 逐份逐页 `StartPage` → `StretchDIBits`
+    /// （32bpp `BI_RGB`、负 `biHeight` 表示 top-down、RGBA→BGRA、`SRCCOPY`、整页 0,0 起）
+    /// → `EndPage` → `EndDoc` → `DeleteDC`。任一失败步骤由 RAII 守卫结束已打开的页面/
+    /// 文档并关闭设备上下文；错误文案为 `{步骤}失败: {错误码}（打印机: {printer}）`。
+    ///
+    /// 形参 `printer_name`：目标打印机名；
+    /// 形参 `pages`：待打印位图页（RGBA8，按页序）；
+    /// 形参 `copies`：打印份数；
+    /// 形参 `output`：输出文件路径；`None` 交给打印驱动（通常为实际打印机）。
+    pub fn print_bitmap_pages_with_output(
+        printer_name: &str,
+        pages: &[PrintPage],
+        copies: u32,
+        output: Option<&str>,
+    ) -> Result<(), AppError> {
+        if printer_name.is_empty() {
+            return Err(AppError::internal(EMPTY_PRINTER_NAME));
+        }
+        if pages.is_empty() || copies == 0 {
+            return Ok(());
+        }
+        // 进入 FFI 前完成全部校验并预构造 DIB 头（失败时不创建打印作业）。
+        let infos: Vec<BITMAPINFO> = pages
+            .iter()
+            .map(|page| {
+                validate_page(page)?;
+                dib_info(page.width_px, page.height_px)
+            })
+            .collect::<Result<_, _>>()?;
+        let device = open_printer_dc(printer_name)?;
+        let doc_name = wide_nul(DOC_NAME);
+        let output_wide = output.map(wide_nul);
+        let doc_info = DOCINFOW {
+            cbSize: size_of::<DOCINFOW>() as i32,
+            lpszDocName: PCWSTR(doc_name.as_ptr()),
+            lpszOutput: output_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+            lpszDatatype: PCWSTR::null(),
+            fwType: 0,
+        };
+        // SAFETY: device 来自成功的 CreateDCW；doc_info 及其指向的宽字符串在调用期间有效。
+        let job_id = unsafe { StartDocW(device.0, &doc_info) };
+        if job_id <= 0 {
+            return Err(send_error("开始打印文档", printer_name, last_error_code()));
+        }
+        let mut session = GdiDocSession {
+            hdc: device.0,
+            doc_open: true,
+            page_open: false,
+        };
+        // 单块 BGRA 复用缓冲：峰值内存只增加一页，避免逐页/逐份复制整批位图。
+        let mut bgra = Vec::new();
+        for _copy in 0..copies {
+            for (page, info) in pages.iter().zip(&infos) {
+                // SAFETY: hdc 来自成功的 CreateDCW，当前处于已开始的文档层级。
+                let started = unsafe { StartPage(session.hdc) };
+                if started <= 0 {
+                    return Err(send_error("开始打印页面", printer_name, last_error_code()));
+                }
+                session.page_open = true;
+                rgba_to_bgra(&page.rgba, &mut bgra);
+                // SAFETY: hdc 与页面层级有效；bgra 缓冲长度由 validate_page 保证覆盖整页；
+                // info 指向本函数栈上的 DIB 头；源与目标矩形一致（整页 1:1）。
+                let drawn = unsafe {
+                    StretchDIBits(
+                        session.hdc,
+                        0,
+                        0,
+                        page.width_px as i32,
+                        page.height_px as i32,
+                        0,
+                        0,
+                        page.width_px as i32,
+                        page.height_px as i32,
+                        Some(bgra.as_ptr().cast::<c_void>()),
+                        info,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    )
+                };
+                if drawn == GDI_ERROR || drawn == 0 {
+                    return Err(send_error("绘制页面", printer_name, last_error_code()));
+                }
+                session
+                    .end_page()
+                    .map_err(|code| send_error("结束打印页面", printer_name, code))?;
+            }
+        }
+        session
+            .end_doc()
+            .map_err(|code| send_error("结束打印文档", printer_name, code))?;
+        Ok(())
+    }
+
+    /// Winspool GDI 位图打印后端。
+    pub struct WinBitmapPrinterBackend;
+
+    impl BitmapPrinterBackend for WinBitmapPrinterBackend {
+        /// 逐份逐页打印位图页。
+        ///
+        /// 形参 `printer`：目标打印机名；
+        /// 形参 `pages`：待打印位图页；
+        /// 形参 `copies`：打印份数。
+        fn print_pages(
+            &self,
+            printer: &str,
+            pages: &[PrintPage],
+            copies: u32,
+        ) -> Result<(), PrintError> {
+            try_print_bitmap_pages(printer, pages, copies)
+                .map_err(|error| PrintError::System(error.to_string()))
+        }
+
+        /// 查询打印机横向分辨率。
+        ///
+        /// 形参 `printer`：目标打印机名。
+        fn printer_dpi(&self, printer: &str) -> Option<u32> {
+            try_printer_dpi(printer)
+        }
+    }
+
+    /// 校验位图页像素长度与尺寸一致。
+    ///
+    /// 形参 `page`：待校验位图页。
+    fn validate_page(page: &PrintPage) -> Result<(), AppError> {
+        let expected = u64::from(page.width_px) * u64::from(page.height_px) * 4;
+        if expected != page.rgba.len() as u64 {
+            return Err(AppError::internal(format!(
+                "位图页面像素长度不一致: {}×{} 应为 {expected} 字节，实际 {} 字节",
+                page.width_px,
+                page.height_px,
+                page.rgba.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 构造 top-down 32bpp `BI_RGB` 的 DIB 头（`biHeight` 为负）。
+    ///
+    /// 形参 `width_px`：页面像素宽度；
+    /// 形参 `height_px`：页面像素高度。
+    pub fn dib_info(width_px: u32, height_px: u32) -> Result<BITMAPINFO, AppError> {
+        if width_px == 0
+            || height_px == 0
+            || width_px > MAX_DIB_DIMENSION
+            || height_px > MAX_DIB_DIMENSION
+        {
+            return Err(AppError::internal(format!(
+                "位图页面尺寸非法: {width_px}×{height_px}"
+            )));
+        }
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width_px as i32,
+            // 负高度表示 top-down：首行即页面顶行，与 RGBA 行优先一致。
+            biHeight: -(height_px as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        Ok(BITMAPINFO {
+            bmiHeader: header,
+            ..BITMAPINFO::default()
+        })
+    }
+
+    /// 把 RGBA8 像素转换为 BGRA8（原地复用目标缓冲）。
+    ///
+    /// 形参 `source`：RGBA8 像素（每像素 4 字节，尾部不足一像素的字节忽略）；
+    /// 形参 `target`：目标缓冲，先清空再写入。
+    pub fn rgba_to_bgra(source: &[u8], target: &mut Vec<u8>) {
+        target.clear();
+        target.reserve(source.len());
+        for pixel in source.as_chunks::<4>().0 {
+            target.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+    }
+
+    /// 打印设备上下文：Drop 时必然调用一次 `DeleteDC`，避免失败路径泄漏。
+    struct DeviceContext(HDC);
+
+    impl Drop for DeviceContext {
+        /// 删除设备上下文；失败无补救手段，交由系统回收。
+        fn drop(&mut self) {
+            // SAFETY: 句柄来自成功的 CreateDCW 且本守卫独占所有权，Drop 恰好执行一次。
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+
+    /// GDI 打印文档/页面的 RAII 状态：Drop 时按打开顺序逆序结束仍打开的层级。
+    struct GdiDocSession {
+        /// 设备上下文句柄；上下文本体由 `DeviceContext` 负责删除。
+        hdc: HDC,
+        /// 文档是否仍未结束。
+        doc_open: bool,
+        /// 页面是否仍未结束。
+        page_open: bool,
+    }
+
+    impl GdiDocSession {
+        /// 结束当前页面并返回 Win32 错误码；页面未打开时为空操作。
+        fn end_page(&mut self) -> Result<(), u32> {
+            if !self.page_open {
+                return Ok(());
+            }
+            // 先清除标记再调用：失败时 Drop 不重复调用 EndPage。
+            self.page_open = false;
+            // SAFETY: hdc 来自成功的 CreateDCW；page_open 为真表示页面层级已打开。
+            let ended = unsafe { EndPage(self.hdc) };
+            if ended > 0 {
+                Ok(())
+            } else {
+                Err(last_error_code())
+            }
+        }
+
+        /// 结束当前文档并返回 Win32 错误码；文档未打开时为空操作。
+        fn end_doc(&mut self) -> Result<(), u32> {
+            if !self.doc_open {
+                return Ok(());
+            }
+            // 先清除标记再调用：失败时 Drop 不重复调用 EndDoc。
+            self.doc_open = false;
+            // SAFETY: hdc 来自成功的 CreateDCW；doc_open 为真表示文档层级已打开。
+            let ended = unsafe { EndDoc(self.hdc) };
+            if ended > 0 {
+                Ok(())
+            } else {
+                Err(last_error_code())
+            }
+        }
+    }
+
+    impl Drop for GdiDocSession {
+        /// 清理已打开的页面与文档；错误无处上报，设备上下文由 `DeviceContext` 删除。
+        fn drop(&mut self) {
+            let _ = self.end_page();
+            let _ = self.end_doc();
+        }
+    }
+
     /// Winspool RAW 发送后端：供指令分派器把生成的字节投递为 RAW 作业。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "P3c 打印 Provider 接入前仅由测试覆盖")
-    )]
     pub struct WinRawPrinterBackend;
 
     impl RawPrinterBackend for WinRawPrinterBackend {
@@ -389,6 +758,9 @@ mod platform {
 mod platform {
     use ol_core::error::AppError;
     use ol_core::print::dispatch::RawPrinterBackend;
+    use ol_print::engine::{
+        BitmapPrinterBackend, DocPrinterBackend, PrintError, PrintPage, PrinterCatalog,
+    };
 
     use crate::ports::PrinterLister;
 
@@ -406,6 +778,13 @@ mod platform {
     pub struct WinPrinterLister;
 
     impl PrinterLister for WinPrinterLister {
+        /// 返回空打印机列表。
+        fn list_printer_names(&self) -> Vec<String> {
+            list_printer_names()
+        }
+    }
+
+    impl PrinterCatalog for WinPrinterLister {
         /// 返回空打印机列表。
         fn list_printer_names(&self) -> Vec<String> {
             list_printer_names()
@@ -432,22 +811,297 @@ mod platform {
             Err(AppError::internal("当前平台不支持 RAW 打印"))
         }
     }
+
+    /// 非 Windows 平台没有 GDI 位图打印，明确报不支持。
+    ///
+    /// 形参 `_printer_name`：目标打印机名（未使用）；
+    /// 形参 `_pages`：待打印页（未使用）；
+    /// 形参 `_copies`：打印份数（未使用）。
+    pub fn try_print_bitmap_pages(
+        _printer_name: &str,
+        _pages: &[PrintPage],
+        _copies: u32,
+    ) -> Result<(), AppError> {
+        Err(AppError::internal("当前平台不支持位图打印"))
+    }
+
+    /// 非 Windows 平台的输出重定向变体：同样报不支持。
+    ///
+    /// 形参 `_printer_name`：目标打印机名（未使用）；
+    /// 形参 `_pages`：待打印页（未使用）；
+    /// 形参 `_copies`：打印份数（未使用）；
+    /// 形参 `_output`：输出文件（未使用）。
+    pub fn print_bitmap_pages_with_output(
+        _printer_name: &str,
+        _pages: &[PrintPage],
+        _copies: u32,
+        _output: Option<&str>,
+    ) -> Result<(), AppError> {
+        Err(AppError::internal("当前平台不支持位图打印"))
+    }
+
+    /// 非 Windows 平台无法查询打印机 DPI。
+    ///
+    /// 形参 `_printer_name`：目标打印机名（未使用）。
+    pub fn try_printer_dpi(_printer_name: &str) -> Option<u32> {
+        None
+    }
+
+    /// 非 Windows 平台的位图打印后端实现。
+    pub struct WinBitmapPrinterBackend;
+
+    impl BitmapPrinterBackend for WinBitmapPrinterBackend {
+        /// 打印位图页（非 Windows 平台恒失败）。
+        ///
+        /// 形参 `_printer`：目标打印机名（未使用）；
+        /// 形参 `_pages`：待打印页（未使用）；
+        /// 形参 `_copies`：打印份数（未使用）。
+        fn print_pages(
+            &self,
+            _printer: &str,
+            _pages: &[PrintPage],
+            _copies: u32,
+        ) -> Result<(), PrintError> {
+            Err(PrintError::System("当前平台不支持位图打印".to_owned()))
+        }
+
+        /// 非 Windows 平台无打印机 DPI。
+        ///
+        /// 形参 `_printer`：目标打印机名（未使用）。
+        fn printer_dpi(&self, _printer: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    /// 非 Windows 平台的文档投递后端实现。
+    pub struct WinDocPrinterBackend;
+
+    impl DocPrinterBackend for WinDocPrinterBackend {
+        /// 投递文档（非 Windows 平台恒失败）。
+        ///
+        /// 形参 `_printer`：目标打印机名（未使用）；
+        /// 形参 `_datatype`：datatype（未使用）；
+        /// 形参 `_bytes`：文档字节（未使用）。
+        fn send_document(
+            &self,
+            _printer: &str,
+            _datatype: &str,
+            _bytes: &[u8],
+        ) -> Result<(), PrintError> {
+            Err(PrintError::System("当前平台不支持文档投递打印".to_owned()))
+        }
+    }
 }
 
 pub use platform::WinPrinterLister;
-// 发送后端在 P3c 接入前只由测试使用；进入生产装配后再移出测试门控。
+// 发送/位图/文档后端在 P3c 接入前只由测试使用；进入生产装配后再移出测试门控。
 #[cfg(test)]
-pub use platform::{WinRawPrinterBackend, send_raw, try_list_printer_names};
+pub use platform::{
+    WinBitmapPrinterBackend, WinDocPrinterBackend, WinRawPrinterBackend, send_raw,
+    try_list_printer_names, try_print_bitmap_pages, try_printer_dpi,
+};
+
+#[cfg(all(test, windows))]
+pub use platform::{dib_info, print_bitmap_pages_with_output, rgba_to_bgra};
 
 #[cfg(all(test, windows))]
 mod tests {
     use std::collections::HashSet;
+    use std::fs;
+    use std::mem::size_of;
+    use std::path::PathBuf;
+    use std::process;
+    use std::slice::from_ref;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::error::AppError;
     use ol_core::print::dispatch::RawPrinterBackend;
+    use ol_print::engine::{
+        BitmapPrinterBackend, DocPrinterBackend, PrintError, PrintPage, PrinterCatalog,
+    };
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 
-    use super::{WinPrinterLister, WinRawPrinterBackend, send_raw, try_list_printer_names};
+    use super::{
+        WinBitmapPrinterBackend, WinDocPrinterBackend, WinPrinterLister, WinRawPrinterBackend,
+        dib_info, print_bitmap_pages_with_output, rgba_to_bgra, send_raw, try_list_printer_names,
+        try_print_bitmap_pages, try_printer_dpi,
+    };
     use crate::ports::PrinterLister;
+
+    /// 真实 GDI 冒烟临时目录序号。
+    static SMOKE_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    /// 独占临时目录守卫，析构时尽力清理。
+    struct TempDir {
+        /// 目录路径。
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        /// 创建 `%TEMP%/ol-winspool-gdi-<pid>-<seq>` 独占目录。
+        fn new() -> Self {
+            let seq = SMOKE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("ol-winspool-gdi-{}-{seq}", process::id()));
+            fs::create_dir_all(&path).expect("创建 GDI 冒烟临时目录");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        /// 删除临时目录；文件句柄可能延迟释放，失败时忽略。
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// 构造纯白小页面。
+    fn white_page(width_px: u32, height_px: u32) -> PrintPage {
+        PrintPage::white(width_px, height_px).expect("测试位图页应合法")
+    }
+
+    #[test]
+    fn should_reject_empty_printer_and_skip_empty_bitmap_jobs() {
+        let page = white_page(2, 2);
+        let empty_printer =
+            try_print_bitmap_pages("", from_ref(&page), 1).expect_err("空打印机名应被拒绝");
+        assert_eq!(empty_printer, AppError::internal("打印机名称不能为空"));
+
+        // 空页列表与 0 份均为空操作，不创建打印作业（不存在的打印机也不报错）。
+        let missing = "__optilabel_missing_printer__";
+        try_print_bitmap_pages(missing, &[], 1).expect("空页列表应为空操作");
+        try_print_bitmap_pages(missing, from_ref(&page), 0).expect("0 份应为空操作");
+
+        // 页面像素长度与尺寸不一致时在进入 FFI 前拒绝。
+        let bad_page = PrintPage {
+            width_px: 2,
+            height_px: 2,
+            rgba: vec![0; 3],
+        };
+        let error = try_print_bitmap_pages(missing, &[bad_page], 1).expect_err("非法页面应被拒绝");
+        assert!(
+            error.to_string().contains("位图页面像素长度不一致"),
+            "错误文案应指出像素长度不一致: {error}"
+        );
+
+        // 打印机 DPI 查询：空名与不存在的打印机均返回 None，不 panic。
+        assert_eq!(try_printer_dpi(""), None);
+        assert_eq!(try_printer_dpi(missing), None);
+    }
+
+    #[test]
+    fn should_convert_rgba_to_bgra_pixels() {
+        let mut dst = vec![1, 2, 3, 4, 5, 6, 7, 8];
+        rgba_to_bgra(&[10, 20, 30, 40, 50, 60, 70, 80], &mut dst);
+        assert_eq!(dst, vec![30, 20, 10, 40, 70, 60, 50, 80]);
+
+        // 复用缓冲区：长度缩短并覆盖旧内容。
+        rgba_to_bgra(&[1, 2, 3, 255], &mut dst);
+        assert_eq!(dst, vec![3, 2, 1, 255]);
+
+        // 不足一个像素的尾部字节被忽略，不 panic。
+        rgba_to_bgra(&[9, 8, 7], &mut dst);
+        assert!(dst.is_empty());
+    }
+
+    #[test]
+    fn should_build_top_down_dib_info_header() {
+        let info = dib_info(100, 50).expect("合法尺寸应构造成功");
+        let header: BITMAPINFOHEADER = info.bmiHeader;
+        assert_eq!(header.biSize, size_of::<BITMAPINFOHEADER>() as u32);
+        assert_eq!(header.biWidth, 100);
+        assert_eq!(header.biHeight, -50, "负高度表示 top-down 位图");
+        assert_eq!(header.biPlanes, 1);
+        assert_eq!(header.biBitCount, 32);
+        assert_eq!(header.biCompression, BI_RGB.0);
+        assert_eq!(header.biSizeImage, 0);
+        assert_eq!(header.biClrUsed, 0);
+
+        // 零尺寸与超出 i32 表示范围的尺寸返回错误。
+        assert!(dib_info(0, 1).is_err());
+        assert!(dib_info(1, 0).is_err());
+        assert!(dib_info(u32::MAX, 1).is_err());
+        assert!(dib_info(1, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn should_map_win_bitmap_and_doc_printer_backends() {
+        let bitmap = WinBitmapPrinterBackend;
+        let page = white_page(2, 2);
+        let error = bitmap
+            .print_pages("", from_ref(&page), 1)
+            .expect_err("空打印机名应被拒绝");
+        assert_eq!(error, PrintError::System("打印机名称不能为空".to_owned()));
+        bitmap
+            .print_pages("__optilabel_missing_printer__", &[], 1)
+            .expect("空页列表应为空操作");
+        assert_eq!(bitmap.printer_dpi("__optilabel_missing_printer__"), None);
+
+        let doc = WinDocPrinterBackend;
+        let error = doc
+            .send_document("", "RAW", b"x")
+            .expect_err("空打印机名应被拒绝");
+        assert_eq!(error, PrintError::System("打印机名称不能为空".to_owned()));
+        let error = doc
+            .send_document("__optilabel_missing_printer__", "PDF", b"%PDF")
+            .expect_err("不存在的打印机应返回错误");
+        assert!(matches!(error, PrintError::System(_)));
+        let message = error.message();
+        assert!(
+            message.contains("__optilabel_missing_printer__"),
+            "错误应包含打印机名: {message}"
+        );
+        assert!(message.contains("失败:"), "错误应包含失败步骤: {message}");
+        assert!(
+            message.chars().any(|ch| ch.is_ascii_digit()),
+            "错误应包含 Win32 错误码: {message}"
+        );
+
+        // WinPrinterLister 同时实现打印机枚举端口与 PrinterCatalog。
+        let names = <WinPrinterLister as PrinterCatalog>::list_printer_names(&WinPrinterLister);
+        let mut seen = HashSet::new();
+        for name in &names {
+            assert!(!name.is_empty(), "目录端口不应返回空打印机名");
+            assert!(
+                seen.insert(name.as_str()),
+                "目录端口不应返回重复名称: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_print_bitmap_pages_smoke_to_pdf_when_enabled() {
+        if std::env::var("OL_PRINT_GDI_SMOKE").as_deref() != Ok("1") {
+            eprintln!("跳过真实 GDI 位图打印：未设置 OL_PRINT_GDI_SMOKE=1");
+            return;
+        }
+        let printer = std::env::var("OL_PRINT_GDI_SMOKE_PRINTER")
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Microsoft Print to PDF".to_owned());
+        let names = try_list_printer_names().unwrap_or_default();
+        if !names.iter().any(|name| name == &printer) {
+            eprintln!("跳过真实 GDI 位图打印：未找到打印机 {printer}，实际: {names:?}");
+            return;
+        }
+        let dir = TempDir::new();
+        let output = dir.path.join("smoke.pdf");
+        let Some(output_str) = output.to_str() else {
+            eprintln!("跳过真实 GDI 位图打印：临时输出路径不是有效 UTF-8");
+            return;
+        };
+        let page = white_page(64, 48);
+        let result = print_bitmap_pages_with_output(&printer, from_ref(&page), 1, Some(output_str));
+        result.expect("GDI 位图打印到 PDF 应成功");
+        let metadata = fs::metadata(&output).expect("应生成 PDF 输出文件");
+        assert!(metadata.len() > 0, "PDF 输出文件不应为空");
+        let bytes = fs::read(&output).expect("读取 PDF 输出文件");
+        assert!(
+            bytes.starts_with(b"%PDF"),
+            "输出文件应以 %PDF 开头，实际前 4 字节: {:?}",
+            &bytes[..bytes.len().min(4)]
+        );
+    }
 
     /// 枚举结果应返回成功、无空名且无重复；仅在显式给出期望打印机时校验命中。
     #[test]
@@ -459,7 +1113,7 @@ mod tests {
             assert!(seen.insert(name.as_str()), "打印机名不应重复: {name}");
         }
         // 端口同样返回结构合法的列表；不对二次枚举做相等断言，避免系统打印机变化时抖动。
-        let via_port = WinPrinterLister.list_printer_names();
+        let via_port = <WinPrinterLister as PrinterLister>::list_printer_names(&WinPrinterLister);
         let mut port_seen = HashSet::new();
         for name in &via_port {
             assert!(!name.is_empty(), "端口不应返回空打印机名");

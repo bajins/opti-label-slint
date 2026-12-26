@@ -5061,6 +5061,7 @@ dependencies = [
  "image",
  "ol-core",
  "ol-ocr",
+ "ol-print",
  "ol-server",
  "open",
  "pinyin",
