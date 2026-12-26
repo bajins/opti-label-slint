@@ -33,9 +33,9 @@ pub const TOOLBOX_CLASSIFIES: [&str; 19] = [
 ];
 
 /// text 控件 codeText 的 5 字符前缀：打印引擎按 `substring(5)` 剥离。
-const TEXT_CONTENT_PREFIX: &str = "<div>";
+pub const TEXT_CONTENT_PREFIX: &str = "<div>";
 /// text 控件 codeText 的闭合标签：引擎把 `</div>` 替换为换行，存储须成对闭合。
-const TEXT_CONTENT_SUFFIX: &str = "</div>";
+pub const TEXT_CONTENT_SUFFIX: &str = "</div>";
 /// text 控件新建时的默认净文本。
 const TEXT_DEFAULT_CONTENT: &str = "文本";
 /// 新建 text 控件的默认字号。

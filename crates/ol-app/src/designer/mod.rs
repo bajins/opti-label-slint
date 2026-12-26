@@ -11,6 +11,8 @@ pub mod context;
 pub mod geometry;
 pub mod history;
 pub mod model;
+pub mod print_model_util;
+pub mod property;
 pub mod shortcuts;
 pub mod snap;
 pub mod status;

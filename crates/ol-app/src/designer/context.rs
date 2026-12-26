@@ -24,6 +24,7 @@ use super::commands::{self, AlignAction, Clipboard, Selection, ZOrderAction};
 use super::geometry::{Handle, ZOOM_MAX, ZOOM_MIN};
 use super::history::{self, UndoStack};
 use super::model::DesignerDoc;
+use super::property::{self, PropertyValue};
 
 /// 选中焦点：某个组件下标或纸张。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +395,35 @@ impl DesignerContext {
         let changed = self.run_edit(edit)?;
         self.fire_data_changed();
         Ok(changed)
+    }
+
+    /// 写回一个属性值：一次属性提交 = 一个撤销项。
+    ///
+    /// 以提交时刻的选中集快照调用 [`property::apply_property`]；解析失败返回中文业务错误且
+    /// 文档保持原值（不压栈）。文档是否变化由历史快照比较判定，属性层返回的变化标记不再参与。
+    /// 组件字段写入经 `on_model_updated` 增量广播；面板级属性（背景色/网格/打印设置/表格
+    /// 面板字段）不落在模型上，调用方按返回值自行刷新属性面板与画布。
+    ///
+    /// 形参 `key`：属性键（属性面板下发）；
+    /// 形参 `value`：新值（文本/整型/浮点/布尔/颜色）。
+    pub fn apply_property(&mut self, key: &str, value: PropertyValue) -> Result<bool, AppError> {
+        let selection = self.state.selection.clone();
+        self.run_edit(move |doc, _| {
+            property::apply_property(doc, &selection, key, value)?;
+            Ok(())
+        })
+    }
+
+    /// 写回图片选择的复合值：一次提交同步写 base64 与文件名，只产生一个撤销项。
+    ///
+    /// 形参 `base64`：图片 base64 数据（写入 `preValue`）；
+    /// 形参 `file_name`：图片文件名（写入 `codeText`）。
+    pub fn apply_image_pick(&mut self, base64: &str, file_name: &str) -> Result<bool, AppError> {
+        let selection = self.state.selection.clone();
+        self.run_edit(move |doc, _| {
+            property::apply_image_pick(doc, &selection, base64, file_name)?;
+            Ok(())
+        })
     }
 
     /// 撤销一步；返回是否实际执行。
