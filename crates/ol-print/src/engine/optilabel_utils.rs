@@ -593,7 +593,9 @@ mod tests {
 
     #[test]
     fn should_build_pdf_path_with_source_prefix_and_date() {
-        let root = PathBuf::from("E:/tmp/user-dir");
+        // 使用 %TEMP% 独占目录，避免写入仓库或任意绝对路径。
+        let dir = TempDir::new("pdf-path");
+        let root = dir.path().to_path_buf();
         let now: DateTime<Local> = Local::now();
         let date_dir = now.date_naive().format("%Y-%m-%d").to_string();
         let pdf_path = build_pdf_path(&root, ContentSource::Pdf, now);
