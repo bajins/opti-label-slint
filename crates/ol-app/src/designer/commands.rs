@@ -464,6 +464,7 @@ pub fn align(
 ///
 /// 与源缩放柄一致，只作用于焦点组件（缩放柄按组件绘制）；一次拖拽结束调用一次，
 /// 提交一个撤销项。`start` 必须是按下时的几何快照，否则半毫米取整与对侧锚定会漂移。
+/// 画布手势应改用 [`resize_model_at`] 传入按下时捕获的组件下标，避免手势过程中焦点变化。
 ///
 /// 形参 `doc`：设计器文档（写入焦点组件几何）；
 /// 形参 `selection`：当前选中集（末位为被缩放组件）；
@@ -484,7 +485,35 @@ pub fn resize_selection(
     let Some(focus) = selection.focus() else {
         return Ok(false);
     };
-    if doc.models.get(focus).is_none() {
+    resize_model_at(doc, selection, stack, focus, start, handle, dx_mm, dy_mm)
+}
+
+/// 缩放指定下标组件：与 [`resize_selection`] 同一几何算法，但不依赖当前焦点。
+///
+/// 画布缩放手柄在按下时绑定组件对象（源 `SelectionOverlay` 闭包捕获模型），
+/// 手势期间即使选中集被其他视图改动，释放时仍应写回按下时的组件。
+///
+/// 形参 `doc`：设计器文档（写入目标组件几何）；
+/// 形参 `selection`：当前选中集（仅用于撤销快照，不决定目标）；
+/// 形参 `stack`：撤销栈（一次缩放提交一个撤销项）；
+/// 形参 `index`：目标组件在 `doc.models` 中的下标；
+/// 形参 `start`：按下时的组件几何快照；
+/// 形参 `handle`：被拖拽的缩放柄方位；
+/// 形参 `dx_mm`：指针水平累计位移（毫米）；
+/// 形参 `dy_mm`：指针垂直累计位移（毫米）。
+// 参数与 resize_selection 对齐并额外传入目标下标；再拆结构体只会把复杂度转嫁给调用方。
+#[allow(clippy::too_many_arguments)]
+pub fn resize_model_at(
+    doc: &mut DesignerDoc,
+    selection: &mut Selection,
+    stack: &mut UndoStack,
+    index: usize,
+    start: &PrintModel,
+    handle: Handle,
+    dx_mm: f32,
+    dy_mm: f32,
+) -> Result<bool, AppError> {
+    if doc.models.get(index).is_none() {
         return Ok(false);
     }
     let paper_w = doc.paper.width as f32;
@@ -492,7 +521,7 @@ pub fn resize_selection(
     let mut resized = start.clone();
     geometry::resize_model(&mut resized, handle, dx_mm, dy_mm, paper_w, paper_h);
     run_edit(doc, selection, stack, move |doc, _| {
-        if let Some(model) = doc.models.get_mut(focus) {
+        if let Some(model) = doc.models.get_mut(index) {
             model.left = resized.left;
             model.top = resized.top;
             model.width = resized.width;

@@ -12,7 +12,11 @@
 //! 面板命令触发），故状态机不提供旋转拖拽状态。
 //!
 //! 参考线生命周期：拖拽中随吸附实时显示，释放后保留 [`GUIDE_CLEAR_DELAY_MS`] 毫秒，
-//! 由 UI 轮询 [`CanvasInteraction::tick`]（注入毫秒时钟）清除；新手势按下立即清线。
+//! 由 UI 轮询 [`CanvasInteraction::tick`]（注入毫秒时钟）清除；空白/纸张/组件按下
+//! 立即清线（源缩放手柄按下不清）。
+//!
+//! 空白首击契约：已有选中时空白按下只清空选中，不消费事件也不启动框选，本次手势应交由
+//! UI 滚动容器平移（源 `ScrollPane` pannable 语义）；无选中时空白手势独占框选。
 
 use ol_core::error::AppError;
 use ol_core::javacompat::floatdec::java_round;
@@ -334,14 +338,13 @@ impl CanvasInteraction {
         modifiers: Modifiers,
     ) -> Vec<CanvasEffect> {
         let mut effects = Vec::new();
-        if self.clear_guides() {
-            effects.push(CanvasEffect::Guides(Vec::new()));
-        }
         self.phase = Phase::Idle;
         match target {
             CanvasTarget::Empty => {
+                self.hide_guides_effect(&mut effects);
                 if !ctx.selection().is_empty() {
-                    // 源语义：已有选中时空白首击只取消选中，本手势不启动框选。
+                    // 源语义：已有选中时空白首击只取消选中，本手势不启动框选；
+                    // press 不被消费，本次拖动应交由 UI 滚动容器平移。
                     if ctx.clear_selection() {
                         effects.push(CanvasEffect::SelectionChanged);
                     }
@@ -354,6 +357,7 @@ impl CanvasInteraction {
                 }
             }
             CanvasTarget::Paper => {
+                self.hide_guides_effect(&mut effects);
                 if ctx.select_paper() {
                     effects.push(CanvasEffect::SelectionChanged);
                 }
@@ -365,6 +369,7 @@ impl CanvasInteraction {
                 }));
             }
             CanvasTarget::PaperResize => {
+                // 源纸张缩放柄按下不清参考线（与纸张主体/组件按下不同）。
                 let original = ctx.doc().paper.clone();
                 self.phase = Phase::PaperResizing(Box::new(PaperResizeState {
                     start_px: (x, y),
@@ -373,6 +378,7 @@ impl CanvasInteraction {
                 }));
             }
             CanvasTarget::Model(index) => {
+                self.hide_guides_effect(&mut effects);
                 if modifiers.ctrl || modifiers.shift {
                     // Ctrl/Shift 点击 = 切换选中，不启动拖拽。
                     if ctx.toggle_model(index) {
@@ -397,6 +403,7 @@ impl CanvasInteraction {
             }
             CanvasTarget::ModelHandle(handle) => {
                 // 缩放手柄只存在于单选非纸张组件；无焦点时视为无操作。
+                // 源缩放手柄按下不清参考线（保留上一轮释放后的 1s 窗口）。
                 if let Some(index) = ctx.selection().focus_model()
                     && let Some(model) = ctx.doc().models.get(index)
                 {
@@ -556,8 +563,15 @@ impl CanvasInteraction {
                 }
             }
             Phase::Resizing(state) => {
-                let changed =
-                    ctx.resize_focus(&state.original, state.handle, state.dx_mm, state.dy_mm)?;
+                // 源缩放手柄闭包捕获按下时的组件对象：即使手势期间焦点变化，
+                // 释放仍写回按下时捕获的下标。
+                let changed = ctx.resize_at(
+                    state.index,
+                    &state.original,
+                    state.handle,
+                    state.dx_mm,
+                    state.dy_mm,
+                )?;
                 if changed {
                     effects.push(CanvasEffect::EditCommitted);
                 }
@@ -616,6 +630,15 @@ impl CanvasInteraction {
         self.guides.clear();
         self.guide_expire_ms = None;
         had
+    }
+
+    /// 清除参考线并在存在时追加 `Guides([])` 效果。
+    ///
+    /// 形参 `effects`：待追加效果的输出列表。
+    fn hide_guides_effect(&mut self, effects: &mut Vec<CanvasEffect>) {
+        if self.clear_guides() {
+            effects.push(CanvasEffect::Guides(Vec::new()));
+        }
     }
 }
 
@@ -945,7 +968,7 @@ pub fn paper_mm_at(doc: &DesignerDoc, x: f32, y: f32) -> (f32, f32) {
     geometry::canvas_to_paper_mm(x, y, paper_origin_px(doc), 1.0)
 }
 
-/// 组件缩放手柄的矩形（工作区逻辑像素，左上角 + 宽高）。
+/// 组件缩放手柄的矩形（纸张局部逻辑像素，相对纸张左上；调用方需叠加纸张原点）。
 ///
 /// 与源 `SelectionOverlay` 一致：手柄 8px、中心落在视觉盒角/边中点上。
 ///
@@ -1768,6 +1791,142 @@ mod tests {
         );
         assert_eq!(ctx.state().history.undo_len(), 1);
         assert!(canvas.resize_preview().is_none());
+    }
+
+    #[test]
+    fn should_resize_captured_component_after_focus_changes_mid_gesture() {
+        // 源缩放手柄闭包捕获按下时的组件：手势中焦点变化不应把释放写错组件。
+        let mut ctx = ctx_with(
+            vec![sized("A", 10, 10, 10, 10), sized("B", 30, 10, 10, 10)],
+            60,
+            40,
+        );
+        ctx.select_model_only(0);
+        let mut canvas = CanvasInteraction::new();
+        canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(
+                    px(20.0),
+                    px(20.0),
+                    CanvasTarget::ModelHandle(Handle::SE),
+                    false,
+                    false,
+                ),
+            )
+            .expect("按下应成功");
+        canvas
+            .handle(&mut ctx, view(), drag(px(25.5), px(23.0), false))
+            .expect("拖拽应成功");
+
+        // 手势期间其他视图改选 B，释放仍应写回按下时捕获的 A。
+        ctx.select_model_only(1);
+        let effects = canvas
+            .handle(&mut ctx, view(), release(px(25.5), px(23.0), 1_000))
+            .expect("释放应成功");
+        assert!(has_effect(&effects, |effect| matches!(
+            effect,
+            CanvasEffect::EditCommitted
+        )));
+        assert_eq!(
+            (ctx.doc().models[0].width, ctx.doc().models[0].height),
+            (16, 13)
+        );
+        assert_eq!(
+            (ctx.doc().models[1].width, ctx.doc().models[1].height),
+            (10, 10),
+            "焦点组件不被缩放"
+        );
+        assert_eq!(
+            ctx.selection().models().indices(),
+            &[1],
+            "选中集保持手势中的变化"
+        );
+        assert_eq!(ctx.state().history.undo_len(), 1);
+    }
+
+    #[test]
+    fn should_keep_guides_when_pressing_resize_handle() {
+        // 源缩放手柄按下不清参考线（空白/纸张主体/组件按下才清）。
+        let mut ctx = ctx_with(vec![sized("A", 10, 10, 10, 10)], 60, 50);
+        let mut canvas = CanvasInteraction::new();
+        canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(px(15.0), px(15.0), CanvasTarget::Model(0), false, false),
+            )
+            .expect("按下应成功");
+        canvas
+            .handle(&mut ctx, view(), drag(px(7.0), px(15.0), false))
+            .expect("拖拽应成功");
+        canvas
+            .handle(&mut ctx, view(), release(px(7.0), px(15.0), 1_000))
+            .expect("释放应成功");
+        assert_eq!(canvas.guides().len(), 1);
+
+        let effects = canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(
+                    px(20.0),
+                    px(20.0),
+                    CanvasTarget::ModelHandle(Handle::SE),
+                    false,
+                    false,
+                ),
+            )
+            .expect("柄按下应成功");
+        assert!(
+            !has_effect(&effects, |effect| matches!(effect, CanvasEffect::Guides(_))),
+            "柄按下不产生清线效果"
+        );
+        assert_eq!(canvas.guides().len(), 1, "参考线保留至 1s 窗口");
+    }
+
+    #[test]
+    fn should_clamp_rotated_group_by_visual_box() {
+        // 移植源 CanvasMultiSelectTest：组内含 rotate=90 组件时按视觉盒钳制组右缘。
+        // A 30×10@(20,20) 旋转 90 → 视觉盒 (30,10)-(40,40)；B 10×10@(35,10) → 右缘 45。
+        let mut ctx = ctx_with(
+            vec![rotated(20, 20, 30, 10, 90), sized("B", 35, 10, 10, 10)],
+            60,
+            40,
+        );
+        ctx.set_model_selection([0, 1]);
+        let mut canvas = CanvasInteraction::new();
+
+        canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(px(35.0), px(20.0), CanvasTarget::Model(0), false, false),
+            )
+            .expect("按下应成功");
+        canvas
+            .handle(&mut ctx, view(), drag(px(135.0), px(20.0), false))
+            .expect("拖拽应成功");
+        let members = canvas.drag_members().expect("组拖成员");
+        assert_eq!(
+            (members[0].left, members[0].top),
+            (35, 20),
+            "旋转组件按组钳制"
+        );
+        assert_eq!((members[1].left, members[1].top), (50, 10));
+
+        canvas
+            .handle(&mut ctx, view(), release(px(135.0), px(20.0), 1_000))
+            .expect("释放应成功");
+        assert_eq!(ctx.doc().models[0].left, 35);
+        assert_eq!(ctx.doc().models[0].top, 20);
+        assert_eq!(ctx.doc().models[1].left, 50);
+        let bounds = group_bounds(&ctx.doc().models, &[0, 1]).expect("组包围盒");
+        assert!(
+            (bounds.right() - 60.0).abs() < f32::EPSILON,
+            "组视觉右缘贴纸宽"
+        );
     }
 
     #[test]

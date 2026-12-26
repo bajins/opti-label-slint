@@ -9,6 +9,11 @@
 //! 纸张选中标志与组件下标选中集互斥：画布点纸张只选中纸张，点组件/框选只选中组件；撤销
 //! 快照通过撤销栈同步的纸张标志恢复选中态（对齐源设计器以 -1 哨兵记录纸张）。
 //!
+//! 变更通知对齐源监听语义：模型列表结构（增删/层级/粘贴/删除/撤销恢复）只触发
+//! `on_models_changed` 全量重建；字段/几何写入（微移/对齐/缩放/旋转/属性/纸张几何）
+//! 按实际变化的模型逐项触发 `on_model_updated` 增量刷新；选中、缩放、剪贴板、数据与
+//! 撤销可用性各有独立监听。
+//!
 //! 设计意图：Slint 视图只注册监听并在回调中读取状态，不直接修改文档；监听回调不得反向调用
 //! 上下文方法（触发期间监听列表被可变借用），视图应先在回调中记录待刷新标记，随后统一刷新。
 
@@ -138,7 +143,8 @@ pub struct DesignerContext {
     state: DesignerState,
     /// 选中集变化监听。
     on_selection_changed: Vec<Box<dyn FnMut()>>,
-    /// 模型结构变化监听（增删/层级/粘贴/撤销恢复）。
+    /// 模型结构变化监听（增删/层级/粘贴/删除/撤销恢复）：仅在列表结构变化时触发，
+    /// 供画布/图层树全量重建。
     on_models_changed: Vec<Box<dyn FnMut()>>,
     /// 缩放变化监听。
     on_zoom_changed: Vec<Box<dyn FnMut()>>,
@@ -148,7 +154,8 @@ pub struct DesignerContext {
     on_undo_state_changed: Vec<Box<dyn FnMut()>>,
     /// 数据（数据源/变量/查询参数）变化监听。
     on_data_changed: Vec<Box<dyn FnMut()>>,
-    /// 单模型变化监听（纸张几何/属性写入）。
+    /// 单模型变化监听（微移/对齐/缩放/旋转/属性/纸张几何）：按实际变化的模型逐项触发，
+    /// 供画布节点、属性面板与状态栏增量刷新。
     on_model_updated: Vec<ModelUpdatedListener>,
 }
 
@@ -348,12 +355,18 @@ impl DesignerContext {
 
     /// 以一次编辑事务执行动作（撤销栈只记录文档差异）。
     ///
+    /// 通知语义对齐源设计器：闭包改变模型列表结构（增删或分类/标题序变化）时广播
+    /// `on_models_changed` 重建视图；仅字段/几何变化时对每个实际变化的组件广播
+    /// `on_model_updated` 增量刷新；纸张模型变化同样广播 `on_model_updated(paper)`。
+    ///
     /// 形参 `edit`：修改文档/选中集的闭包；返回错误时不压栈并向上透传。
     pub fn run_edit<F>(&mut self, edit: F) -> Result<bool, AppError>
     where
         F: FnOnce(&mut DesignerDoc, &mut Selection) -> Result<(), AppError>,
     {
-        let before = self.state.selection.clone();
+        let before_selection = self.state.selection.clone();
+        let before_models = self.state.doc.models.clone();
+        let before_paper = self.state.doc.paper.clone();
         self.sync_history_paper();
         let changed = history::run_edit(
             &mut self.state.doc,
@@ -362,7 +375,12 @@ impl DesignerContext {
             edit,
         )?;
         self.normalize_selection();
-        self.publish_command_result(&before, changed);
+        let structural = models_count_changed(&before_models, &self.state.doc.models);
+        self.publish_command_result(&before_selection, &before_models, changed, structural);
+        if self.state.doc.paper != before_paper {
+            let paper = self.state.doc.paper.clone();
+            self.fire_model_updated(&paper);
+        }
         Ok(changed)
     }
 
@@ -422,7 +440,10 @@ impl DesignerContext {
         Ok(true)
     }
 
-    /// 以新文档重置设计器（加载模板）：清空选中、剪贴板与撤销历史，保留缩放与模式。
+    /// 以新文档重置设计器（加载模板）：清空选中、剪贴板与撤销历史，缩放回到 100%。
+    ///
+    /// 源设计器每次加载模板都新建画布，缩放初始为 1；编辑模式属于详情页状态机
+    /// （Task 9），此处保持不变。
     ///
     /// 形参 `doc`：新的设计器文档。
     pub fn reset_doc(&mut self, doc: DesignerDoc) {
@@ -433,11 +454,16 @@ impl DesignerContext {
         self.state.history.clear();
         self.state.dirty = false;
         self.state.focused_property = None;
+        let zoom_changed = self.state.zoom != 1.0;
+        self.state.zoom = 1.0;
         self.fire_models_changed();
         self.fire_data_changed();
         self.fire_selection_changed();
         if had_clipboard {
             self.fire_clipboard_changed();
+        }
+        if zoom_changed {
+            self.fire_zoom_changed();
         }
         self.fire_undo_state_changed();
     }
@@ -458,65 +484,65 @@ impl DesignerContext {
         Ok(true)
     }
 
-    /// 粘贴剪贴板内容（一次撤销项，选中新组件）。
+    /// 粘贴剪贴板内容（一次撤销项，选中新组件；追加组件属结构变化）。
     pub fn paste(&mut self) -> Result<bool, AppError> {
         let Some(clipboard) = self.state.clipboard.clone() else {
             return Ok(false);
         };
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(true, move |doc, selection, stack| {
             commands::paste_clipboard(doc, selection, stack, &clipboard)
         })
     }
 
-    /// 原位复制选中组件（Ctrl+D，不改剪贴板）。
+    /// 原位复制选中组件（Ctrl+D，不改剪贴板；追加组件属结构变化）。
     pub fn duplicate(&mut self) -> Result<bool, AppError> {
-        self.run_command(commands::duplicate_in_place)
+        self.run_command(true, commands::duplicate_in_place)
     }
 
-    /// 删除选中组件（纸张不参与）。
+    /// 删除选中组件（纸张不参与；删除属结构变化）。
     pub fn delete(&mut self) -> Result<bool, AppError> {
-        self.run_command(commands::delete_selection)
+        self.run_command(true, commands::delete_selection)
     }
 
-    /// 按毫米增量微移选中组件。
+    /// 按毫米增量微移选中组件（只改几何，逐组件增量刷新）。
     ///
     /// 形参 `dx`：水平增量（毫米）；
     /// 形参 `dy`：垂直增量（毫米）。
     pub fn nudge(&mut self, dx: i32, dy: i32) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(false, move |doc, selection, stack| {
             commands::nudge_selection(doc, selection, stack, dx, dy)
         })
     }
 
-    /// 按毫米增量整体移动选中组件（按组包围盒钳制）。
+    /// 按毫米增量整体移动选中组件（按组包围盒钳制；只改几何）。
     ///
     /// 形参 `dx`：水平增量（毫米）；
     /// 形参 `dy`：垂直增量（毫米）。
     pub fn move_by(&mut self, dx: i32, dy: i32) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(false, move |doc, selection, stack| {
             commands::move_selection(doc, selection, stack, dx, dy)
         })
     }
 
-    /// 调整焦点组件层级。
+    /// 调整焦点组件层级（重排列表属结构变化）。
     ///
     /// 形参 `action`：置顶/上移/下移/置底。
     pub fn z_order(&mut self, action: ZOrderAction) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(true, move |doc, selection, stack| {
             commands::z_order(doc, selection, stack, action)
         })
     }
 
-    /// 批量对齐或统一尺寸（以选中集末位为焦点）。
+    /// 批量对齐或统一尺寸（以选中集末位为焦点；只改几何，逐组件增量刷新）。
     ///
     /// 形参 `action`：对齐/等尺寸动作。
     pub fn align(&mut self, action: AlignAction) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(false, move |doc, selection, stack| {
             commands::align(doc, selection, stack, action)
         })
     }
 
-    /// 缩放焦点组件（一次拖拽一个撤销项）。
+    /// 缩放焦点组件（一次拖拽一个撤销项；只改几何）。
     ///
     /// 形参 `start`：按下时的组件几何快照；
     /// 形参 `handle`：被拖拽的缩放柄方位；
@@ -529,16 +555,37 @@ impl DesignerContext {
         dx_mm: f32,
         dy_mm: f32,
     ) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
-            commands::resize_selection(doc, selection, stack, start, handle, dx_mm, dy_mm)
+        let Some(index) = self.selection().focus_model() else {
+            return Ok(false);
+        };
+        self.resize_at(index, start, handle, dx_mm, dy_mm)
+    }
+
+    /// 缩放指定下标组件（画布手势按按下时捕获的索引落位；只改几何）。
+    ///
+    /// 形参 `index`：按下时捕获的组件下标；
+    /// 形参 `start`：按下时的组件几何快照；
+    /// 形参 `handle`：被拖拽的缩放柄方位；
+    /// 形参 `dx_mm`：指针水平累计位移（毫米）；
+    /// 形参 `dy_mm`：指针垂直累计位移（毫米）。
+    pub fn resize_at(
+        &mut self,
+        index: usize,
+        start: &PrintModel,
+        handle: Handle,
+        dx_mm: f32,
+        dy_mm: f32,
+    ) -> Result<bool, AppError> {
+        self.run_command(false, move |doc, selection, stack| {
+            commands::resize_model_at(doc, selection, stack, index, start, handle, dx_mm, dy_mm)
         })
     }
 
-    /// 旋转焦点组件（只改写 rotate，保持 left/top）。
+    /// 旋转焦点组件（只改写 rotate，保持 left/top；只改几何）。
     ///
     /// 形参 `new_rotate`：新的旋转角（度）。
     pub fn rotate_focus(&mut self, new_rotate: i32) -> Result<bool, AppError> {
-        self.run_command(move |doc, selection, stack| {
+        self.run_command(false, move |doc, selection, stack| {
             commands::rotate_selection(doc, selection, stack, new_rotate)
         })
     }
@@ -586,14 +633,17 @@ impl DesignerContext {
         true
     }
 
-    /// 以命令事务执行动作：同步纸张标志、过滤越界选中并在变化时广播。
+    /// 以命令事务执行动作：同步纸张标志、过滤越界选中并按结构/增量语义广播。
     ///
+    /// 形参 `structural`：命令是否改动模型列表结构（增删/层级/粘贴），结构变化广播
+    /// `on_models_changed` 全量重建，否则按前后差异逐组件广播 `on_model_updated`；
     /// 形参 `command`：直接调用设计器命令的闭包（命令自身负责撤销事务）。
-    fn run_command<F>(&mut self, command: F) -> Result<bool, AppError>
+    fn run_command<F>(&mut self, structural: bool, command: F) -> Result<bool, AppError>
     where
         F: FnOnce(&mut DesignerDoc, &mut Selection, &mut UndoStack) -> Result<bool, AppError>,
     {
-        let before = self.state.selection.clone();
+        let before_selection = self.state.selection.clone();
+        let before_models = self.state.doc.models.clone();
         self.sync_history_paper();
         let changed = command(
             &mut self.state.doc,
@@ -601,7 +651,7 @@ impl DesignerContext {
             &mut self.state.history,
         )?;
         self.normalize_selection();
-        self.publish_command_result(&before, changed);
+        self.publish_command_result(&before_selection, &before_models, changed, structural);
         Ok(changed)
     }
 
@@ -624,16 +674,58 @@ impl DesignerContext {
 
     /// 根据命令结果广播模型/撤销/选中变化。
     ///
-    /// 形参 `before`：命令执行前的选中集；
-    /// 形参 `changed`：命令是否实际修改了文档并产生撤销项。
-    fn publish_command_result(&mut self, before: &DesignerSelection, changed: bool) {
+    /// 结构变化（增删/层级/粘贴/删除）只广播 `on_models_changed` 让视图整体重建；
+    /// 非结构变化按编辑前后模型差异逐项广播 `on_model_updated` 做增量刷新
+    /// （对齐源命令层：微移/对齐/缩放/旋转/属性写入后 `fireModelUpdated`）。
+    ///
+    /// 形参 `before_selection`：命令执行前的选中集；
+    /// 形参 `before_models`：命令执行前的组件列表快照（差异比较基准）；
+    /// 形参 `changed`：命令是否实际修改了文档并产生撤销项；
+    /// 形参 `structural`：是否发生模型列表结构变化。
+    fn publish_command_result(
+        &mut self,
+        before_selection: &DesignerSelection,
+        before_models: &[PrintModel],
+        changed: bool,
+        structural: bool,
+    ) {
         if changed {
             self.state.dirty = true;
-            self.fire_models_changed();
+            if structural {
+                self.fire_models_changed();
+            } else {
+                self.fire_changed_models(before_models);
+            }
             self.fire_undo_state_changed();
         }
-        if self.state.selection != *before {
+        if self.state.selection != *before_selection {
             self.fire_selection_changed();
+        }
+    }
+
+    /// 对编辑前后不一致的组件逐个广播 `on_model_updated`。
+    ///
+    /// 组件按下标对应（结构变化不走本路径）；拷贝当前模型后触发，避免监听借用状态。
+    ///
+    /// 形参 `before_models`：编辑前的组件列表快照。
+    fn fire_changed_models(&mut self, before_models: &[PrintModel]) {
+        let changed = before_models
+            .iter()
+            .enumerate()
+            .filter(|(index, model)| {
+                self.state
+                    .doc
+                    .models
+                    .get(*index)
+                    .is_some_and(|current| current != *model)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        for index in changed {
+            if let Some(model) = self.state.doc.models.get(index) {
+                let snapshot = model.clone();
+                self.fire_model_updated(&snapshot);
+            }
         }
     }
 
@@ -646,7 +738,7 @@ impl DesignerContext {
         self.on_selection_changed.push(Box::new(listener));
     }
 
-    /// 注册模型结构变化监听。
+    /// 注册模型结构变化监听（仅增删/层级/粘贴/删除/撤销恢复等结构变化触发）。
     ///
     /// 形参 `listener`：无参回调。
     pub fn add_on_models_changed(&mut self, listener: impl FnMut() + 'static) {
@@ -681,7 +773,7 @@ impl DesignerContext {
         self.on_data_changed.push(Box::new(listener));
     }
 
-    /// 注册单模型变化监听。
+    /// 注册单模型变化监听（字段/几何写入后按实际变化的模型逐项触发）。
     ///
     /// 形参 `listener`：接收变化模型的回调。
     pub fn add_on_model_updated(&mut self, listener: impl FnMut(&PrintModel) + 'static) {
@@ -738,6 +830,18 @@ impl DesignerContext {
             listener(model);
         }
     }
+}
+
+/// 判断组件列表是否发生数量变化（新增/删除）。
+///
+/// 通用编辑闭包只把数量变化视为结构变化：模型无稳定对象 id，同数量重排不能与批量
+/// 字段编辑可靠区分，图层拖拽等重排操作应由命令层以显式结构标记广播；标题/分类等
+/// 字段修改按单模型增量刷新（对齐源 `fireModelUpdated`）。
+///
+/// 形参 `before`：编辑前的组件列表；
+/// 形参 `after`：编辑后的组件列表。
+fn models_count_changed(before: &[PrintModel], after: &[PrintModel]) -> bool {
+    before.len() != after.len()
 }
 
 #[cfg(test)]
@@ -961,6 +1065,106 @@ mod tests {
         let paper = ctx.doc().paper.clone();
         ctx.fire_model_updated(&paper);
         assert_eq!(model_updates.get(), 2);
+    }
+
+    #[test]
+    fn should_notify_geometry_edits_per_changed_model_without_rebuild() {
+        let mut ctx = context_with(vec![sized("A", 0, 0, 10, 10), sized("B", 20, 0, 10, 10)]);
+        let models = Rc::new(Cell::new(0_usize));
+        let updates = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&models);
+        ctx.add_on_models_changed(move || counter.set(counter.get() + 1));
+        let counter = Rc::clone(&updates);
+        ctx.add_on_model_updated(move |_model| counter.set(counter.get() + 1));
+
+        // 源 nudgeSelection：runEdit 后逐选中组件 fireModelUpdated。
+        ctx.set_model_selection([0, 1]);
+        ctx.nudge(1, 0).expect("微移应成功");
+        assert_eq!(models.get(), 0, "微移不重建模型树");
+        assert_eq!(updates.get(), 2, "两个组件各广播一次增量更新");
+
+        // 源 DesignerToolbar.align：完成后逐选中组件 fireModelUpdated（仅实际变化者）。
+        ctx.align(AlignAction::Left).expect("对齐应成功");
+        assert_eq!(models.get(), 0);
+        assert_eq!(updates.get(), 3, "仅实际移动的组件广播");
+
+        ctx.nudge(0, 0).expect("无变化微移应成功");
+        assert_eq!(updates.get(), 3, "无文档变化不广播");
+
+        let start = ctx.doc().models[1].clone();
+        ctx.resize_focus(&start, Handle::SE, 5.0, 3.0)
+            .expect("缩放应成功");
+        assert_eq!(models.get(), 0);
+        assert_eq!(updates.get(), 4);
+
+        ctx.rotate_focus(90).expect("旋转应成功");
+        assert_eq!(models.get(), 0);
+        assert_eq!(updates.get(), 5);
+
+        ctx.commit_positions(&[(0, 7, 9)]).expect("落位应成功");
+        assert_eq!(models.get(), 0);
+        assert_eq!(updates.get(), 6, "拖拽落位按实际变化组件增量广播");
+
+        // 纸张属性写入同样走单模型增量（源属性面板 fireModelUpdated）。
+        ctx.run_edit(|doc, _| {
+            doc.paper.width = 66;
+            Ok(())
+        })
+        .expect("纸张编辑应成功");
+        assert_eq!(models.get(), 0);
+        assert_eq!(updates.get(), 7, "纸张变化广播单模型更新");
+    }
+
+    #[test]
+    fn should_rebuild_only_for_structural_model_changes() {
+        let mut ctx = context_with(vec![text("A"), text("B")]);
+        let models = Rc::new(Cell::new(0_usize));
+        let updates = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&models);
+        ctx.add_on_models_changed(move || counter.set(counter.get() + 1));
+        let counter = Rc::clone(&updates);
+        ctx.add_on_model_updated(move |_model| counter.set(counter.get() + 1));
+
+        // 粘贴/原位复制/删除/层级调整均属结构变化，只发 models 监听。
+        ctx.select_model_only(0);
+        ctx.copy().expect("复制应成功");
+        ctx.paste().expect("粘贴应成功");
+        assert_eq!(models.get(), 1);
+        ctx.duplicate().expect("原位复制应成功");
+        assert_eq!(models.get(), 2);
+        ctx.delete().expect("删除应成功");
+        assert_eq!(models.get(), 3);
+        ctx.select_model_only(0);
+        ctx.z_order(ZOrderAction::Top).expect("置顶应成功");
+        assert_eq!(models.get(), 4);
+
+        // 通用编辑闭包新增组件：数量变化识别为结构变化。
+        ctx.run_edit(|doc, _| {
+            doc.models.push(text("C"));
+            Ok(())
+        })
+        .expect("新增组件应成功");
+        assert_eq!(models.get(), 5);
+
+        // 通用编辑闭包只改字段：增量更新，不重建。
+        ctx.run_edit(|doc, _| {
+            doc.models[0].left = 7;
+            Ok(())
+        })
+        .expect("属性编辑应成功");
+        assert_eq!(models.get(), 5);
+        assert_eq!(updates.get(), 1, "属性编辑只广播变化模型");
+
+        // 标题改名同属字段写入（源图层重命名走 fireModelUpdated），不触发全量重建。
+        ctx.run_edit(|doc, _| {
+            doc.models[0].title = Some("改名".to_owned());
+            Ok(())
+        })
+        .expect("改名应成功");
+        assert_eq!(models.get(), 5, "同数量改名不视为结构变化");
+        assert_eq!(updates.get(), 2);
+
+        assert_eq!(ctx.state().history.undo_len(), 7, "每个操作各一个撤销项");
     }
 
     #[test]
@@ -1239,7 +1443,12 @@ mod tests {
             Ok(())
         })
         .expect("编辑应成功");
+        ctx.set_zoom(2.0);
+        ctx.set_mode(DesignerMode::View);
         assert!(ctx.can_undo());
+        let zoom_events = Rc::new(Cell::new(0_usize));
+        let counter = Rc::clone(&zoom_events);
+        ctx.add_on_zoom_changed(move || counter.set(counter.get() + 1));
 
         ctx.reset_doc(DesignerDoc::new_blank());
         assert!(ctx.doc().models.is_empty());
@@ -1248,8 +1457,9 @@ mod tests {
         assert!(!ctx.can_undo());
         assert!(!ctx.can_redo());
         assert!(!ctx.is_dirty());
-        assert_eq!(ctx.zoom(), 1.0, "重置文档保留缩放");
-        assert_eq!(ctx.mode(), DesignerMode::Edit);
+        assert_eq!(ctx.zoom(), 1.0, "源每次新建设计器缩放回到 100%");
+        assert_eq!(zoom_events.get(), 1, "重置缩放广播缩放变化");
+        assert_eq!(ctx.mode(), DesignerMode::View, "详情页模式由 Task 9 保持");
     }
 
     #[test]

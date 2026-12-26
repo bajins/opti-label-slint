@@ -1,4 +1,13 @@
 //! 设计器状态栏文本与缩放控件纯函数。
+//!
+//! 核心逻辑：对齐源 `DesignerStatusBar`——缩放百分比按 `Math.round(zoom×100)%`；光标坐标
+//! 以纸张左上为原点显示 `x.x, y.y`（纸张外或离开工作区显示 `--, --`）；选中信息零选中为
+//! 「未选中」，否则 `N 个组件 · 焦点：显示名`（纸张计 1 个组件、显示名优先标题）；缩放按钮
+//! `×1.2/÷1.2/重置 100%` 并钳制 20%–500%。静态文案与数值口径统一导出，供 Slint 状态栏复用。
+//!
+//! 设计意图：状态栏只渲染本模块产出的纯文本/缩放值，不重复实现毫米换算、显示名回退与
+//! Java `String.format("%.1f")` 的 HALF_UP 舍入；坐标由画布事件经
+//! [`paper_mm_at`](super::canvas::paper_mm_at) 换算后传入。
 
 use ol_core::javacompat::floatdec::{java_round, round_half_up};
 use ol_core::javacompat::str::java_is_blank;
@@ -7,6 +16,33 @@ use ol_core::print::model::PrintModel;
 use super::context::{DesignerSelection, SelectionFocus};
 use super::geometry::{ZOOM_MAX, ZOOM_MIN};
 use super::model::DesignerDoc;
+
+/// 状态栏「缩放」前缀文案。
+pub const ZOOM_LABEL: &str = "缩放";
+
+/// 状态栏「坐标」前缀文案。
+pub const POSITION_LABEL: &str = "坐标";
+
+/// 状态栏坐标单位文案。
+pub const MM_UNIT: &str = "mm";
+
+/// 状态栏信息分隔符文案。
+pub const SEPARATOR: &str = "·";
+
+/// 状态栏缩小按钮悬浮提示。
+pub const ZOOM_OUT_TOOLTIP: &str = "缩小";
+
+/// 状态栏放大按钮悬浮提示。
+pub const ZOOM_IN_TOOLTIP: &str = "放大";
+
+/// 状态栏重置按钮文案。
+pub const ZOOM_RESET_TEXT: &str = "重置";
+
+/// 状态栏重置按钮悬浮提示。
+pub const ZOOM_RESET_TOOLTIP: &str = "重置为 100%";
+
+/// 状态栏重置按钮目标缩放（100%）。
+pub const ZOOM_RESET_VALUE: f32 = 1.0;
 
 /// 状态栏坐标占位文本（鼠标不在纸张上或离开工作区）。
 pub const NO_POSITION: &str = "--, --";
@@ -110,8 +146,10 @@ mod tests {
     use ol_core::print::model::{PrintModel, PrintPanel};
 
     use super::{
-        NO_POSITION, NO_SELECTION, ZOOM_BUTTON_STEP, display_name, position_text, selection_text,
-        zoom_in, zoom_out, zoom_percent_text,
+        MM_UNIT, NO_POSITION, NO_SELECTION, POSITION_LABEL, SEPARATOR, ZOOM_BUTTON_STEP,
+        ZOOM_IN_TOOLTIP, ZOOM_LABEL, ZOOM_OUT_TOOLTIP, ZOOM_RESET_TEXT, ZOOM_RESET_TOOLTIP,
+        ZOOM_RESET_VALUE, display_name, position_text, selection_text, zoom_in, zoom_out,
+        zoom_percent_text,
     };
     use crate::designer::context::DesignerContext;
     use crate::designer::geometry::{ZOOM_MAX, ZOOM_MIN};
@@ -160,6 +198,20 @@ mod tests {
         assert_eq!(ZOOM_BUTTON_STEP, 1.2);
         assert_eq!(ZOOM_MIN, 0.2);
         assert_eq!(ZOOM_MAX, 5.0);
+    }
+
+    #[test]
+    fn should_expose_status_bar_labels_and_zoom_button_texts() {
+        // 文案逐字对齐源 DesignerStatusBar（Task 7 直接引用，避免重复抄写）。
+        assert_eq!(ZOOM_LABEL, "缩放");
+        assert_eq!(POSITION_LABEL, "坐标");
+        assert_eq!(MM_UNIT, "mm");
+        assert_eq!(SEPARATOR, "·");
+        assert_eq!(ZOOM_OUT_TOOLTIP, "缩小");
+        assert_eq!(ZOOM_IN_TOOLTIP, "放大");
+        assert_eq!(ZOOM_RESET_TEXT, "重置");
+        assert_eq!(ZOOM_RESET_TOOLTIP, "重置为 100%");
+        assert_eq!(ZOOM_RESET_VALUE, 1.0);
     }
 
     #[test]
