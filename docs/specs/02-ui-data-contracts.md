@@ -2,7 +2,7 @@
 
 > **审核修订（2026-12-21，优先于下文）**
 > - **导航树权限/顺序更正**：系统管理 = `[ADMIN] 用户管理`、`[ADMIN] 数据库查询`、`系统配置（所有角色可见，关键词 sys）`；按源顺序排在最后（`MainModel.java:109-115`）。系统配置不是 ADMIN 专属。
-> - **PrintException 双轨**：Controller 正常返回恒 HTTP 200；`/api/print/execute` 与 WS `execute` 捕获 PrintException → HTTP 200 / `ApiResult{success:false, code:e.errorCode, message, data:null}`（code 为 print 包错误码 4001/2461/2462/5000）；仅逃逸到全局处理器的 PrintException 才走 HTTP 400 + 40001。空 body → 500/50000。异常映射表其余不变。
+> - **PrintException 双轨**：Controller 正常返回恒 HTTP 200；`/api/print/execute` 与 WS `execute` 捕获 PrintException → HTTP 200 / `ApiResult{success:false, code:e.errorCode, message, data:null}`（code 为 print 包错误码 4001/2461/2462/5000）；仅逃逸到全局处理器的 PrintException 才走 HTTP 400 + 40001。空 body/非 JSON/JSON `null` → HTTP 400 + 40002「请求体无效」（Spring 7.1 实测：required `@RequestBody` 读到 null 视为缺失请求体，控制器 `Objects.requireNonNull` 在 HTTP 路径不可达）。异常映射表其余不变。
 > - **`/ws/print` execute**：同步模式成功时 `markPrinted(ocrNo)`（异常仅 warn，不改变成功响应）。`/ws/print`、`/ws/discovery` 对非 JSON/无 action/未知 action 静默忽略；仅 `/ws/ocr` 连接即推最新，其余连接不推。
 > - **discovery REST**：`@RequestMapping` 接受任意 HTTP 方法。
 > - **时间序列化**：`ConnectTestResult.currentTime` = Jackson `java.util.Date` 输出字符串（以 Java 实测样例固化）；`PrintTaskResult.createTime/finishTime` = epoch ms；`PeerInfo.lastSeen` = epoch ms。
@@ -184,7 +184,7 @@
 | GET `/api/ocr/latest` | — | 最新 `OcrMessage.from(log)`；无记录 data=null |
 | GET `/api/ocr/images/{ocrNo}?type=` | type 缺省 base64 | base64→`ApiResult<ImagePayload>`；二进制→原始字节 `Content-Type: <mediaType>`、`Content-Disposition: inline; filename="{ocrNo}{.ext}"`（jpeg→.jpg，octet-stream→.bin）；ocrNo 空→400/40000，不存在→404/40400 |
 | GET `/api/print/connect-test` | — | `{msg:"connect succeed", state:"y", currentTime:Date}` |
-| POST `/api/print/execute` | JSON `PrintRequest` | `ApiResult<String>`；PrintException→`ApiResult(false, e.errorCode, msg, null)`；同步模式成功后 markPrinted(ocrNo)；空 body→500 |
+| POST `/api/print/execute` | JSON `PrintRequest` | `ApiResult<String>`；PrintException→`ApiResult(false, e.errorCode, msg, null)`；同步模式成功后 markPrinted(ocrNo)；空 body/非 JSON/JSON `null`→400/40002 |
 | GET `/api/print/printers` | — | `List<String>` |
 | GET `/api/print/tasks/{taskId}/status` | — | `PrintTaskResult{taskId,status,resultMsg,createTime,finishTime}`；不存在→`status=FAIL,resultMsg="任务不存在"` |
 | `/api/discovery/peers` `/self` `/heartbeat` `/status`（任意方法，仅 discovery.enabled=true） | — | `List<PeerInfo>`；`PeerInfo`；`"heartbeat triggered"`；`{enabled:true, peerCount, activeProviders}` |

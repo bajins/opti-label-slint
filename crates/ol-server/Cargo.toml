@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 ol-core = { path = "../ol-core" }
 ol-ocr = { path = "../ol-ocr" }
+ol-print = { path = "../ol-print" }
 axum = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
