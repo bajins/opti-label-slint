@@ -5,8 +5,8 @@
 //! 恒为未启用）。枚举与发现调用在后台任务执行，避免阻塞界面线程；结果回到界面线程后
 //! 写入 Slint 全局 `PrinterQueryState` 并提示刷新摘要。
 //!
-//! 刷新摘要：发现未启用时为 info 通知 `已刷新: 本机 N 台(远程发现未启用)`；发现可用时为
-//! success 通知 `已刷新: 本机 N 台,远程 M 台`。远程表在未启用或未发现对端时显示占位文案；
+//! 刷新摘要：发现未启用时为 info 通知 `已刷新:本机 N 台(远程发现未启用)`；发现可用时为
+//! success 通知 `已刷新:本机 N 台,远程 M 台`。远程表在未启用或未发现对端时显示占位文案；
 //! 首次进入页面加载一次，工具栏「刷新」可重复发起，加载期间按钮禁用并丢弃迟到结果。
 
 use std::any::Any;
@@ -64,7 +64,7 @@ pub fn display_printers(printers: &[String]) -> String {
     format!("[{}]", printers.join(", "))
 }
 
-/// 构造刷新完成后的通知类型与文案。
+/// 构造刷新完成后的通知类型与文案（与源 `PrinterQueryView` 逐字一致）。
 ///
 /// 形参 `local_count`：本机打印机数量；
 /// 形参 `remote`：远程打印机数量；`None` 表示发现模块未启用。
@@ -72,11 +72,11 @@ pub fn build_refresh_summary(local_count: usize, remote: Option<usize>) -> (Toas
     match remote {
         Some(remote_count) => (
             ToastKind::Success,
-            format!("已刷新: 本机 {local_count} 台,远程 {remote_count} 台"),
+            format!("已刷新:本机 {local_count} 台,远程 {remote_count} 台"),
         ),
         None => (
             ToastKind::Info,
-            format!("已刷新: 本机 {local_count} 台(远程发现未启用)"),
+            format!("已刷新:本机 {local_count} 台(远程发现未启用)"),
         ),
     }
 }
@@ -154,6 +154,16 @@ fn remote_headers_model() -> ModelRc<SharedString> {
     ))
 }
 
+/// 把表格列标题与空态文案写入 Slint 全局。
+///
+/// 形参 `global`：打印机查询页全局状态（绑定、激活与复位共用同一文案来源）。
+fn apply_table_texts(global: &PrinterQueryState) {
+    global.set_local_column_title(LOCAL_COLUMN_TITLE.into());
+    global.set_local_empty_text(LOCAL_EMPTY_TEXT.into());
+    global.set_remote_headers(remote_headers_model());
+    global.set_remote_empty_text(REMOTE_EMPTY_TEXT.into());
+}
+
 /// 打印机查询页控制器：持有首次加载标记与刷新请求令牌。
 pub struct PrinterQueryPage {
     /// 启动流控制器弱引用，避免控制器与页面缓存形成引用环。
@@ -172,7 +182,7 @@ impl PrinterQueryPage {
     /// 形参 `controller`：启动流控制器，提供端口与后台任务入口。
     ///
     /// 已有刷新在途时直接忽略；Winspool 枚举失败由端口内部记录并退化为空列表，
-    /// 任务层异常同样按未发现处理，均不阻断页面。
+    /// 任务层异常仅记录日志并恢复加载态，均不阻断页面。
     fn refresh(&self, controller: &Rc<StartupController>) {
         let Some(window) = controller.window.upgrade() else {
             return;
@@ -188,6 +198,7 @@ impl PrinterQueryPage {
             Arc::clone(&controller.context.discovery_peers);
         controller.spawn_task(
             move || -> Result<RefreshView, AppError> {
+                // 两个端口均以返回值表达结果（发现未启用时为 None），闭包恒返回 Ok。
                 let local = lister.list_printer_names();
                 let remote = discovery.discover_peers();
                 Ok(build_refresh_view(local, remote))
@@ -195,9 +206,10 @@ impl PrinterQueryPage {
             move |controller, result| match result {
                 Ok(view) => deliver_refresh(controller, token, view),
                 Err(error) => {
-                    // 端口层已把枚举失败降级为空列表；任务层异常按未发现处理并记录。
-                    warn!("打印机查询刷新失败：{error}");
-                    deliver_refresh(controller, token, build_refresh_view(Vec::new(), None));
+                    // 端口调用不产生错误；此分支仅为任务签名完备性保留，出现时按刷新
+                    // 失败处理：记录日志并恢复加载态，不改写表格与刷新摘要。
+                    warn!("打印机查询刷新任务异常：{error}");
+                    finish_refresh_failure(controller, token);
                 }
             },
         );
@@ -210,11 +222,7 @@ impl PrinterQueryPage {
         let Some(window) = controller.window.upgrade() else {
             return;
         };
-        let global = window.global::<PrinterQueryState>();
-        global.set_local_column_title(LOCAL_COLUMN_TITLE.into());
-        global.set_local_empty_text(LOCAL_EMPTY_TEXT.into());
-        global.set_remote_headers(remote_headers_model());
-        global.set_remote_empty_text(REMOTE_EMPTY_TEXT.into());
+        apply_table_texts(&window.global::<PrinterQueryState>());
         if self.loaded.replace(true) {
             return;
         }
@@ -257,10 +265,7 @@ pub fn bind(controller: &Rc<StartupController>) {
         return;
     };
     let global = window.global::<PrinterQueryState>();
-    global.set_local_column_title(LOCAL_COLUMN_TITLE.into());
-    global.set_local_empty_text(LOCAL_EMPTY_TEXT.into());
-    global.set_remote_headers(remote_headers_model());
-    global.set_remote_empty_text(REMOTE_EMPTY_TEXT.into());
+    apply_table_texts(&global);
 
     {
         let controller = Rc::clone(controller);
@@ -302,6 +307,25 @@ fn deliver_refresh(controller: &Rc<StartupController>, token: u64, view: Refresh
     controller.toast(kind, message);
 }
 
+/// 刷新任务异常时恢复当前页面实例的加载态，不改写表格与刷新摘要。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起刷新时的请求令牌。
+fn finish_refresh_failure(controller: &Rc<StartupController>, token: u64) {
+    let accepted = with_current_page(controller, |page: &PrinterQueryPage| {
+        if page.request.get() != token {
+            return false;
+        }
+        page.refreshing.set(false);
+        true
+    });
+    if accepted == Some(true)
+        && let Some(window) = controller.window.upgrade()
+    {
+        window.global::<PrinterQueryState>().set_loading(false);
+    }
+}
+
 /// 重置打印机查询页全局状态，供会话结束/切换时清理旧会话数据。
 ///
 /// 形参 `window`：主窗口实例，用于同步 `PrinterQueryState`。
@@ -309,10 +333,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     let global = window.global::<PrinterQueryState>();
     global.set_local_printers(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     global.set_remote_rows(empty_remote_rows());
-    global.set_local_column_title(LOCAL_COLUMN_TITLE.into());
-    global.set_local_empty_text(LOCAL_EMPTY_TEXT.into());
-    global.set_remote_headers(remote_headers_model());
-    global.set_remote_empty_text(REMOTE_EMPTY_TEXT.into());
+    apply_table_texts(&global);
     global.set_loading(false);
 }
 
@@ -354,23 +375,23 @@ mod tests {
             build_refresh_summary(3, None),
             (
                 ToastKind::Info,
-                "已刷新: 本机 3 台(远程发现未启用)".to_owned()
+                "已刷新:本机 3 台(远程发现未启用)".to_owned()
             )
         );
         assert_eq!(
             build_refresh_summary(0, None),
             (
                 ToastKind::Info,
-                "已刷新: 本机 0 台(远程发现未启用)".to_owned()
+                "已刷新:本机 0 台(远程发现未启用)".to_owned()
             )
         );
         assert_eq!(
             build_refresh_summary(2, Some(1)),
-            (ToastKind::Success, "已刷新: 本机 2 台,远程 1 台".to_owned())
+            (ToastKind::Success, "已刷新:本机 2 台,远程 1 台".to_owned())
         );
         assert_eq!(
             build_refresh_summary(0, Some(0)),
-            (ToastKind::Success, "已刷新: 本机 0 台,远程 0 台".to_owned())
+            (ToastKind::Success, "已刷新:本机 0 台,远程 0 台".to_owned())
         );
     }
 
@@ -384,7 +405,7 @@ mod tests {
             view.summary,
             (
                 ToastKind::Info,
-                "已刷新: 本机 0 台(远程发现未启用)".to_owned()
+                "已刷新:本机 0 台(远程发现未启用)".to_owned()
             )
         );
 
@@ -394,7 +415,7 @@ mod tests {
         assert_eq!(view.remote, Some(Vec::new()));
         assert_eq!(
             view.summary,
-            (ToastKind::Success, "已刷新: 本机 1 台,远程 0 台".to_owned())
+            (ToastKind::Success, "已刷新:本机 1 台,远程 0 台".to_owned())
         );
 
         // 本机名称在视图构造时完成排序，远程行原样保留。
@@ -409,7 +430,7 @@ mod tests {
         assert_eq!(view.remote, Some(remote));
         assert_eq!(
             view.summary,
-            (ToastKind::Success, "已刷新: 本机 2 台,远程 1 台".to_owned())
+            (ToastKind::Success, "已刷新:本机 2 台,远程 1 台".to_owned())
         );
     }
 

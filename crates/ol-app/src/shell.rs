@@ -266,16 +266,15 @@ pub fn activate_page(controller: &Rc<StartupController>, page: PageId) -> bool {
             state.cache.remove(previous);
         }
     }
-    if let Some(instance) = factory::create(controller, page) {
-        // 缓存页复用既有实例；激活在释放会话状态借用后执行，避免页面回调重入借用。
-        let active = controller
-            .shell
-            .borrow_mut()
-            .cache
-            .get_or_insert_with(page, || instance)
-            .clone();
-        active.activate();
-    }
+    let instance = factory::create(controller, page);
+    // 缓存页复用既有实例；激活在释放会话状态借用后执行，避免页面回调重入借用。
+    let active = controller
+        .shell
+        .borrow_mut()
+        .cache
+        .get_or_insert_with(page, || instance)
+        .clone();
+    active.activate();
     // 页面切换前关闭表格右键菜单，避免浮层跨页残留。
     table::close_menu(&window);
     window.set_shell_current_page(page.index());
