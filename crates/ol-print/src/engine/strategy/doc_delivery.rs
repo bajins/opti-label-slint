@@ -103,12 +103,15 @@ fn is_tiff(bytes: &[u8]) -> bool {
 ///
 /// 形参 `bytes`：TIFF 图片字节。
 fn transcode_tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>, PrintError> {
-    let image = load_from_memory_with_format(bytes, ImageFormat::Tiff)
-        .map_err(|error| PrintError::system(format!("TIFF 转码失败：无法解码图片字节: {error}")))?;
+    let image = load_from_memory_with_format(bytes, ImageFormat::Tiff).map_err(|error| {
+        PrintError::system(format!("TIFF 转码失败：无法解码图片字节（{error}）"))
+    })?;
     let mut png = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|error| PrintError::system(format!("TIFF 转码为 PNG 失败: {error}")))?;
+        .map_err(|error| {
+            PrintError::system(format!("TIFF 转码失败：无可用 PNG 写入器（{error}）"))
+        })?;
     Ok(png)
 }
 
@@ -232,8 +235,8 @@ mod tests {
             .expect_err("损坏 TIFF 应报错");
         assert!(matches!(error, PrintError::System(_)));
         assert!(
-            error.message().contains("TIFF 转码失败"),
-            "错误文案: {}",
+            error.message().starts_with("TIFF 转码失败："),
+            "错误文案应使用源全角冒号前缀: {}",
             error.message()
         );
     }

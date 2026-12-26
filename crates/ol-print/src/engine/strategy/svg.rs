@@ -15,7 +15,7 @@ use crate::engine::strategy::{
     POINTS_PER_INCH, RenderBackends, RenderRequest, RenderStrategy, a4_pixels, ctx_dpi,
     ensure_self_drawn, map_app_error, print_pages, require_bytes,
 };
-use crate::source::{MAX_SVG_DIMENSION, rasterize_svg, svg_intrinsic_size};
+use crate::source::rasterize_svg_with_fallback;
 
 /// 策略名称（用于错误文案）。
 const STRATEGY_NAME: &str = "SvgRenderStrategy";
@@ -39,42 +39,12 @@ impl RenderStrategy for SvgRenderStrategy {
         let svg = require_bytes(request.content, STRATEGY_NAME)?;
         let dpi = ctx_dpi(request.ctx, POINTS_PER_INCH);
         let (fallback_width, fallback_height) = a4_pixels(dpi)?;
-        let (width, height) = resolve_size(svg, fallback_width, fallback_height)?;
-        let image = rasterize_svg(svg, width, height).map_err(map_app_error)?;
+        // 内在尺寸与渲染复用同一棵解析树（只解析一次 SVG）。
+        let image = rasterize_svg_with_fallback(svg, fallback_width, fallback_height)
+            .map_err(map_app_error)?;
         let page = PrintPage::from_rgba_image(image);
         print_pages(backends, printer, from_ref(&page), request.ctx)
     }
-}
-
-/// 解析 SVG 目标画布尺寸：每轴优先内在尺寸，无效时回退 A4 页面像素。
-///
-/// 形参 `svg`：SVG 字节；
-/// 形参 `fallback_width`：回退宽度（像素）；
-/// 形参 `fallback_height`：回退高度（像素）。
-fn resolve_size(
-    svg: &[u8],
-    fallback_width: u32,
-    fallback_height: u32,
-) -> Result<(u32, u32), PrintError> {
-    let (width, height) = svg_intrinsic_size(svg).map_err(map_app_error)?;
-    Ok((
-        valid_dimension(width).unwrap_or(fallback_width),
-        valid_dimension(height).unwrap_or(fallback_height),
-    ))
-}
-
-/// 把内在尺寸取整为合法像素尺寸；非有限、非正或超过画布上限返回 `None`。
-///
-/// 形参 `value`：SVG 内在宽或高（像素，浮点）。
-fn valid_dimension(value: f32) -> Option<u32> {
-    if !value.is_finite() || value <= 0.0 {
-        return None;
-    }
-    let rounded = value.round();
-    if rounded < 1.0 || rounded > MAX_SVG_DIMENSION as f32 {
-        return None;
-    }
-    Some(rounded as u32)
 }
 
 #[cfg(test)]
@@ -84,7 +54,7 @@ mod tests {
     use ol_core::print::context::PdfPrintContext;
     use ol_core::print::model::PrintPanel;
 
-    use super::{SvgRenderStrategy, valid_dimension};
+    use super::SvgRenderStrategy;
     use crate::engine::backend::PrintPage;
     use crate::engine::error::PrintError;
     use crate::engine::request::{ContentSource, RenderMode};
@@ -127,20 +97,6 @@ mod tests {
             page.rgba[index + 2],
             page.rgba[index + 3],
         ]
-    }
-
-    #[test]
-    fn should_validate_intrinsic_dimension() {
-        assert_eq!(valid_dimension(100.4), Some(100));
-        assert_eq!(valid_dimension(100.6), Some(101));
-        assert_eq!(valid_dimension(1.0), Some(1));
-        assert_eq!(valid_dimension(10_000.0), Some(10_000));
-        assert_eq!(valid_dimension(10_000.6), None);
-        assert_eq!(valid_dimension(0.0), None);
-        assert_eq!(valid_dimension(0.2), None);
-        assert_eq!(valid_dimension(-5.0), None);
-        assert_eq!(valid_dimension(f32::NAN), None);
-        assert_eq!(valid_dimension(f32::INFINITY), None);
     }
 
     #[test]

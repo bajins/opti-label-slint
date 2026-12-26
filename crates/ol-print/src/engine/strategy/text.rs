@@ -140,19 +140,29 @@ fn measure_char(fonts: &FontRegistry, face: FontId, ch: char) -> f32 {
 /// 形参 `text`：已归一化换行的文本；
 /// 形参 `fonts`：字体注册表。
 fn build_layout(text: &str, fonts: &FontRegistry) -> TextLayout {
+    build_layout_segments(text.split('\n'), fonts)
+}
+
+/// 按分段迭代构造文本布局；只消费首页高度内的分段，不预收集全部行。
+///
+/// 形参 `segments`：按行切分的文本分段迭代器；
+/// 形参 `fonts`：字体注册表。
+fn build_layout_segments<'a>(
+    segments: impl Iterator<Item = &'a str>,
+    fonts: &FontRegistry,
+) -> TextLayout {
     let primary = resolve_primary_font(fonts);
     let (ascent, line_height) = match primary {
         Some(id) => line_metrics(fonts, id, FONT_SIZE_PT),
         // 无可用字体时仅保留行高推进，不产生可绘制字形。
         None => (FONT_SIZE_PT, FONT_SIZE_PT),
     };
-    let segments: Vec<&str> = text.split('\n').collect();
     let mut lines = Vec::new();
     let mut used_fonts: Vec<TextFont> = Vec::new();
     let mut line_top = 0.0f32;
-    for segment in &segments {
+    for segment in segments {
         if line_top >= A4_HEIGHT_PT {
-            // 超出一页的行不可见：停止排版，避免超长文本生成海量 glyph。
+            // 超出一页的行不可见：停止排版并短路迭代，避免超长文本生成海量 glyph。
             break;
         }
         if !segment.is_empty() && primary.is_some() {
@@ -188,7 +198,7 @@ fn build_layout(text: &str, fonts: &FontRegistry) -> TextLayout {
                 }
             }
             lines.push(TextLine {
-                text: (*segment).to_owned(),
+                text: segment.to_owned(),
                 x: 0.0,
                 y: line_top,
                 width: pen,
@@ -226,7 +236,8 @@ mod tests {
     use ol_core::print::model::PrintPanel;
 
     use super::{
-        TextRenderStrategy, build_layout, line_metrics, normalize_newlines, resolve_primary_font,
+        TextRenderStrategy, build_layout, build_layout_segments, line_metrics, normalize_newlines,
+        resolve_primary_font,
     };
     use crate::engine::error::PrintError;
     use crate::engine::request::{ContentSource, RenderMode};
@@ -427,6 +438,26 @@ mod tests {
         let layout = build_layout("A", &fonts);
         assert_eq!(layout.lines.len(), 1);
         assert!(!layout.fonts.is_empty(), "布局应携带使用的字体资产");
+    }
+
+    #[test]
+    fn should_consume_only_first_page_segments_without_collecting_all() {
+        use std::cell::Cell;
+
+        // 直接迭代分段并在首页高度耗尽时短路：不预收集全部行（50 MiB 全换行文本会放大数百 MB）。
+        let consumed = Cell::new(0usize);
+        let segments = (0..1_000_000).map(|_| {
+            consumed.set(consumed.get() + 1);
+            ""
+        });
+        let layout = build_layout_segments(segments, &empty_fonts("text-stream"));
+        assert!(layout.lines.is_empty());
+        assert!(
+            consumed.get() <= 100,
+            "只应消费首页高度内的分段，实际消费 {}",
+            consumed.get()
+        );
+        assert!(layout.total_height <= A4_HEIGHT_PT + 20.0);
     }
 
     #[test]
