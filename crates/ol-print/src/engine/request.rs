@@ -586,6 +586,7 @@ mod lenient {
     use ol_core::print::data::java_value_to_string;
     use serde::de::Error as DeError;
     use serde::{Deserialize, Deserializer};
+    use serde_json::Number;
     use serde_json::Value;
 
     /// 反序列化可空整数：接受 JSON 整数、截断取整的浮点与十进制数字字符串。
@@ -617,7 +618,7 @@ mod lenient {
     /// 把 JSON 数字解析为 `int`：整数做范围检查，浮点按 Jackson 语义截断取整。
     ///
     /// 形参 `number`：JSON 数字。
-    fn parse_number(number: serde_json::Number) -> Result<i32, String> {
+    fn parse_number(number: Number) -> Result<i32, String> {
         if let Some(int) = number.as_i64() {
             return i32::try_from(int).map_err(|_| format!("整数超出 int 范围: {int}"));
         }
