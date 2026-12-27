@@ -8,6 +8,7 @@ import { FormDialogFrame } from "form_dialog_frame.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { Button } from "../widgets/button.slint";
+import { DesignerFieldDialogState } from "designer_field_dialog.slint";
 
 // 数据集弹窗字段草稿行。
 export struct DesignerDraftFieldRow {
@@ -101,6 +102,21 @@ export component DesignerDatasetDialog inherits Rectangle {
 
     // Tab 焦点循环下标。
     property <int> focus-index: 0;
+    // 字段弹窗可见镜像（关闭时归还「新增字段/新增计算字段」触发按钮焦点）。
+    property <bool> field-visible-mirror: DesignerFieldDialogState.visible;
+    // 最近打开字段弹窗的触发按钮：1 新增字段、2 新增计算字段、0 无。
+    property <int> field-trigger: 0;
+
+    changed field-visible-mirror => {
+        if (!root.field-visible-mirror && DesignerDatasetDialogState.visible && root.field-trigger != 0) {
+            if (root.field-trigger == 2) {
+                add-calc-button.take-focus();
+            } else {
+                add-field-button.take-focus();
+            }
+            root.field-trigger = 0;
+        }
+    }
 
     // 可聚焦控件：名称/查询/新增字段/新增计算字段 + 框架按钮。
     function focus-count() -> int {
@@ -257,6 +273,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                         variant: 2;
                         small: true;
                         clicked => {
+                            root.field-trigger = 1;
                             DesignerDatasetDialogState.add-field(false);
                         }
                     }
@@ -266,6 +283,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                         variant: 2;
                         small: true;
                         clicked => {
+                            root.field-trigger = 2;
                             DesignerDatasetDialogState.add-field(true);
                         }
                     }
@@ -323,6 +341,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                             glyph: "✎";
                             label: "编辑字段";
                             clicked => {
+                                root.field-trigger = 1;
                                 DesignerDatasetDialogState.edit-field(field.index, field.calc);
                             }
                         }
@@ -332,6 +351,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                             label: "删除字段";
                             danger: true;
                             clicked => {
+                                root.field-trigger = 1;
                                 DesignerDatasetDialogState.delete-field(field.index, field.calc);
                             }
                         }

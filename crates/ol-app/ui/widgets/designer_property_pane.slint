@@ -47,10 +47,10 @@ export struct DesignerPropertyRow {
     value: string,
     // 布尔显示值。
     checked: bool,
-    // 下拉当前选中项下标（-1 未命中）。
-    selected: int,
-    // 是否可编辑。
+    // 是否可编辑（只读行为 false；VIEW 由面板统一禁用）。
     editable: bool,
+    // 下拉是否允许自由输入（开放词表）。
+    combo-editable: bool,
     // 消费说明。
     description: string,
     // 是否表达式属性（带 fx 按钮）。
@@ -131,6 +131,12 @@ component DesignerPropertyRowView inherits Rectangle {
 
     // 当前行是否多行编辑器（标签在上、控件在下）。
     property <bool> multiline: root.entry.editor == 5 || root.entry.editor == 6;
+    // 下拉键盘焦点或候选弹层打开（计入快捷键让位计数）。
+    property <bool> picker-focused: combo-popup.is-open || combo-scope.has-focus;
+
+    changed picker-focused => {
+        DesignerPaneState.text-focus-changed(root.picker-focused);
+    }
 
     height: root.entry.editor == 6 ? 112px : (root.entry.editor == 5 ? 86px : 36px);
     background: transparent;
@@ -234,7 +240,7 @@ component DesignerPropertyRowView inherits Rectangle {
             horizontal-stretch: 1;
             height: 32px;
 
-            if root.entry.editable : Rectangle {
+            if root.entry.combo-editable : Rectangle {
                 width: 100%;
                 height: 100%;
 
@@ -300,7 +306,7 @@ component DesignerPropertyRowView inherits Rectangle {
                 }
             }
 
-            if !root.entry.editable : Rectangle {
+            if !root.entry.combo-editable : Rectangle {
                 width: 100%;
                 height: 100%;
                 border-radius: Theme.radius-md;
@@ -308,6 +314,7 @@ component DesignerPropertyRowView inherits Rectangle {
                 border-color: combo-scope.has-focus ? Theme.primary : Theme.border;
                 background: Theme.bg;
                 opacity: root.enabled-editor ? 1 : 0.55;
+                forward-focus: combo-scope;
                 accessible-role: combobox;
                 accessible-label: root.entry.label;
                 accessible-value: root.entry.value;
@@ -359,26 +366,6 @@ component DesignerPropertyRowView inherits Rectangle {
                     }
                 }
 
-                combo-scope := FocusScope {
-                    width: 100%;
-                    height: 100%;
-                    enabled: root.enabled-editor;
-                    key-pressed(ev) => {
-                        if (ev.text == Key.Return || ev.text == Key.Space) {
-                            if (combo-popup.is-open) {
-                                combo-popup.close();
-                            } else {
-                                combo-popup.show();
-                            }
-                            return accept;
-                        }
-                        if (ev.text == Key.Escape && combo-popup.is-open) {
-                            combo-popup.close();
-                            return accept;
-                        }
-                        return reject;
-                    }
-                }
             }
         }
 
@@ -459,6 +446,28 @@ component DesignerPropertyRowView inherits Rectangle {
                     root.commit-draft();
                 }
             }
+        }
+    }
+
+    // 封闭下拉的键盘焦点域（行根级，供焦点计数与 forward-focus 共享）。
+    combo-scope := FocusScope {
+        width: 0;
+        height: 0;
+        enabled: root.enabled-editor && root.entry.editor == 2 && !root.entry.combo-editable;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == Key.Space) {
+                if (combo-popup.is-open) {
+                    combo-popup.close();
+                } else {
+                    combo-popup.show();
+                }
+                return accept;
+            }
+            if (ev.text == Key.Escape && combo-popup.is-open) {
+                combo-popup.close();
+                return accept;
+            }
+            return reject;
         }
     }
 
@@ -582,6 +591,9 @@ export component DesignerPropertyPane inherits Rectangle {
         label: "搜索属性";
         swallow-escape: true;
         enabled: !DesignerPropertyState.view-mode;
+        focus-changed(focused) => {
+            DesignerPaneState.text-focus-changed(focused);
+        }
         accepted => {
             DesignerPropertyState.search-changed(search-input.text);
         }

@@ -26,6 +26,8 @@ export global DesignerFxState {
     in-out property <string> search;
     // 分组标题（固定四组）。
     in-out property <[string]> groups;
+    // 每个分组是否有可见字段（无可见字段的分组不渲染标题，对齐源）。
+    in-out property <[bool]> group-active;
     // 过滤后的字段行。
     in-out property <[DesignerFxRow]> rows;
 
@@ -142,6 +144,7 @@ export component DesignerFxPopover inherits Rectangle {
                         spacing: 1px;
 
                         for group-title[group-index] in DesignerFxState.groups : VerticalLayout {
+                            visible: DesignerFxState.group-active[group-index];
                             width: 100%;
                             spacing: 1px;
 

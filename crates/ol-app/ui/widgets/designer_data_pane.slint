@@ -21,8 +21,8 @@ export struct DesignerDataRow {
     // 所属分组下标。
     group: int,
     // 行种类：0 数据源、1 数据源标题、2 数据集、3 字段、4 字段新增、5 查询参数、
-    // 6 自定义变量、7 系统变量、8 空态、9 新增数据源、10 新增数据集、11 新增查询参数、
-    // 12 新增变量、13 批量导入。
+    // 6 自定义变量、7 系统变量、8 空态、9 新增数据源、10 新增查询参数、
+    // 11 新增变量、12 批量导入。
     kind: int,
     // 数据源下标（无关为 -1）。
     source: int,
@@ -58,10 +58,12 @@ export global DesignerDataState {
     // 折叠/展开分组（分组下标）。
     callback toggle-group(int);
     // 行内动作：kind、source、dataset、index、动作编码
-    // （1 打开/编辑、2 删除、3 上移、4 下移、5 新增、6 插入、7 导入）。
+    // （1 打开/编辑、2 删除、3 上移、4 下移、5 新增、7 导入；字段新增走 add-field）。
     callback row-action(int, int, int, int, int);
     // 双击插入：kind、source、dataset、index、calc。
     callback row-activated(int, int, int, int, bool);
+    // 字段新增链接（普通/计算字段显式 calc，不再由下标推断）。
+    callback add-field(int, int, bool);
 }
 
 // 行内图标按钮（源图标按钮不参与 Tab 焦点，读屏仍可激活）。
@@ -165,6 +167,11 @@ component DesignerDataRowView inherits Rectangle {
     callback action(int, int, int, int, int);
     // 双击插入字段/变量引用。
     callback activated(int, int, int, int, bool);
+    // 字段新增链接（数据源下标、数据集下标、是否计算字段）。
+    callback add-field(int, int, bool);
+
+    // 数据源行单击冷却：避免双击打开两次弹窗（源 clickCount==1 守卫）。
+    property <bool> open-cooldown: false;
 
     // 行读屏名称。
     function accessible-name() -> string {
@@ -176,7 +183,7 @@ component DesignerDataRowView inherits Rectangle {
 
     // 链接行与空态行较矮。
     property <bool> is-link: root.entry.kind == 4 || root.entry.kind == 9 || root.entry.kind == 10
-        || root.entry.kind == 11 || root.entry.kind == 12 || root.entry.kind == 13;
+        || root.entry.kind == 11 || root.entry.kind == 12;
 
     height: root.entry.kind == 8 ? 22px : (root.is-link ? 24px : 26px);
     background: row-touch.has-hover && root.entry.kind != 8 ? Theme.surface : transparent;
@@ -195,7 +202,8 @@ component DesignerDataRowView inherits Rectangle {
         enabled: root.interactive;
         mouse-cursor: root.entry.kind == 0 || root.entry.kind == 3 || root.entry.kind == 6 || root.entry.kind == 7 ? pointer : default;
         clicked => {
-            if (root.interactive && root.entry.kind == 0) {
+            if (root.interactive && root.entry.kind == 0 && !root.open-cooldown) {
+                root.open-cooldown = true;
                 root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 1);
             }
         }
@@ -203,6 +211,15 @@ component DesignerDataRowView inherits Rectangle {
             if (root.interactive && root.entry.insertable) {
                 root.activated(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, root.entry.calc);
             }
+        }
+    }
+
+    // 数据源行双击保护：首次单击打开弹窗后 500ms 内忽略再次单击。
+    Timer {
+        interval: 500ms;
+        running: root.open-cooldown;
+        triggered => {
+            root.open-cooldown = false;
         }
     }
 
@@ -421,13 +438,17 @@ component DesignerDataRowView inherits Rectangle {
             text: root.entry.name;
             enabled: root.interactive;
             clicked => {
-                root.action(
-                    root.entry.kind,
-                    root.entry.source,
-                    root.entry.dataset,
-                    root.entry.index,
-                    root.entry.kind == 13 ? 7 : 5,
-                );
+                if (root.entry.kind == 4) {
+                    root.add-field(root.entry.source, root.entry.dataset, root.entry.calc);
+                } else {
+                    root.action(
+                        root.entry.kind,
+                        root.entry.source,
+                        root.entry.dataset,
+                        root.entry.index,
+                        root.entry.kind == 12 ? 7 : 5,
+                    );
+                }
             }
         }
     }
@@ -547,6 +568,9 @@ export component DesignerDataPane inherits Rectangle {
                         }
                         activated(kind, source, dataset, index, calc) => {
                             DesignerDataState.row-activated(kind, source, dataset, index, calc);
+                        }
+                        add-field(source, dataset, calc) => {
+                            DesignerDataState.add-field(source, dataset, calc);
                         }
                     }
                 }

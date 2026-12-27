@@ -21,7 +21,6 @@ use super::context::{DesignerContext, DesignerSelection, SelectionFocus};
 use super::geometry::{self, Bounds, Handle, RulerTickType, ZOOM_OUT_STEP, ZOOM_STEP};
 use super::model::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, DesignerDoc};
 use super::snap::Axis;
-use super::status;
 use super::toolbox::{self, ToolboxDefaults};
 
 /// 设计器面板默认宽度（逻辑像素，对齐源 `TplDesignerPane.setPrefSize(1100, 640)`）。
@@ -55,10 +54,6 @@ pub const MAX_GRID_LINES: usize = 2000;
 /// 画布无障碍名称（读屏说明可用的键盘操作）。
 pub const CANVAS_ACCESSIBLE_LABEL: &str =
     "打印模板设计器画布（方向键微移、Delete 删除、Ctrl+Z 撤销、Ctrl+滚轮缩放）";
-/// 纸张行标题格式中的单位文本。
-pub const PAPER_LAYER_PREFIX: &str = "纸张";
-/// 图层纸张行组件数后缀。
-pub const COMPONENT_COUNT_SUFFIX: &str = "个组件";
 
 /// 工具箱条目：界面文案、打印引擎 classify 与单字图标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,21 +391,6 @@ pub struct AxisTick {
     pub kind: RulerTickType,
     /// 视口像素位置（水平标尺为 x、垂直标尺为 y）。
     pub screen: f32,
-}
-
-/// 图层行视图：`index=-1` 为纸张行。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerRowView {
-    /// 组件在 `doc.models` 中的下标；纸张为 -1。
-    pub index: i32,
-    /// 行显示名。
-    pub label: String,
-    /// 类型文案（纸张行为空串）。
-    pub kind: String,
-    /// 是否选中。
-    pub selected: bool,
-    /// 是否焦点（多选末位或纸张选中）。
-    pub focused: bool,
 }
 
 /// 创建空白设计器文档：纸张取预填宽高（非正回退 60×50mm），并同步面板镜像。
@@ -814,36 +794,6 @@ pub fn ruler_axis_ticks(layout: &CanvasLayout, horizontal: bool) -> Vec<AxisTick
         .collect()
 }
 
-/// 构造图层面板行：纸张行在前，组件按倒序（顶层在上）。
-///
-/// 形参 `doc`：设计器文档；
-/// 形参 `selection`：当前选中集。
-pub fn layer_rows(doc: &DesignerDoc, selection: &DesignerSelection) -> Vec<LayerRowView> {
-    let mut rows = Vec::with_capacity(doc.models.len() + 1);
-    rows.push(LayerRowView {
-        index: -1,
-        label: format!(
-            "{PAPER_LAYER_PREFIX} {}×{}mm · {} {COMPONENT_COUNT_SUFFIX}",
-            doc.paper.width,
-            doc.paper.height,
-            doc.models.len()
-        ),
-        kind: String::new(),
-        selected: selection.paper(),
-        focused: matches!(selection.focus(), Some(SelectionFocus::Paper)),
-    });
-    for (index, model) in doc.models.iter().enumerate().rev() {
-        rows.push(LayerRowView {
-            index: index as i32,
-            label: display_name(model),
-            kind: toolbox::type_name(model.classify.as_deref().unwrap_or("")).to_owned(),
-            selected: selection.contains_model(index),
-            focused: is_focused_model(selection, index),
-        });
-    }
-    rows
-}
-
 /// 缩小后重新吸附纸张到新的可视边缘（源 `rescrapePaperToEdge`）：仅缩小且纸张原本贴右/下边时移动。
 ///
 /// 形参 `paper`：纸张模型（left/top/width/height 毫米）；
@@ -933,13 +883,6 @@ pub fn add_tool_model(
         Ok(())
     })?;
     Ok(AddToolOutcome::Added(index))
-}
-
-/// 组件显示名（图层行复用状态栏口径）。
-///
-/// 形参 `model`：组件模型。
-fn display_name(model: &PrintModel) -> String {
-    status::display_name(model)
 }
 
 /// 判断选中焦点是否为指定组件下标。
@@ -1085,9 +1028,8 @@ mod tests {
 
     use super::{
         AddToolOutcome, CanvasLayout, TOOLBOX_ENTRIES, add_tool_model, blank_template_doc,
-        grid_lines, layer_rows, overlay_scene, page_px, paper_fill_rgba, render_dpi,
-        render_dpi_for_paper, render_panel, rescraped_paper, ruler_axis_ticks, target_at_screen,
-        wheel_zoom_factor,
+        grid_lines, overlay_scene, page_px, paper_fill_rgba, render_dpi, render_dpi_for_paper,
+        render_panel, rescraped_paper, ruler_axis_ticks, target_at_screen, wheel_zoom_factor,
     };
     use crate::designer::canvas::{
         CanvasEvent, CanvasInteraction, CanvasTarget, CanvasView, Modifiers, handle_rect_px,
@@ -1934,36 +1876,6 @@ mod tests {
             super::cursor_cross_lines(&paper, &layout, (center.0, rect.y + rect.height + 5.0))
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn should_build_layer_rows_paper_first_and_models_reversed() {
-        let doc = doc_with(
-            vec![
-                model("text", 10, 5, 10, 10, 0),
-                model("barcode", 20, 10, 10, 10, 0),
-            ],
-            60,
-            50,
-            0,
-            0,
-        );
-        let mut ctx = DesignerContext::new(doc);
-        let rows = layer_rows(ctx.doc(), ctx.selection());
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].index, -1);
-        assert_eq!(rows[0].label, "纸张 60×50mm · 2 个组件");
-        assert!(!rows[0].selected);
-        assert_eq!(rows[1].index, 1);
-        assert_eq!(rows[1].kind, "条形码");
-        assert_eq!(rows[2].index, 0);
-        ctx.select_model_only(0);
-        let rows = layer_rows(ctx.doc(), ctx.selection());
-        assert!(rows[2].selected && rows[2].focused);
-        assert!(!rows[1].selected);
-        ctx.select_paper();
-        let rows = layer_rows(ctx.doc(), ctx.selection());
-        assert!(rows[0].selected && rows[0].focused);
     }
 
     #[test]

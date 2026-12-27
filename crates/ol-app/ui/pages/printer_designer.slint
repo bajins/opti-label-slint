@@ -13,12 +13,6 @@ import { DesignerCanvasView, DesignerStatusBar } from "../widgets/designer_canva
 import { DesignerPropertyPane } from "../widgets/designer_property_pane.slint";
 import { DesignerDataPane } from "../widgets/designer_data_pane.slint";
 import { DesignerFxPopover, DesignerFxState } from "../widgets/designer_fx_popover.slint";
-import { DesignerSourceDialog, DesignerSourceDialogState } from "../dialogs/designer_source_dialog.slint";
-import { DesignerDatasetDialog, DesignerDatasetDialogState } from "../dialogs/designer_dataset_dialog.slint";
-import { DesignerFieldDialog, DesignerFieldDialogState } from "../dialogs/designer_field_dialog.slint";
-import { DesignerQueryParamDialog, DesignerQueryParamDialogState } from "../dialogs/designer_query_param_dialog.slint";
-import { DesignerVariableDialog, DesignerVariableDialogState } from "../dialogs/designer_variable_dialog.slint";
-import { DesignerImportDialog, DesignerImportDialogState } from "../dialogs/designer_import_dialog.slint";
 
 export { DesignerPaneState }
 
@@ -191,11 +185,9 @@ export component PrinterDesignerPane inherits FocusScope {
     // fx 字段浮层：覆盖设计器页面，Esc/遮罩关闭。
     if DesignerFxState.visible : DesignerFxPopover { }
 
-    // 数据源 / 数据集 / 字段 / 查询参数 / 自定义变量 / 批量导入弹窗。
-    if DesignerSourceDialogState.visible : DesignerSourceDialog { }
-    if DesignerDatasetDialogState.visible : DesignerDatasetDialog { }
-    if DesignerFieldDialogState.visible : DesignerFieldDialog { }
-    if DesignerQueryParamDialogState.visible : DesignerQueryParamDialog { }
-    if DesignerVariableDialogState.visible : DesignerVariableDialog { }
-    if DesignerImportDialogState.visible : DesignerImportDialog { }
+    // 对话框关闭后归还设计器根焦点（shell 模态层弹窗销毁时调用）。
+    property <int> focus-request-mirror: DesignerPaneState.focus-request;
+    changed focus-request-mirror => {
+        root.focus();
+    }
 }

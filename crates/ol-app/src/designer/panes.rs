@@ -44,6 +44,8 @@ pub struct LayerItem {
     pub index: usize,
     /// 行显示名（标题 → 中文类型名 → 「组件」）。
     pub label: String,
+    /// 模型原始标题（改名预填，空/null 为空串，对齐源 `model.getTitle()`）。
+    pub title: String,
     /// 中文类型名（未知分类原样）。
     pub kind: String,
     /// 类型图标（单字符）。
@@ -128,6 +130,7 @@ pub fn layer_items(doc: &DesignerDoc, selection: &DesignerSelection) -> Vec<Laye
         .map(|(index, model)| LayerItem {
             index,
             label: display_name(model),
+            title: model.title.clone().unwrap_or_default(),
             kind: toolbox::type_name(model.classify.as_deref().unwrap_or_default()).to_owned(),
             glyph: display_glyph(model),
             printable: is_printable(model),
@@ -154,7 +157,9 @@ pub fn toggle_print(ctx: &mut DesignerContext, index: usize) -> Result<bool, App
     })
 }
 
-/// 计算改名后的标题：去空白；空标题回退中文类型名，再回退「组件」。
+/// 计算改名后的标题：去空白；空输入写回中文类型名（未知分类写回空串，对齐源）。
+///
+/// 显示层（[`display_name`]）在标题/类型名均空白时才回退「组件」，写回值不回退。
 ///
 /// 形参 `model`：组件模型；
 /// 形参 `text`：用户输入。
@@ -163,12 +168,7 @@ pub fn rename_title(model: &PrintModel, text: &str) -> String {
     if !trimmed.is_empty() {
         return trimmed.to_owned();
     }
-    let type_name = toolbox::type_name(model.classify.as_deref().unwrap_or_default());
-    if java_is_blank(type_name) {
-        RENAME_FALLBACK.to_owned()
-    } else {
-        type_name.to_owned()
-    }
+    toolbox::type_name(model.classify.as_deref().unwrap_or_default()).to_owned()
 }
 
 /// 写回组件标题（一次改名 = 一个撤销项）。
@@ -338,10 +338,10 @@ pub struct PropertyRowView {
     pub value: String,
     /// 布尔显示值。
     pub checked: bool,
-    /// 下拉当前选中项下标（-1 未命中）。
-    pub selected: i32,
     /// 是否可编辑（只读行为 false；VIEW 模式由界面整体禁用）。
     pub editable: bool,
+    /// 下拉是否允许自由输入（开放词表）；封闭下拉只能从候选选择。
+    pub combo_editable: bool,
     /// 消费说明。
     pub description: String,
     /// 是否表达式属性（编辑器带 fx 按钮）。
@@ -401,11 +401,6 @@ pub fn build_property_model(
     for (group_index, (title, items)) in filtered.iter().enumerate() {
         for item in items {
             let row = rows.len();
-            let selected = item
-                .options
-                .iter()
-                .position(|option| matches!(&item.value, PropertyValue::Text(text) if *text == option.value))
-                .map_or(-1, |index| index as i32);
             for option in &item.options {
                 options.push(PropertyOptionRow {
                     row,
@@ -421,8 +416,8 @@ pub fn build_property_model(
                 editor: editor_kind(item),
                 value: property_display_text(item),
                 checked: matches!(item.value, PropertyValue::Bool(true)),
-                selected,
                 editable: !item.readonly,
+                combo_editable: item.combo_editable,
                 description: item.description.clone(),
                 expression: item.expression,
                 image_file: item.image_file,
@@ -708,6 +703,81 @@ pub fn fx_rows(doc: &DesignerDoc, keyword: &str) -> Vec<FxRowView> {
     rows
 }
 
+/// 判断每个 fx 分组是否至少有一行可见字段（源浮层不渲染空分组标题）。
+///
+/// 形参 `group_count`：分组总数（固定四组）；
+/// 形参 `rows`：过滤后的可见字段行。
+pub fn fx_active_groups(group_count: usize, rows: &[FxRowView]) -> Vec<bool> {
+    (0..group_count)
+        .map(|group| rows.iter().any(|row| row.group == group))
+        .collect()
+}
+
+/// 数据面板字段新增行打开的字段弹窗请求。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldAddRequest {
+    /// 所属数据源下标。
+    pub source: usize,
+    /// 所属数据集下标。
+    pub dataset: usize,
+    /// 是否计算字段（来自字段新增行的 `calc` 标记，不再由下标推断）。
+    pub calc: bool,
+}
+
+/// 校验字段新增行上下标并构造弹窗请求；负下标返回 `None`。
+///
+/// 形参 `source`：数据源下标（Slint int）；
+/// 形参 `dataset`：数据集下标（Slint int）；
+/// 形参 `calc`：是否计算字段。
+pub fn field_add_request(source: i32, dataset: i32, calc: bool) -> Option<FieldAddRequest> {
+    if source < 0 || dataset < 0 {
+        return None;
+    }
+    Some(FieldAddRequest {
+        source: source as usize,
+        dataset: dataset as usize,
+        calc,
+    })
+}
+
+/// 设计器文本/下拉焦点计数：获得 +1、失去 -1，计数大于 0 时快捷键整体让位。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextFocusCounter {
+    /// 当前持有焦点的输入控件数（不低于 0）。
+    count: i32,
+}
+
+impl TextFocusCounter {
+    /// 创建空计数。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 应用一次焦点变化，返回当前是否应暂停快捷键。
+    ///
+    /// 形参 `focused`：true 获得焦点、false 失去焦点。
+    pub fn apply(&mut self, focused: bool) -> bool {
+        let delta = if focused { 1 } else { -1 };
+        self.count = self.count.saturating_add(delta).max(0);
+        self.active()
+    }
+
+    /// 当前是否有输入控件持有焦点。
+    pub fn active(&self) -> bool {
+        self.count > 0
+    }
+
+    /// 返回当前焦点计数（不小于 0）。
+    pub fn count(&self) -> i32 {
+        self.count
+    }
+
+    /// 清空计数（选中集变化/文档切换/弹窗打开后复位）。
+    pub fn reset(&mut self) {
+        self.count = 0;
+    }
+}
+
 /// 数据行种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataRowKind {
@@ -731,8 +801,6 @@ pub enum DataRowKind {
     Empty,
     /// 新增数据源链接。
     AddSource,
-    /// 新增数据集链接。
-    AddDataset,
     /// 新增查询参数链接。
     AddQueryParam,
     /// 新增自定义变量链接。
@@ -755,10 +823,9 @@ impl DataRowKind {
             Self::System => 7,
             Self::Empty => 8,
             Self::AddSource => 9,
-            Self::AddDataset => 10,
-            Self::AddQueryParam => 11,
-            Self::AddVariable => 12,
-            Self::Import => 13,
+            Self::AddQueryParam => 10,
+            Self::AddVariable => 11,
+            Self::Import => 12,
         }
     }
 }
@@ -773,8 +840,6 @@ pub const DATA_ACTION_UP: i32 = 3;
 pub const DATA_ACTION_DOWN: i32 = 4;
 /// 新增行（数据源/数据集/字段/参数/变量）。
 pub const DATA_ACTION_ADD: i32 = 5;
-/// 双击插入字段/变量引用。
-pub const DATA_ACTION_INSERT: i32 = 6;
 /// 打开批量导入变量对话框。
 pub const DATA_ACTION_IMPORT: i32 = 7;
 
@@ -963,14 +1028,11 @@ fn data_row(group: usize, item: DataTreeItem) -> DataRowView {
             row.name = name.to_owned();
             row.insertable = true;
         }
+        // 独立新增数据集行已由 build_data_model 过滤（入口在数据源标题行），此处兜底不改行种类。
+        DataTreeItem::AddDataset { .. } => {}
         DataTreeItem::AddSource => {
             row.kind = DataRowKind::AddSource;
             row.name = data::ADD_SOURCE_LABEL.to_owned();
-        }
-        DataTreeItem::AddDataset { source_index } => {
-            row.kind = DataRowKind::AddDataset;
-            row.source = source_index as i32;
-            row.name = data::ADD_DATASET_LABEL.to_owned();
         }
         DataTreeItem::AddField {
             source_index,
@@ -1312,15 +1374,16 @@ mod tests {
     use super::super::model::DesignerDoc;
     use super::super::property;
     use super::{
-        DATA_ACTION_ADD, DataGroup, DataPaneModel, DataRowKind, LayerItem, PropertyEditorKind,
-        PropertyPaneModel, PropertyRowView, RENAME_FALLBACK, apply_batch_action, apply_bool,
-        apply_dataset_form, apply_field_form, apply_query_param_form, apply_source_form,
-        apply_text, apply_variable_form, batch_action_for, build_data_model, build_property_model,
-        collect_field_ids, delete_dataset, delete_query_param, delete_source, delete_variable,
-        display_glyph, display_name, fx_group_titles, fx_rows, insert_field_reference_action,
-        insert_fx_into_property, is_printable, layer_items, move_query_param_action, paper_title,
-        parse_swatch, rename_item, rename_title, reorder_components, reorder_target, toggle_print,
-        toggled_need_print, upsert_field,
+        DATA_ACTION_ADD, DataGroup, DataPaneModel, DataRowKind, FieldAddRequest, LayerItem,
+        PropertyEditorKind, PropertyPaneModel, PropertyRowView, RENAME_FALLBACK, TextFocusCounter,
+        apply_batch_action, apply_bool, apply_dataset_form, apply_field_form,
+        apply_query_param_form, apply_source_form, apply_text, apply_variable_form,
+        batch_action_for, build_data_model, build_property_model, collect_field_ids,
+        delete_dataset, delete_query_param, delete_source, delete_variable, display_glyph,
+        display_name, field_add_request, fx_active_groups, fx_group_titles, fx_rows,
+        insert_field_reference_action, insert_fx_into_property, is_printable, layer_items,
+        move_query_param_action, paper_title, parse_swatch, rename_item, rename_title,
+        reorder_components, reorder_target, toggle_print, toggled_need_print, upsert_field,
     };
     use crate::designer::commands::AlignAction;
 
@@ -1457,6 +1520,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].index, 1, "顶层在上");
         assert_eq!(items[0].label, "顶层");
+        assert_eq!(items[0].title, "顶层", "原始标题供改名预填");
         assert_eq!(items[0].kind, "文本");
         assert_eq!(items[0].glyph, "T");
         assert!(!items[0].printable);
@@ -1476,7 +1540,14 @@ mod tests {
         assert_eq!(display_name(&unknown), "customKind");
         assert_eq!(display_glyph(&unknown), "□");
         let blank = PrintModel::default();
+        assert_eq!(blank.title, None);
         assert_eq!(display_name(&blank), RENAME_FALLBACK);
+        let items = layer_items(
+            &doc_with(vec![blank], 60, 40),
+            &crate::designer::context::DesignerSelection::new(),
+        );
+        assert_eq!(items[0].title, "", "无标题模型改名预填空串");
+        assert_eq!(items[0].label, RENAME_FALLBACK);
     }
 
     #[test]
@@ -1507,7 +1578,14 @@ mod tests {
         assert_eq!(rename_title(&ctx.doc().models[0], "   "), "文本");
         let mut unknown = text("x", None);
         unknown.classify = None;
-        assert_eq!(rename_title(&unknown, ""), RENAME_FALLBACK);
+        unknown.title = None;
+        assert_eq!(rename_title(&unknown, ""), "", "未知分类空标题写回空串");
+        assert_eq!(
+            display_name(&unknown),
+            RENAME_FALLBACK,
+            "显示层才回退「组件」"
+        );
+        assert_eq!(rename_title(&unknown, "  保留  "), "保留");
 
         assert!(rename_item(&mut ctx, 0, " 新名 ").expect("改名应成功"));
         assert_eq!(ctx.doc().models[0].title.as_deref(), Some("新名"));
@@ -1606,7 +1684,12 @@ mod tests {
         assert_eq!(bg.value, "");
         assert_eq!(bg.swatch.as_deref(), None);
         assert!(find_row(&model, "gridShow").editor == PropertyEditorKind::Bool);
-        assert!(find_row(&model, "charSet").editor == PropertyEditorKind::Combo);
+        let charset = find_row(&model, "charSet");
+        assert_eq!(charset.editor, PropertyEditorKind::Combo);
+        assert!(charset.combo_editable, "字符集为开放词表可自由输入");
+        let orientation = find_row(&model, "printOrientation");
+        assert_eq!(orientation.editor, PropertyEditorKind::Combo);
+        assert!(!orientation.combo_editable, "打印方向为封闭词表");
         assert!(
             model.options.iter().any(|option| option.value == "UTF-8"),
             "字符集候选进入扁平选项"
@@ -1634,6 +1717,7 @@ mod tests {
         assert_eq!(font.editor, PropertyEditorKind::Combo);
         assert_eq!(font.value, "SimSun");
         assert!(font.editable, "字体为开放词表");
+        assert!(font.combo_editable, "开放词表可自由输入");
         let font_index = model
             .rows
             .iter()
@@ -1653,7 +1737,8 @@ mod tests {
         let print = find_row(&model, "needPrint");
         assert_eq!(print.editor, PropertyEditorKind::Combo);
         assert_eq!(print.value, "Y");
-        assert_eq!(print.selected, 0);
+        assert!(!print.combo_editable, "可打印为封闭下拉");
+        assert!(!find_row(&model, "rotate").combo_editable);
         let print_index = model
             .rows
             .iter()
@@ -2163,5 +2248,77 @@ mod tests {
         );
         assert_eq!(drafts.len(), 2);
         assert_eq!(DATA_ACTION_ADD, 5, "动作编码与 Slint 契约一致");
+    }
+
+    #[test]
+    fn should_mark_active_fx_groups_and_hide_empty() {
+        let ctx = populated_context();
+        let all = fx_rows(ctx.doc(), "");
+        assert_eq!(fx_active_groups(4, &all), [true, true, true, true]);
+        let fields_only = fx_rows(ctx.doc(), "MTRL");
+        assert_eq!(
+            fx_active_groups(4, &fields_only),
+            [true, false, false, false],
+            "过滤后无可见字段的分组不显示标题"
+        );
+        assert_eq!(fx_active_groups(4, &[]), [false, false, false, false]);
+    }
+
+    #[test]
+    fn should_distinguish_add_field_calc_requests_and_row_flags() {
+        let ctx = populated_context();
+        let model = build_data_model(ctx.doc(), &HashSet::new());
+        let adds: Vec<(i32, i32, bool)> = model
+            .rows
+            .iter()
+            .filter(|row| row.kind == DataRowKind::FieldAdd)
+            .map(|row| (row.source, row.dataset, row.calc))
+            .collect();
+        assert_eq!(
+            adds,
+            [(0, 0, false), (0, 0, true)],
+            "普通/计算字段新增行各自携带 calc 标记且 index 保持 -1"
+        );
+        let add_rows: Vec<&super::DataRowView> = model
+            .rows
+            .iter()
+            .filter(|row| row.kind == DataRowKind::FieldAdd)
+            .collect();
+        assert!(add_rows.iter().all(|row| row.index == -1));
+
+        let normal = field_add_request(0, 2, false).expect("普通字段请求应有效");
+        assert_eq!(
+            normal,
+            FieldAddRequest {
+                source: 0,
+                dataset: 2,
+                calc: false
+            }
+        );
+        let calc = field_add_request(0, 2, true).expect("计算字段请求应有效");
+        assert!(calc.calc, "显式 calc 标记决定打开计算字段弹窗");
+        assert!(field_add_request(-1, 0, false).is_none());
+        assert!(field_add_request(0, -1, true).is_none());
+    }
+
+    #[test]
+    fn should_count_text_and_combo_focus_for_shortcut_gating() {
+        let mut counter = TextFocusCounter::new();
+        assert!(!counter.active());
+        assert!(counter.apply(true));
+        assert_eq!(counter.count(), 1);
+        assert!(counter.apply(true));
+        assert_eq!(counter.count(), 2, "嵌套/切换输入时计数叠加");
+        assert!(counter.apply(false));
+        assert_eq!(counter.count(), 1);
+        assert!(counter.active());
+        assert!(!counter.apply(false));
+        assert_eq!(counter.count(), 0);
+        assert!(!counter.apply(false), "失去焦点多于获得时钳制为 0");
+        assert_eq!(counter.count(), 0);
+        assert!(counter.apply(true));
+        counter.reset();
+        assert!(!counter.active());
+        assert_eq!(counter.count(), 0);
     }
 }

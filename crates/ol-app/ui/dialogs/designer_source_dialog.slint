@@ -400,41 +400,40 @@ export component DesignerSourceDialog inherits Rectangle {
                     }
                 }
 
-                // 连接测试：按钮 + 内联结果。
-                VerticalLayout {
-                    spacing: 4px;
+                // 连接测试字段行：字段标签「连接测试」+ 按钮 + 内联结果（对齐源 formRow）。
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
 
                     Text {
+                        width: 80px;
                         text: "连接测试";
                         color: Theme.muted;
                         font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        cross-axis-alignment: center;
-
-                        test-button := Button {
-                            text: "测试连接";
-                            variant: 2;
-                            small: true;
-                            enabled: !DesignerSourceDialogState.testing;
-                            clicked => {
-                                DesignerSourceDialogState.test-connection();
-                            }
+                    test-button := Button {
+                        text: "测试连接";
+                        variant: 2;
+                        small: true;
+                        enabled: !DesignerSourceDialogState.testing;
+                        clicked => {
+                            DesignerSourceDialogState.test-connection();
                         }
+                    }
 
-                        Text {
-                            horizontal-stretch: 1;
-                            text: DesignerSourceDialogState.test-text;
-                            color: DesignerSourceDialogState.test-state == 2
-                                ? Theme.success
-                                : (DesignerSourceDialogState.test-state == 3 ? Theme.danger : Theme.muted);
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                            accessible-role: text;
-                        }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: DesignerSourceDialogState.test-text;
+                        color: DesignerSourceDialogState.test-state == 2
+                            ? Theme.success
+                            : (DesignerSourceDialogState.test-state == 3 ? Theme.danger : Theme.muted);
+                        font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        accessible-role: text;
                     }
                 }
             }

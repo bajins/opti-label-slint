@@ -15,6 +15,8 @@ export struct DesignerLayerItem {
     index: int,
     // 行显示名（标题 → 类型名 → 「组件」）。
     label: string,
+    // 模型原始标题（改名预填，空标题为空串）。
+    title: string,
     // 中文类型名。
     kind: string,
     // 类型图标（单字符）。
@@ -72,8 +74,8 @@ component DesignerLayerRowView inherits Rectangle {
 
     // 是否处于行内改名。
     property <bool> editing: false;
-    // 改名草稿文本。
-    property <string> draft: root.entry.label;
+    // 改名草稿文本（预填原始标题，对齐源 `model.getTitle()`）。
+    property <string> draft: root.entry.title;
     // 拖拽源位次（-1 空闲）。
     property <int> drag-source: -1;
     // 按下时的内容坐标 y。
@@ -85,14 +87,14 @@ component DesignerLayerRowView inherits Rectangle {
 
     changed entry => {
         if (!root.editing) {
-            root.draft = root.entry.label;
+            root.draft = root.entry.title;
         }
     }
 
     // 进入行内改名（同一时间仅允许一行编辑，输入框创建后立即取得焦点）。
     function begin-edit() {
         if (root.interactive && !root.editing) {
-            root.draft = root.entry.label;
+            root.draft = root.entry.title;
             root.editing = true;
         }
     }
@@ -108,12 +110,14 @@ component DesignerLayerRowView inherits Rectangle {
     // 取消改名：丢弃草稿并恢复原显示名。
     function cancel-rename() {
         root.editing = false;
-        root.draft = root.entry.label;
+        root.draft = root.entry.title;
     }
 
     height: 28px;
     background: root.entry.selected ? Theme.primary.with-alpha(0.12) : (row-touch.has-hover && root.interactive ? Theme.surface : transparent);
     border-radius: Theme.designer-radius-md;
+    border-width: row-focus.has-focus && root.interactive ? 2px : 0px;
+    border-color: Theme.primary;
     forward-focus: row-focus;
     accessible-role: list-item;
     accessible-label: root.entry.kind == "" ? root.entry.label : root.entry.label + " " + root.entry.kind;
@@ -148,7 +152,7 @@ component DesignerLayerRowView inherits Rectangle {
             } else if (ev.kind == PointerEventKind.up) {
                 if (root.dragging) {
                     root.drag-released(root.position, (root.position * 29) * 1px + row-touch.mouse-y);
-                } else if (root.interactive) {
+                } else if (root.interactive && !root.editing) {
                     row-focus.focus();
                     root.selected(root.entry.index);
                 }
@@ -166,10 +170,22 @@ component DesignerLayerRowView inherits Rectangle {
         }
     }
 
-    // 行焦点停靠点：点击/眼睛操作时将焦点从改名输入移出（触发失焦提交）。
+    // 行焦点停靠点：点击/眼睛操作时将焦点从改名输入移出（触发失焦提交）；
+    // Space/Enter 选中组件，VIEW 模式禁用不可聚焦。
     row-focus := FocusScope {
         width: 0;
         height: 0;
+        enabled: root.interactive;
+
+        key-pressed(ev) => {
+            if (ev.text == Key.Space || ev.text == Key.Return) {
+                if (root.interactive && !root.editing) {
+                    root.selected(root.entry.index);
+                }
+                return accept;
+            }
+            return reject;
+        }
     }
 
     HorizontalLayout {
@@ -387,10 +403,18 @@ export component DesignerLayerPane inherits Rectangle {
         paper-header := Rectangle {
             height: root.header-height;
             background: paper-touch.has-hover ? Theme.surface : transparent;
+            border-radius: Theme.designer-radius-sm;
+            border-width: paper-focus.has-focus && DesignerPaneState.editable ? 2px : 0px;
+            border-color: Theme.primary;
+            opacity: DesignerPaneState.editable ? 1 : 0.5;
+            forward-focus: paper-focus;
             accessible-role: button;
             accessible-label: DesignerLayerState.paper-title;
+            accessible-enabled: DesignerPaneState.editable;
             accessible-action-default => {
-                DesignerLayerState.toggle-collapsed();
+                if (DesignerPaneState.editable) {
+                    DesignerLayerState.toggle-collapsed();
+                }
             }
 
             Text {
@@ -422,6 +446,7 @@ export component DesignerLayerPane inherits Rectangle {
             paper-touch := TouchArea {
                 width: 100%;
                 height: 100%;
+                enabled: DesignerPaneState.editable;
                 mouse-cursor: pointer;
                 clicked => {
                     paper-focus.focus();
@@ -432,6 +457,17 @@ export component DesignerLayerPane inherits Rectangle {
             paper-focus := FocusScope {
                 width: 0;
                 height: 0;
+                enabled: DesignerPaneState.editable;
+
+                key-pressed(ev) => {
+                    if (ev.text == Key.Space || ev.text == Key.Return) {
+                        if (DesignerPaneState.editable) {
+                            DesignerLayerState.toggle-collapsed();
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
             }
         }
 

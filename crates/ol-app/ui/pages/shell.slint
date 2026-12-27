@@ -21,6 +21,12 @@ import { AboutDialog } from "../dialogs/about_dialog.slint";
 import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
 import { OcrLogDetailDialog } from "../dialogs/ocr_log_detail_dialog.slint";
 import { PrinterTplCreateDialog } from "../dialogs/printer_tpl_create_dialog.slint";
+import { DesignerSourceDialog, DesignerSourceDialogState } from "../dialogs/designer_source_dialog.slint";
+import { DesignerDatasetDialog, DesignerDatasetDialogState } from "../dialogs/designer_dataset_dialog.slint";
+import { DesignerFieldDialog, DesignerFieldDialogState } from "../dialogs/designer_field_dialog.slint";
+import { DesignerQueryParamDialog, DesignerQueryParamDialogState } from "../dialogs/designer_query_param_dialog.slint";
+import { DesignerVariableDialog, DesignerVariableDialogState } from "../dialogs/designer_variable_dialog.slint";
+import { DesignerImportDialog, DesignerImportDialogState } from "../dialogs/designer_import_dialog.slint";
 import { PrinterTplFileDialog } from "../dialogs/printer_tpl_file_dialog.slint";
 import { PrinterTplPrintDialog } from "../dialogs/printer_tpl_print_dialog.slint";
 import { LabelTplPage } from "label_tpl.slint";
@@ -1020,6 +1026,23 @@ export component Shell inherits Rectangle {
             close => {
                 root.diagnostics-visible = false;
             }
+        }
+
+        // 设计器对话框模态层：位于通用弹窗宿主之下、页面内容之上，覆盖整个内容区
+        // （含设计器宿主工具栏与侧栏），对齐源窗口模态；消息弹窗仍可叠加其上。
+        if (DesignerSourceDialogState.visible || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
+            || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible || DesignerImportDialogState.visible) : Rectangle {
+            y: root.fullscreen ? 0px : 40px;
+            width: 100%;
+            height: root.fullscreen ? root.height : root.height - 40px;
+            background: transparent;
+
+            if DesignerSourceDialogState.visible : DesignerSourceDialog { }
+            if DesignerDatasetDialogState.visible : DesignerDatasetDialog { }
+            if DesignerFieldDialogState.visible : DesignerFieldDialog { }
+            if DesignerQueryParamDialogState.visible : DesignerQueryParamDialog { }
+            if DesignerVariableDialogState.visible : DesignerVariableDialog { }
+            if DesignerImportDialogState.visible : DesignerImportDialog { }
         }
 
         // 通用弹窗宿主：位于内容区最上层（非全屏时避开 40px 顶栏，HeaderBar ✕ 仍可点击；

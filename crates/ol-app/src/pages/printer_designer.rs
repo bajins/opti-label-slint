@@ -15,10 +15,13 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
+use std::fs;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
@@ -27,8 +30,8 @@ use ol_core::print::model::{PanelDataset, PrintModel};
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::render_preview_with_background;
 use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
-    VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    Timer, TimerMode, VecModel,
 };
 use tracing::warn;
 
@@ -59,6 +62,7 @@ use crate::designer::status;
 use crate::designer::view::{self, CanvasLayout};
 use crate::dialog::MessageSpec;
 use crate::pages::StartupController;
+use crate::shell;
 use crate::toast::ToastKind;
 
 /// 打印模板详情的设计器会话：来源模板（保存/放弃状态机在后续任务消费）与只读标记。
@@ -157,8 +161,8 @@ struct DialogSessions {
     dataset: Option<DatasetSession>,
     /// 字段弹窗。
     field: Option<FieldSession>,
-    /// 查询参数弹窗编辑目标（外层 `None` 表示未打开）。
-    query_param: Option<Option<usize>>,
+    /// 查询参数弹窗是否打开（源数据页仅新增入口，不编辑既有参数）。
+    query_param: bool,
     /// 自定义变量弹窗编辑目标（外层 `None` 表示未打开）。
     variable: Option<Option<usize>>,
     /// 批量导入弹窗。
@@ -208,8 +212,8 @@ pub struct DesignerController {
     dialogs: RefCell<DialogSessions>,
     /// 对话框异步结果令牌发号器。
     dialog_token: Cell<u64>,
-    /// 设计器内获得焦点的文本输入计数（>0 时快捷键整体让位）。
-    text_focus_count: Cell<i32>,
+    /// 设计器内获得焦点的文本/下拉输入计数（>0 时快捷键整体让位）。
+    text_focus: RefCell<panes::TextFocusCounter>,
     /// 最近一次指针位置（视口像素），用于布局变化后刷新坐标文本。
     last_pointer: Cell<Option<(f32, f32)>>,
     /// 设计器是否处于打开（详情可见）状态；关闭后忽略事件与迟到渲染。
@@ -255,7 +259,7 @@ impl DesignerController {
             fx_target: RefCell::new(None),
             dialogs: RefCell::new(DialogSessions::default()),
             dialog_token: Cell::new(0),
-            text_focus_count: Cell::new(0),
+            text_focus: RefCell::new(panes::TextFocusCounter::new()),
             last_pointer: Cell::new(None),
             open: Cell::new(false),
             render_token: Cell::new(0),
@@ -420,20 +424,25 @@ impl DesignerController {
         }
     }
 
-    /// 文本输入焦点计数：获得 +1、失去 -1，>0 时设计器快捷键整体让位。
+    /// 文本/下拉输入焦点计数：获得 +1、失去 -1，>0 时设计器快捷键整体让位。
     ///
     /// 形参 `focused`：true 获得焦点、false 失去焦点。
     fn note_text_focus(&self, focused: bool) {
-        let next = self.text_focus_count.get() + if focused { 1 } else { -1 };
-        let next = next.max(0);
-        self.text_focus_count.set(next);
-        self.with_global(|global| global.set_text_input_focused(next > 0));
+        let active = self.text_focus.borrow_mut().apply(focused);
+        self.with_global(|global| global.set_text_input_focused(active));
     }
 
-    /// 重置文本输入焦点计数（选中变化/文档切换后焦点已被重建的编辑器清理）。
+    /// 重置文本/下拉输入焦点计数（选中变化/文档切换/弹窗打开后清理）。
     fn reset_text_focus(&self) {
-        self.text_focus_count.set(0);
+        self.text_focus.borrow_mut().reset();
         self.with_global(|global| global.set_text_input_focused(false));
+    }
+
+    /// 请求设计器根 FocusScope 归还焦点（对话框关闭后递增 `focus-request`）。
+    fn request_designer_focus(&self) {
+        self.with_global(|global| {
+            global.set_focus_request(global.get_focus_request().wrapping_add(1));
+        });
     }
 
     /// 在通知栏展示业务/内部错误。
@@ -951,6 +960,7 @@ impl DesignerController {
             .map(|item| DesignerLayerItem {
                 index: item.index as i32,
                 label: item.label.into(),
+                title: item.title.into(),
                 kind: item.kind.into(),
                 glyph: item.glyph.into(),
                 printable: item.printable,
@@ -1027,8 +1037,8 @@ impl DesignerController {
                     editor: row.editor.code(),
                     value: row.value.clone().into(),
                     checked: row.checked,
-                    selected: row.selected,
                     editable: row.editable,
+                    combo_editable: row.combo_editable,
                     description: row.description.clone().into(),
                     expression: row.expression,
                     image_file: row.image_file,
@@ -1196,15 +1206,14 @@ impl DesignerController {
         else {
             return;
         };
-        let bytes = match std::fs::read(&path) {
+        let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.toast_warning(format!("图片读取失败：{error}"));
                 return;
             }
         };
-        use base64::Engine;
-        let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let base64 = BASE64_STANDARD.encode(bytes);
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -1239,6 +1248,7 @@ impl DesignerController {
             key: key.to_owned(),
             caret: caret.max(0) as usize,
         });
+        let active = panes::fx_active_groups(titles.len(), &rows);
         self.with_window(|window| {
             let state = window.global::<DesignerFxState>();
             state.set_visible(true);
@@ -1247,8 +1257,9 @@ impl DesignerController {
                 titles
                     .into_iter()
                     .map(Into::into)
-                    .collect::<Vec<slint::SharedString>>(),
+                    .collect::<Vec<SharedString>>(),
             )));
+            state.set_group_active(ModelRc::new(VecModel::from(active)));
             state.set_rows(ModelRc::new(VecModel::from(
                 rows.into_iter()
                     .map(|row| DesignerFxRow {
@@ -1265,13 +1276,17 @@ impl DesignerController {
     ///
     /// 形参 `keyword`：搜索关键字。
     fn fx_search_changed(&self, keyword: &str) {
-        let rows = {
+        let (group_count, rows) = {
             let ctx = self.ctx.borrow();
-            panes::fx_rows(ctx.doc(), keyword)
+            let titles = panes::fx_group_titles(ctx.doc());
+            let rows = panes::fx_rows(ctx.doc(), keyword);
+            (titles.len(), rows)
         };
+        let active = panes::fx_active_groups(group_count, &rows);
         self.with_window(|window| {
             let state = window.global::<DesignerFxState>();
             state.set_search(keyword.into());
+            state.set_group_active(ModelRc::new(VecModel::from(active)));
             state.set_rows(ModelRc::new(VecModel::from(
                 rows.into_iter()
                     .map(|row| DesignerFxRow {
@@ -1326,7 +1341,7 @@ impl DesignerController {
         let Some(weak) = self.self_weak.get().cloned() else {
             return;
         };
-        crate::shell::open_message(
+        shell::open_message(
             &host,
             spec,
             Some(Box::new(move |_controller| {
@@ -1364,7 +1379,7 @@ impl DesignerController {
         dialogs.source.is_some()
             || dialogs.dataset.is_some()
             || dialogs.field.is_some()
-            || dialogs.query_param.is_some()
+            || dialogs.query_param
             || dialogs.variable.is_some()
             || dialogs.import
     }
@@ -1477,9 +1492,6 @@ impl DesignerController {
                 k if k == panes::DataRowKind::Dataset.code() => {
                     self.open_dataset_dialog(source.max(0) as usize, Some(dataset.max(0) as usize));
                 }
-                k if k == panes::DataRowKind::QueryParam.code() => {
-                    self.open_query_param_dialog(Some(index.max(0) as usize));
-                }
                 k if k == panes::DataRowKind::Variable.code() => {
                     self.open_variable_dialog(Some(index.max(0) as usize));
                 }
@@ -1524,24 +1536,14 @@ impl DesignerController {
         }
         if action == panes::DATA_ACTION_ADD {
             match kind {
-                k if k == panes::DataRowKind::SourceCaption.code()
-                    || k == panes::DataRowKind::AddDataset.code() =>
-                {
+                k if k == panes::DataRowKind::SourceCaption.code() => {
                     self.open_dataset_dialog(source.max(0) as usize, None);
-                }
-                k if k == panes::DataRowKind::FieldAdd.code() => {
-                    self.open_field_dialog_document(
-                        source.max(0) as usize,
-                        dataset.max(0) as usize,
-                        index.max(0) == 1,
-                        None,
-                    );
                 }
                 k if k == panes::DataRowKind::AddSource.code() => {
                     self.open_source_dialog(None);
                 }
                 k if k == panes::DataRowKind::AddQueryParam.code() => {
-                    self.open_query_param_dialog(None);
+                    self.open_query_param_dialog();
                 }
                 k if k == panes::DataRowKind::AddVariable.code() => {
                     self.open_variable_dialog(None);
@@ -1553,6 +1555,21 @@ impl DesignerController {
         if action == panes::DATA_ACTION_IMPORT {
             self.open_import_dialog();
         }
+    }
+
+    /// 数据面板字段新增链接：按显式 calc 打开普通/计算字段弹窗。
+    ///
+    /// 形参 `source`：数据源下标（Slint int）；
+    /// 形参 `dataset`：数据集下标（Slint int）；
+    /// 形参 `calc`：是否计算字段。
+    fn data_add_field(&self, source: i32, dataset: i32, calc: bool) {
+        if !self.editable() {
+            return;
+        }
+        let Some(request) = panes::field_add_request(source, dataset, calc) else {
+            return;
+        };
+        self.open_field_dialog_document(request.source, request.dataset, request.calc, None);
     }
 
     /// 双击数据行插入字段引用。
@@ -1803,6 +1820,7 @@ impl DesignerController {
                 .set_visible(false);
         });
         self.dialogs.borrow_mut().source = None;
+        self.request_designer_focus();
     }
 
     /// 由当前会话与弹窗控件读出数据源表单。
@@ -2048,6 +2066,8 @@ impl DesignerController {
         let mut dialogs = self.dialogs.borrow_mut();
         dialogs.dataset = None;
         dialogs.field = None;
+        drop(dialogs);
+        self.request_designer_focus();
     }
 
     /// 把数据集草稿字段同步到弹窗行模型。
@@ -2305,16 +2325,6 @@ impl DesignerController {
         });
     }
 
-    /// 关闭字段弹窗。
-    fn close_field_dialog(&self) {
-        self.with_window(|window| {
-            window
-                .global::<DesignerFieldDialogState>()
-                .set_visible(false);
-        });
-        self.dialogs.borrow_mut().field = None;
-    }
-
     /// 设置字段弹窗错误文本。
     ///
     /// 形参 `text`：错误文本。
@@ -2415,6 +2425,7 @@ impl DesignerController {
                 index,
             } => {
                 self.close_field_dialog_visible();
+                self.request_designer_focus();
                 let result = {
                     let mut ctx = self.ctx.borrow_mut();
                     panes::apply_field_form(&mut ctx, source, dataset, index, calc, field)
@@ -2439,24 +2450,10 @@ impl DesignerController {
 
     // ==================== 对话框：查询参数 ====================
 
-    /// 打开查询参数弹窗。
-    ///
-    /// 形参 `target`：既有参数下标（`None` 为新增）。
-    fn open_query_param_dialog(&self, target: Option<usize>) {
+    /// 打开查询参数弹窗（源数据页仅新增入口）。
+    fn open_query_param_dialog(&self) {
         self.reset_text_focus();
-        let form = {
-            let ctx = self.ctx.borrow();
-            target
-                .and_then(|index| {
-                    ctx.doc()
-                        .panel
-                        .query_param_list
-                        .as_deref()
-                        .and_then(|params| params.get(index))
-                })
-                .map(QueryParamForm::from_param)
-                .unwrap_or_default()
-        };
+        let form = QueryParamForm::default();
         let type_index = form
             .param_type
             .as_deref()
@@ -2466,29 +2463,24 @@ impl DesignerController {
                     .position(|candidate| *candidate == current)
             })
             .unwrap_or(0) as i32;
-        let title = if target.is_some() {
-            "编辑查询参数"
-        } else {
-            "新增查询参数"
-        };
         self.with_window(|window| {
             let state = window.global::<DesignerQueryParamDialogState>();
             state.set_visible(true);
-            state.set_title(title.into());
+            state.set_title("新增查询参数".into());
             state.set_param_id(form.id.clone().into());
             state.set_name(form.name.clone().into());
             state.set_type_index(type_index);
             state.set_default_value(form.default_value.clone().into());
             state.set_error_text(String::new().into());
         });
-        self.dialogs.borrow_mut().query_param = Some(target);
+        self.dialogs.borrow_mut().query_param = true;
     }
 
     /// 提交查询参数表单。
     fn query_param_submit(&self) {
-        let Some(target) = self.dialogs.borrow_mut().query_param.take() else {
+        if !self.dialogs.borrow_mut().query_param {
             return;
-        };
+        }
         let form = self
             .with_window(|window| {
                 let state = window.global::<DesignerQueryParamDialogState>();
@@ -2509,34 +2501,30 @@ impl DesignerController {
                 .as_deref()
                 .unwrap_or_default()
                 .iter()
-                .enumerate()
-                .filter(|(index, _)| Some(*index) != target)
-                .filter_map(|(_, param)| param.id.clone())
+                .filter_map(|param| param.id.clone())
                 .collect()
         };
         let errors = form.validate(Some(&existing));
         if !errors.is_empty() {
-            self.dialogs.borrow_mut().query_param = Some(target);
             self.set_query_param_error(&errors.join("；"));
             return;
         }
         let result = {
             let mut ctx = self.ctx.borrow_mut();
-            panes::apply_query_param_form(&mut ctx, target, &form)
+            panes::apply_query_param_form(&mut ctx, None, &form)
         };
         match result {
             Ok(changed) => {
+                self.dialogs.borrow_mut().query_param = false;
                 self.close_query_param_dialog_visible();
+                self.request_designer_focus();
                 if changed {
                     self.after_document_change();
                 } else {
                     self.sync_panels();
                 }
             }
-            Err(error) => {
-                self.dialogs.borrow_mut().query_param = Some(target);
-                self.set_query_param_error(&error.to_string());
-            }
+            Err(error) => self.set_query_param_error(&error.to_string()),
         }
     }
 
@@ -2680,6 +2668,7 @@ impl DesignerController {
         match result {
             Ok(changed) => {
                 self.close_variable_dialog_visible();
+                self.request_designer_focus();
                 if changed {
                     self.after_document_change();
                 } else {
@@ -2762,6 +2751,7 @@ impl DesignerController {
                     );
                 }
                 self.close_import_dialog_visible();
+                self.request_designer_focus();
                 if accepted.is_empty() {
                     self.sync_panels();
                 } else {
@@ -2791,24 +2781,31 @@ impl DesignerController {
     /// 关闭查询参数弹窗并清空会话。
     fn close_query_param_dialog(&self) {
         self.close_query_param_dialog_visible();
-        self.dialogs.borrow_mut().query_param = None;
+        self.dialogs.borrow_mut().query_param = false;
+        self.request_designer_focus();
     }
 
     /// 关闭自定义变量弹窗并清空会话。
     fn close_variable_dialog(&self) {
         self.close_variable_dialog_visible();
         self.dialogs.borrow_mut().variable = None;
+        self.request_designer_focus();
     }
 
     /// 关闭批量导入弹窗并清空会话。
     fn close_import_dialog(&self) {
         self.close_import_dialog_visible();
+        self.request_designer_focus();
     }
 
-    /// 关闭字段弹窗（取消）：清空会话并隐藏控件。
+    /// 关闭字段弹窗（取消）：清空会话并隐藏控件；数据集弹窗仍在时由其归还触发按钮焦点。
     fn field_cancel(&self) {
+        let dataset_open = self.dialogs.borrow().dataset.is_some();
         self.dialogs.borrow_mut().field = None;
         self.close_field_dialog_visible();
+        if !dataset_open {
+            self.request_designer_focus();
+        }
     }
 
     /// 设计器级对话框令牌发号（连接测试超时使迟到结果失效）。
@@ -2973,7 +2970,6 @@ impl DesignerController {
     fn sync_all(&self, global: &DesignerPaneState) {
         self.sync_layout(global);
         self.sync_overlay(global);
-        self.sync_layers(global);
         self.sync_status(global);
         global.set_editable(self.editable());
         self.sync_panels();
@@ -2991,7 +2987,7 @@ impl DesignerController {
 
     /// 同步图层行。
     fn sync_layers_ui(&self) {
-        self.with_global(|global| self.sync_layers(global));
+        self.sync_layer_pane();
     }
 
     /// 同步状态栏文本（缩放/坐标/选中信息）。
@@ -3143,13 +3139,6 @@ impl DesignerController {
         } else {
             global.set_paper_handle_visible(false);
         }
-    }
-
-    /// 图层行同步实现：委托图层视图模型（纸张头 + 组件倒序行）。
-    ///
-    /// 形参 `_global`：设计器 Slint 全局（图层行经独立全局同步，保留签名便于调用点统一）。
-    fn sync_layers(&self, _global: &DesignerPaneState) {
-        self.sync_layer_pane();
     }
 
     /// 状态栏文本同步实现。
@@ -3564,6 +3553,14 @@ fn bind_pane_globals(window: &AppWindow, weak: Weak<DesignerController>) {
         data_state.on_row_activated(move |kind, source, dataset, index, calc| {
             if let Some(controller) = weak.upgrade() {
                 controller.data_row_activated(kind, source, dataset, index, calc);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        data_state.on_add_field(move |source, dataset, calc| {
+            if let Some(controller) = weak.upgrade() {
+                controller.data_add_field(source, dataset, calc);
             }
         });
     }
