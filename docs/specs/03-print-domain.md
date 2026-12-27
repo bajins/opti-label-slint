@@ -230,7 +230,7 @@ WebSocket `/ws/print`：入站 `{"action":"..."}`（非 JSON/无 action 忽略�
 
 **保存校验**：纸张宽高>0；仅允许 1 个 table（后续报"模板只允许一个动态表格"）；`inTable` 或 codeText 含 `$T{` 的组件必须存在 table 且矩形完全在 table 内（含边界），否则"组件「x」…但模板没有表格/必须完全位于表格内"。错误 record(model, message)。
 
-**序列化 round-trip**：PrinterTpl `{name,engineType,paperWidth,paperHeight,templateContent}`；加载：templateContent JSON→PrintPanel，首个 `paper` 置 paperModel，其余入 models；旧词 `rect→box`、`roundedRect→circleRectangle` 迁移；保存：深拷贝 panel，paperWidth/Height 取纸模型（空→60/50），modelList=[paper]+models，重赋 zIndex=i+1，templateContent=JSON(panel)；paperWidth/paperHeight 同步写模板。设计器打印：PrintDialog（Chrome 式，左参数 300px：打印机+打印设置+取值；右预览 544×420，DPI 96，防抖 300ms，PdfPreviewRenderer.renderFirstPage(renderPanel,datas,96)；「打印」校验→取数→回调写回 PrintAttribute→提交 PrintRequest(jsonData=renderPanel JSON, printDatas)）。
+**序列化 round-trip**：PrinterTpl `{name,engineType,paperWidth,paperHeight,templateContent}`；加载：templateContent JSON→PrintPanel，首个 `paper` 置 paperModel，其余入 models；旧词 `rect→box`、`roundedRect→circleRectangle` 迁移；保存：深拷贝 panel，paperWidth/Height 取纸模型（空→60/50），modelList=[paper]+models，重赋 zIndex=i+1，templateContent=JSON(panel)；paperWidth/paperHeight 同步写模板。设计器打印：PrintDialog（Chrome 式，左参数 300px：打印机+打印设置+取值；右预览 544×420，DPI 96，防抖 300ms，PdfPreviewRenderer.renderFirstPage(renderPanel,datas,96)，预览注入固定系统参数 `currentPage=1,totalPage=1,Date,Time,Datetime`；「打印」校验→取数→EDIT 回调写回 PrintAttribute（VIEW 只读不写回）→构造 PrintRequest(printServiceName=打印机, tempDataByte=renderPanel JSON 字节, printDatas，不设 prtToolType)→直调 OPTI_LABEL 队列（TEMPLATE/VECTOR/contentToPdf=true/"json"/默认上下文/taskId/无回调，不经 PrintDispatcher））。
 
 ## 12. 打印机发现（P/discovery/）
 

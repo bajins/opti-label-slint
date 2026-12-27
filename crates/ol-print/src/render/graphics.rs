@@ -15,6 +15,7 @@ use ol_core::javacompat::floatdec::DEFAULT_DIV_SCALE;
 use ol_core::javacompat::floatdec::add;
 use ol_core::javacompat::floatdec::div;
 use ol_core::javacompat::floatdec::sub;
+use ol_core::print::context::InstructionEnv;
 use ol_core::print::model::PrintModel;
 use ol_core::print::plan::decide_draw_header;
 use ol_core::print::plan::parse_float_safely;
@@ -24,7 +25,7 @@ use tracing::warn;
 use crate::fonts::FontRegistry;
 use crate::render::groups::group_graphics;
 use crate::render::ops::LabelEmitMode;
-use crate::render::ops::emit_label;
+use crate::render::ops::emit_label_with_env;
 use crate::render::plan::CoordinateMode;
 use crate::render::plan::PagePlan;
 use crate::render::plan::RenderInput;
@@ -266,6 +267,24 @@ pub fn build_plan_graphics(
     input: &RenderInput,
     fonts: &FontRegistry,
 ) -> Result<RenderPlan, AppError> {
+    build_plan_graphics_with_env(input, fonts, &InstructionEnv::default())
+}
+
+/// 构建 Graphics 坐标模式的渲染计划（指定指令环境）。
+///
+/// 分页规则见 [`paginate_graphics`]；每页按 [`emit_label_with_env`] 依次装配标签分段的
+/// 绘制项，页上下文（物理页序号与总页数）用于 `$P{currentPage}`/`$P{totalPage}` 数据绑定。
+///
+/// 形参 `input`：渲染输入（模板、数据、上下文与页面尺寸）；
+/// 形参 `fonts`：字体注册表（文本排版与条码码文字度量）；
+/// 形参 `env`：指令生成环境（系统参数覆盖与日期内置变量）。
+///
+/// 返回：坐标模式为 [`CoordinateMode::Graphics`]、页面尺寸为毫米乘系数的渲染计划。
+pub fn build_plan_graphics_with_env(
+    input: &RenderInput,
+    fonts: &FontRegistry,
+    env: &InstructionEnv,
+) -> Result<RenderPlan, AppError> {
     let pages = paginate_graphics(input);
     let total_pages = pages.len();
     let mut planned = Vec::with_capacity(total_pages);
@@ -276,7 +295,7 @@ pub fn build_plan_graphics(
         };
         let mut items = Vec::new();
         for label in labels {
-            items.extend(emit_label(input, label, mode, fonts)?);
+            items.extend(emit_label_with_env(input, label, mode, fonts, env)?);
         }
         planned.push(PagePlan { items, rotation: 0 });
     }

@@ -37,9 +37,9 @@ mod platform {
         GetDeviceCaps, HDC, LOGPIXELSX, LOGPIXELSY, SRCCOPY, StretchDIBits,
     };
     use windows::Win32::Graphics::Printing::{
-        ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumPrintersW, OpenPrinterW,
-        PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
-        StartDocPrinterW, StartPagePrinter, WritePrinter,
+        ClosePrinter, DOC_INFO_1W, EndDocPrinter, EndPagePrinter, EnumPrintersW,
+        GetDefaultPrinterW, OpenPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
+        PRINTER_HANDLE, PRINTER_INFO_2W, StartDocPrinterW, StartPagePrinter, WritePrinter,
     };
     use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
     use windows::core::{Error, PCWSTR, PWSTR};
@@ -138,6 +138,33 @@ mod platform {
         }
     }
 
+    /// 查询系统默认打印机名称（`GetDefaultPrinterW` 两次调用）。
+    ///
+    /// 首次以空缓冲区取所需字符数（含结尾 NUL），再按需求分配缓冲区读取名称；
+    /// 失败、无默认打印机或名称非法 UTF-16 时返回 `None`（端口语义，不向上报错）。
+    pub fn default_printer_name() -> Option<String> {
+        let mut needed = 0u32;
+        // SAFETY: 空缓冲区是 Win32 规定的探测用法；needed 是有效输出参数。
+        let probe = unsafe { GetDefaultPrinterW(None, &mut needed) };
+        if !probe.as_bool() && needed == 0 {
+            return None;
+        }
+        if needed == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; needed as usize];
+        // SAFETY: buffer 至少 needed 个 u16；needed 为有效输入输出参数。
+        let read = unsafe { GetDefaultPrinterW(Some(PWSTR(buffer.as_mut_ptr())), &mut needed) };
+        if !read.as_bool() {
+            return None;
+        }
+        let len = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
+        Some(String::from_utf16_lossy(&buffer[..len]))
+    }
+
     /// 系统打印机枚举端口：经 Winspool 枚举本机与已连接打印机。
     pub struct WinPrinterLister;
 
@@ -145,6 +172,11 @@ mod platform {
         /// 返回系统打印机名称列表；枚举失败时记录告警并返回空列表。
         fn list_printer_names(&self) -> Vec<String> {
             list_printer_names()
+        }
+
+        /// 返回系统默认打印机名称。
+        fn default_printer_name(&self) -> Option<String> {
+            default_printer_name()
         }
     }
 
@@ -904,6 +936,11 @@ mod platform {
         Vec::new()
     }
 
+    /// 非 Windows 平台没有系统默认打印机概念，返回 `None`。
+    pub fn default_printer_name() -> Option<String> {
+        None
+    }
+
     /// 非 Windows 平台的枚举端口实现。
     pub struct WinPrinterLister;
 
@@ -911,6 +948,11 @@ mod platform {
         /// 返回空打印机列表。
         fn list_printer_names(&self) -> Vec<String> {
             list_printer_names()
+        }
+
+        /// 返回空默认打印机。
+        fn default_printer_name(&self) -> Option<String> {
+            default_printer_name()
         }
     }
 
@@ -1218,6 +1260,12 @@ mod tests {
                 seen.insert(name.as_str()),
                 "目录端口不应返回重复名称: {name}"
             );
+        }
+        // 默认打印机查询失败由端口吞掉并返回 None；有结果时不得为空串。
+        if let Some(default) =
+            <WinPrinterLister as PrinterLister>::default_printer_name(&WinPrinterLister)
+        {
+            assert!(!default.is_empty(), "默认打印机名称不应为空串");
         }
     }
 

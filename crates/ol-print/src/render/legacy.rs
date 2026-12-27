@@ -19,6 +19,7 @@ use ol_core::javacompat::floatdec::DEFAULT_DIV_SCALE;
 use ol_core::javacompat::floatdec::add;
 use ol_core::javacompat::floatdec::div;
 use ol_core::javacompat::floatdec::sub;
+use ol_core::print::context::InstructionEnv;
 use ol_core::print::data::PrintData;
 use ol_core::print::defaults::DEFAULT_COUNT;
 use ol_core::print::defaults::DEFAULT_PAPER_HEIGHT;
@@ -33,7 +34,7 @@ use ol_core::print::plan::table_rows;
 use tracing::warn;
 
 use crate::fonts::FontRegistry;
-use crate::render::ops::emit_legacy_page;
+use crate::render::ops::emit_legacy_page_with_env;
 use crate::render::plan::BorderType;
 use crate::render::plan::CoordinateMode;
 use crate::render::plan::POINTS_PER_MM;
@@ -169,6 +170,17 @@ pub struct LegacyLayout {
 ///
 /// 返回：逐页槽位与事件；始终至少一页。
 pub fn build_legacy_layout(input: &RenderInput<'_>) -> LegacyLayout {
+    build_legacy_layout_with_env(input, &InstructionEnv::default())
+}
+
+/// 构建 LegacyPdf 布局计划（指定指令环境）。
+///
+/// 形参 `input`：渲染输入；LegacyPdf 页尺寸取自归一化后的打印属性纸宽高，
+/// `input.page_width_mm/page_height_mm` 不参与；
+/// 形参 `env`：指令生成环境（系统参数覆盖参与 `$P{}` 变量文本的系统组件归类）。
+///
+/// 返回：逐页槽位与事件；始终至少一页。
+pub fn build_legacy_layout_with_env(input: &RenderInput<'_>, env: &InstructionEnv) -> LegacyLayout {
     let panel = input.panel;
     let models = panel.model_list.as_deref().unwrap_or(&[]);
     // 源 buildContext 先补全打印属性并写回面板；Rust 侧只保留补全结果，不改写模板。
@@ -201,7 +213,7 @@ pub fn build_legacy_layout(input: &RenderInput<'_>) -> LegacyLayout {
         table_head_fix: panel.table_head_fix,
         first_page_table_head_hidden: panel.first_page_table_head_hidden,
     };
-    let groups = group_legacy(models);
+    let groups = group_legacy(models, env);
     let planner = LegacyPlanner {
         panel,
         models,
@@ -954,10 +966,11 @@ impl LegacyPlanner<'_> {
     }
 }
 
-/// 按源 `getModelListMap` 规则分组组件。
+/// 按源 `getModelListMap` 规则分组组件（指定指令环境）。
 ///
-/// 形参 `models`：模板组件列表。
-fn group_legacy(models: &[PrintModel]) -> LegacyGroups {
+/// 形参 `models`：模板组件列表；
+/// 形参 `env`：指令生成环境（系统参数覆盖决定 `$P{}` 变量文本是否归入系统组件）。
+fn group_legacy(models: &[PrintModel], env: &InstructionEnv) -> LegacyGroups {
     let mut groups = LegacyGroups::default();
     let mut table_index = None;
     let mut max_table_h = 0.0f32;
@@ -982,7 +995,7 @@ fn group_legacy(models: &[PrintModel]) -> LegacyGroups {
         if classify == "varText"
             && let Some(code_text) = model.code_text.as_deref()
             && let Some(key) = sys_param_key(code_text)
-            && is_sys_param(key)
+            && is_sys_param(key, env)
         {
             groups.sys.push(index);
             continue;
@@ -1032,11 +1045,14 @@ fn sys_param_key(code_text: &str) -> Option<&str> {
     }
 }
 
-/// 判断键是否为系统参数（源全局系统参数表默认为空；预览线程覆盖不在计划输入内）。
+/// 判断键是否为系统参数：源以线程级系统参数覆盖（预览注入）判断非空值。
 ///
-/// 形参 `key`：`$P{}` 中的键名。
-fn is_sys_param(_key: &str) -> bool {
-    false
+/// 形参 `key`：`$P{}` 中的键名；
+/// 形参 `env`：指令生成环境（系统参数覆盖）。
+fn is_sys_param(key: &str, env: &InstructionEnv) -> bool {
+    env.sys_params
+        .get(key)
+        .is_some_and(|value| !value.is_empty())
 }
 
 /// 是否需要预计算总页数（源 `isNeedTotalPageByMpu`）。
@@ -1245,11 +1261,30 @@ pub fn build_plan_legacy(
     input: &RenderInput<'_>,
     fonts: &FontRegistry,
 ) -> Result<RenderPlan, AppError> {
-    let layout = build_legacy_layout(input);
+    build_plan_legacy_with_env(input, fonts, &InstructionEnv::default())
+}
+
+/// 构建 LegacyPdf 坐标模式的渲染计划（指定指令环境）。
+///
+/// 分页规则见 [`build_legacy_layout_with_env`]；每页按 [`emit_legacy_page_with_env`]
+/// 装配槽位事件与 footer 固定叠层的绘制项（`fixed_overlays` 落在第 1 页页末）。
+///
+/// 形参 `input`：渲染输入（模板、数据与上下文）；
+/// 形参 `fonts`：字体注册表（文本排版与条码码文字度量）；
+/// 形参 `env`：指令生成环境（系统参数覆盖与日期内置变量）。
+///
+/// 返回：坐标模式为 [`CoordinateMode::LegacyPdf`]、页面尺寸为打印属性纸宽高乘毫米系数的
+/// 渲染计划。
+pub fn build_plan_legacy_with_env(
+    input: &RenderInput<'_>,
+    fonts: &FontRegistry,
+    env: &InstructionEnv,
+) -> Result<RenderPlan, AppError> {
+    let layout = build_legacy_layout_with_env(input, env);
     let mut pages = Vec::with_capacity(layout.pages.len());
     for page in &layout.pages {
         pages.push(PagePlan {
-            items: emit_legacy_page(input, page, fonts)?,
+            items: emit_legacy_page_with_env(input, page, fonts, env)?,
             rotation: layout.rotation,
         });
     }
@@ -1265,11 +1300,12 @@ pub fn build_plan_legacy(
 mod tests {
     use super::{
         LegacyComponentLayout, LegacyComponentRole, LegacyEvent, LegacyLayout, LegacySlotLayout,
-        LegacyTableRectKind, LegacyTableRectLayout, build_legacy_layout, build_plan_legacy,
+        LegacyTableRectKind, LegacyTableRectLayout, build_legacy_layout,
+        build_legacy_layout_with_env, build_plan_legacy, build_plan_legacy_with_env,
     };
     use crate::fonts::{FontConfig, FontRegistry};
     use crate::render::plan::{CoordinateMode, POINTS_PER_MM, RenderInput};
-    use ol_core::print::context::PdfPrintContext;
+    use ol_core::print::context::{InstructionEnv, PdfPrintContext};
     use ol_core::print::data::PrintData;
     use ol_core::print::model::{ModelParameter, PrintAttribute, PrintModel, PrintPanel};
     use ol_core::print::plan::BorderType;
@@ -2345,5 +2381,77 @@ mod tests {
         let first = layout_for(&panel, &datas);
         let second = layout_for(&panel, &datas);
         assert_eq!(first, second);
+    }
+
+    /// 收集布局中全部组件事件的角色。
+    ///
+    /// 形参 `layout`：LegacyPdf 布局计划。
+    fn roles(layout: &LegacyLayout) -> Vec<LegacyComponentRole> {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.slots)
+            .flat_map(|slot| &slot.events)
+            .filter_map(|event| match event {
+                LegacyEvent::Component(component) => Some(component.role),
+                LegacyEvent::TableRect(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn should_classify_sys_var_text_only_with_non_empty_sys_params() {
+        // 源 `getModelListMap` 仅在系统参数覆盖命中非空值时才把 `$P{}` 变量文本归入系统组件；
+        // 普通打印（空覆盖）保持普通 header 组件。
+        let mut panel = minimal_panel();
+        panel.model_list = Some(vec![PrintModel {
+            classify: Some("varText".to_owned()),
+            code_text: Some("$P{currentPage}".to_owned()),
+            left: 10,
+            top: 10,
+            width: 20,
+            height: 10,
+            ..PrintModel::default()
+        }]);
+        let ctx = PdfPrintContext::create_default();
+        let input = RenderInput {
+            panel: &panel,
+            datas: &[],
+            ctx: &ctx,
+            page_width_mm: 210.0,
+            page_height_mm: 297.0,
+        };
+        let default_layout = build_legacy_layout(&input);
+        assert!(
+            roles(&default_layout)
+                .iter()
+                .all(|role| *role != LegacyComponentRole::Sys),
+            "空系统参数覆盖不得把变量文本归入系统组件"
+        );
+
+        // 空白值按源 `StringUtils.isEmpty` 视为未命中。
+        let mut blank = InstructionEnv::default();
+        blank
+            .sys_params
+            .insert("currentPage".to_owned(), String::new());
+        let blank_layout = build_legacy_layout_with_env(&input, &blank);
+        assert!(
+            roles(&blank_layout)
+                .iter()
+                .all(|role| *role != LegacyComponentRole::Sys)
+        );
+
+        let mut env = InstructionEnv::default();
+        env.sys_params
+            .insert("currentPage".to_owned(), "1".to_owned());
+        let layout = build_legacy_layout_with_env(&input, &env);
+        assert!(
+            roles(&layout).contains(&LegacyComponentRole::Sys),
+            "预览注入 currentPage 后变量文本应归入系统组件"
+        );
+
+        // 计划环境同样可传入并生成完整 plan（预览入口使用该分支）。
+        let plan = build_plan_legacy_with_env(&input, &empty_fonts(), &env).expect("计划应成功");
+        assert_eq!(plan.pages.len(), 1);
     }
 }

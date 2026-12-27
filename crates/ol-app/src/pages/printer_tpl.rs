@@ -28,11 +28,12 @@ use ol_core::print::data::PrintData;
 use ol_core::print::validate::ValidationError;
 use ol_core::service::printer_tpl::{PrinterTplDraft, PrinterTplService};
 use ol_print::engine::{ContentValue, PrintRequest};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::app::{
-    AppWindow, ComboItem as SlintComboItem, PrinterTplCreateState, PrinterTplFileState,
-    PrinterTplPageState, PrinterTplPrintState, TableCell, TableColumn, TableRow,
+    AppWindow, ComboItem as SlintComboItem, PrintInputRow, PrinterPrintDialogState,
+    PrinterTplCreateState, PrinterTplFileState, PrinterTplPageState, PrinterTplPrintState,
+    TableCell, TableColumn, TableRow,
 };
 use crate::designer::model::{self, DesignerDoc};
 use crate::dialog::{DialogLayer, MessageSpec};
@@ -241,6 +242,13 @@ fn row_detail_mode(action: RowAction) -> DetailMode {
         RowAction::Edit => DetailMode::Edit,
         RowAction::Copy => DetailMode::Copy,
     }
+}
+
+/// 判断详情模式打开打印弹窗时是否回写 `printAttribute`（VIEW 为只读会话打印）。
+///
+/// 形参 `mode`：当前详情模式。
+pub(crate) fn print_commits_template(mode: DetailMode) -> bool {
+    !mode.is_view()
 }
 
 /// 构造详情切换/返回确认弹窗规格（危险确认，「继续」在左，「取消」在右）。
@@ -2190,13 +2198,28 @@ fn reset_detail_deleting(controller: &Rc<StartupController>, token: u64) {
     });
 }
 
-/// 详情工具栏「打印」：设计器打印弹窗占位回调。
+/// 详情工具栏「打印」：按当前详情模式打开设计器打印弹窗。
 ///
-/// 形参 `_controller`：启动流控制器。
+/// 形参 `controller`：启动流控制器。
 ///
-/// 打印弹窗及其 VIEW 只读会话（参数不写回模板）由打印任务接入；在此之前入口保持可点
-/// 但不产生副作用。
-fn detail_print(_controller: &Rc<StartupController>) {}
+/// VIEW 为只读会话打印（确认后不回写模板），其余模式回写 `printAttribute`；
+/// 打印服务/设计器未就绪或保存、删除在途时静默忽略。
+fn detail_print(controller: &Rc<StartupController>) {
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        let designer = page.designer.borrow().clone()?;
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.saving || session.deleting {
+            return None;
+        }
+        Some((designer, session.mode))
+    })
+    .flatten();
+    let Some((designer, mode)) = info else {
+        return;
+    };
+    designer.open_print_dialog(print_commits_template(mode));
+}
 
 /// 清理新建模板弹窗会话。
 ///
@@ -2892,6 +2915,23 @@ pub fn reset_page_globals(window: &AppWindow) {
     reset_create_state(window);
     reset_file_state(window);
     reset_print_state(window);
+    reset_designer_print_state(window);
+}
+
+/// 复位设计器打印弹窗全局状态：隐藏并清空预览、错误与提交态。
+///
+/// 形参 `window`：主窗口实例，用于同步 `PrinterPrintDialogState`。
+fn reset_designer_print_state(window: &AppWindow) {
+    let state = window.global::<PrinterPrintDialogState>();
+    state.set_visible(false);
+    state.set_printer_items(ModelRc::new(VecModel::from(Vec::<SlintComboItem>::new())));
+    state.set_printer_index(-1);
+    state.set_inputs(ModelRc::new(VecModel::from(Vec::<PrintInputRow>::new())));
+    state.set_preview_image(Image::default());
+    state.set_preview_progress(false);
+    state.set_form_error("".into());
+    state.set_preview_error("".into());
+    state.set_print_busy(false);
 }
 
 #[cfg(test)]
@@ -2918,10 +2958,10 @@ mod tests {
         deep_copy_for_paste, delete_confirm, detail_delete_confirm, detail_leave_confirm,
         detail_leave_guard_spec, detail_prefill, detail_revert_confirm, detail_toolbar_state,
         detail_validation_error_spec, engine_from_index, engine_names, file_label, file_prefill,
-        parse_print_datas, prepare_detail_entry, print_dialog_title, revert_outcome,
-        row_detail_mode, row_target, rows_from_items, selected_test_printer, sort_printers,
-        table_columns, table_row, template_display_name, templates_dir, validate_create_form,
-        validate_file_form,
+        parse_print_datas, prepare_detail_entry, print_commits_template, print_dialog_title,
+        revert_outcome, row_detail_mode, row_target, rows_from_items, selected_test_printer,
+        sort_printers, table_columns, table_row, template_display_name, templates_dir,
+        validate_create_form, validate_file_form,
     };
     use crate::designer::model::{self, DesignerDoc};
     use crate::dialog::MessageVariant;
@@ -3533,6 +3573,15 @@ mod tests {
         }
         // 设计器未就绪时打印禁用（源 designerPane == null）。
         assert!(!detail_toolbar_state(DetailMode::Edit, true, false).print);
+    }
+
+    #[test]
+    fn should_write_back_print_attribute_only_outside_view_mode() {
+        // 源 `openPrintDialog(currentMode != DetailMode.VIEW)`：VIEW 只读会话打印不落模板。
+        assert!(!print_commits_template(DetailMode::View));
+        for mode in [DetailMode::Add, DetailMode::Copy, DetailMode::Edit] {
+            assert!(print_commits_template(mode), "mode={mode:?}");
+        }
     }
 
     #[test]

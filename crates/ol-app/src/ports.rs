@@ -124,6 +124,13 @@ impl FolderWatchPort for SwappableFolderWatch {
 pub trait PrinterLister: Send + Sync {
     /// 返回系统可用打印机名称列表。
     fn list_printer_names(&self) -> Vec<String>;
+
+    /// 返回系统默认打印机名称；缺失或平台不支持时返回 `None`。
+    ///
+    /// 默认实现返回 `None`，仅供不关心默认打印机的测试/占位端口使用。
+    fn default_printer_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 不返回任何打印机的空端口：供测试注入与未装配场景使用。

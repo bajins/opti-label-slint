@@ -17,14 +17,18 @@ pub mod ops;
 pub mod plan;
 
 pub use color::color_from_str;
-pub use graphics::{LabelPlan, build_plan_graphics, paginate_graphics};
+pub use graphics::{
+    LabelPlan, build_plan_graphics, build_plan_graphics_with_env, paginate_graphics,
+};
 pub use groups::{GraphicsGroups, group_graphics};
 pub use legacy::{
     LegacyComponentLayout, LegacyComponentRole, LegacyEvent, LegacyLayout, LegacyPageLayout,
     LegacySlotLayout, LegacyTableRectKind, LegacyTableRectLayout, build_legacy_layout,
-    build_plan_legacy,
+    build_legacy_layout_with_env, build_plan_legacy, build_plan_legacy_with_env,
 };
-pub use ops::{LabelEmitMode, emit_label, emit_legacy_page};
+pub use ops::{
+    LabelEmitMode, emit_label, emit_label_with_env, emit_legacy_page, emit_legacy_page_with_env,
+};
 pub use plan::{
     BorderType, CoordinateMode, DrawItem, POINTS_PER_MM, PagePlan, PathCommand, RectPt,
     RenderInput, RenderPlan, Rgba, StrokeStyle, to_points,

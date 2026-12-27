@@ -87,19 +87,20 @@ impl PrintPorts {
 pub struct PrintServices {
     /// 打印调度器（按工具类型路由 Provider）。
     pub dispatcher: Arc<PrintDispatcher>,
-    /// 打印任务表（状态查询与 WebSocket 广播）；打印模板设计器预览在后续阶段读取。
-    #[allow(dead_code, reason = "打印模板设计器预览/任务追踪在后续阶段读取任务表")]
+    /// 打印任务表（状态查询与 WebSocket 广播）；设计器打印弹窗提交任务并查询终态。
     pub tasks: Arc<PrintTaskManager>,
     /// 打印队列服务（per-printer FIFO）。
     pub queue: Arc<PrintQueueService>,
-    /// 打印结果回调执行器；打印模板设计器预览在后续阶段复用。
-    #[allow(dead_code, reason = "打印模板设计器打印流程在后续阶段复用回调执行器")]
+    /// 打印结果回调执行器；打印模板设计器打印使用无回调提交。
+    #[allow(
+        dead_code,
+        reason = "打印模板设计器打印使用无回调提交，回调执行器留给 HTTP 链路"
+    )]
     pub callback: Arc<PrintCallbackExecutor>,
-    /// 字体注册表（自绘渲染与队列共用）；打印模板设计器预览在后续阶段复用。
-    #[allow(dead_code, reason = "打印模板设计器预览在后续阶段复用字体注册表")]
+    /// 字体注册表（自绘渲染与队列共用）；设计器打印预览读取。
     pub fonts: Arc<FontRegistry>,
-    /// 运行期打印设置；打印模板设计器预览在后续阶段读取。
-    #[allow(dead_code, reason = "打印模板设计器预览在后续阶段读取打印设置")]
+    /// 运行期打印设置；队列内部按该设置输出 PDF 与模板批次。
+    #[allow(dead_code, reason = "打印设置由队列运行时读取，外部暂不直接访问")]
     pub settings: Arc<PrintSettings>,
     /// HTTP 打印状态（REST/WebSocket 共用）。
     pub api_state: Arc<PrintApiState>,

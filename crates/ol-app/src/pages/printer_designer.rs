@@ -22,28 +22,32 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use chrono::Local;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
 use ol_core::print::context::PdfPrintContext;
-use ol_core::print::model::{PanelDataset, PrintModel};
+use ol_core::print::data::PrintData;
+use ol_core::print::model::{PanelDataset, PrintAttribute, PrintModel, PrintPanel};
 use ol_core::print::validate::{ValidationError, ValidationTarget, validate_save};
+use ol_print::engine::{PrintTaskResult, PrintTaskStatus, SYNC_WAIT_TIMEOUT};
 use ol_print::fonts::{FontConfig, FontRegistry};
-use ol_print::preview::render_preview_with_background;
+use ol_print::preview::{render_preview_with_background, render_preview_with_env};
+use serde_json::to_vec;
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     Timer, TimerMode, VecModel,
 };
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::app::{
-    AppWindow, DesignerDataGroupRow, DesignerDataRow, DesignerDataState,
+    AppWindow, ComboItem, DesignerDataGroupRow, DesignerDataRow, DesignerDataState,
     DesignerDatasetDialogState, DesignerDraftFieldRow, DesignerFieldDialogState, DesignerFrame,
     DesignerFxRow, DesignerFxState, DesignerHandle, DesignerImportDialogState, DesignerLayerItem,
     DesignerLayerState, DesignerLine, DesignerPaneState, DesignerPropertyGroup,
     DesignerPropertyOption, DesignerPropertyRow, DesignerPropertyState,
     DesignerQueryParamDialogState, DesignerSourceDialogState, DesignerTick, DesignerToolItem,
-    DesignerVariableDialogState,
+    DesignerVariableDialogState, PrintInputRow, PrinterPrintDialogState,
 };
 use crate::designer::canvas::{
     CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, HANDLE_MARGIN_PX,
@@ -51,18 +55,24 @@ use crate::designer::canvas::{
 };
 use crate::designer::context::{DesignerContext, DesignerMode};
 use crate::designer::data::{self, DataGroup, ImportResult};
+use crate::designer::dataset_fetch::DefaultDatasetFetcher;
 use crate::designer::datasource::{
     self, DataSourceForm, DatasetForm, FieldForm, QueryParamForm, VariableForm,
 };
 use crate::designer::geometry::RulerTickType;
 use crate::designer::model::{self, DesignerDoc};
 use crate::designer::panes;
+use crate::designer::print_dialog::{
+    self, PREVIEW_FAILED_PREFIX, PREVIEW_RENDER_FAILED_MESSAGE, PRINT_FAILED_MESSAGE,
+    PRINT_SUBMITTED_MESSAGE, PrintDebounce, PrintDialogModel, PrintInput,
+};
 use crate::designer::property::{self, BatchAction};
 use crate::designer::shortcuts::{KeyEvent, ShortcutAction, ShortcutKey, map_shortcut};
 use crate::designer::status;
 use crate::designer::view::{self, CanvasLayout};
 use crate::dialog::MessageSpec;
 use crate::pages::StartupController;
+use crate::print_services::map_print_error;
 use crate::shell;
 use crate::toast::ToastKind;
 
@@ -177,6 +187,46 @@ struct DialogSessions {
     import: bool,
 }
 
+/// 打印弹窗会话：渲染副本、表单草稿、取值、防抖与异步令牌。
+struct PrintDialogSession {
+    /// 会话令牌：预览/打印异步结果只回投仍匹配的会话。
+    token: u64,
+    /// 预览请求令牌：每次刷新自增，迟到结果丢弃。
+    preview_token: u64,
+    /// 弹窗模型（面板副本、草稿、取值与打印机选择）。
+    model: PrintDialogModel,
+    /// 参数与取值改动防抖。
+    debounce: PrintDebounce,
+    /// 打印提交是否在途（按钮禁用防重复点击）。
+    printing: bool,
+}
+
+/// 打印确认快照：取数成功后据此组装请求并提交队列。
+struct PrintSubmission {
+    /// 会话令牌。
+    token: u64,
+    /// 目标打印机名称。
+    printer: String,
+    /// 确认时刻的会话打印属性。
+    attribute: PrintAttribute,
+    /// 是否回写模板（VIEW 只读会话为 false）。
+    commit: bool,
+    /// 预览/打印用渲染面板副本（会话属性在提交前写入）。
+    panel: PrintPanel,
+    /// 确认时刻的取值输入快照。
+    inputs: Vec<PrintInput>,
+}
+
+/// 后台预览结果：成功图像或取数/渲染失败。
+enum PrintPreviewOutcome {
+    /// 首页 RGBA 图像。
+    Image(SharedPixelBuffer<Rgba8Pixel>),
+    /// 取数失败的用户可读消息（前缀由控制器添加）。
+    FetchFailed(String),
+    /// 渲染失败（仅记录日志，界面展示脱敏文案）。
+    RenderFailed(String),
+}
+
 /// fx 浮层插入目标：属性键与光标字节位置。
 struct FxTarget {
     /// 属性键。
@@ -221,6 +271,10 @@ pub struct DesignerController {
     fx_target: RefCell<Option<FxTarget>>,
     /// 对话框会话集合。
     dialogs: RefCell<DialogSessions>,
+    /// 打印弹窗会话；未打开时为 `None`。
+    print: RefCell<Option<PrintDialogSession>>,
+    /// 打印防抖检查定时器（30ms 轮询纯计时器状态；弹窗关闭时停止）。
+    print_timer: Timer,
     /// 对话框异步结果令牌发号器。
     dialog_token: Cell<u64>,
     /// 设计器内获得焦点的文本/下拉输入计数（>0 时快捷键整体让位）。
@@ -272,6 +326,8 @@ impl DesignerController {
             collapsed_groups: RefCell::new(HashSet::new()),
             fx_target: RefCell::new(None),
             dialogs: RefCell::new(DialogSessions::default()),
+            print: RefCell::new(None),
+            print_timer: Timer::default(),
             dialog_token: Cell::new(0),
             text_focus: RefCell::new(panes::TextFocusCounter::new()),
             last_pointer: Cell::new(None),
@@ -328,6 +384,8 @@ impl DesignerController {
         self.collapsed_groups.borrow_mut().clear();
         *self.fx_target.borrow_mut() = None;
         *self.dialogs.borrow_mut() = DialogSessions::default();
+        *self.print.borrow_mut() = None;
+        self.print_timer.stop();
         self.reset_text_focus();
         self.hide_overlays();
         let viewport = (self.layout.get().viewport_w, self.layout.get().viewport_h);
@@ -353,6 +411,8 @@ impl DesignerController {
         self.open.set(false);
         self.render_token
             .set(self.render_token.get().wrapping_add(1));
+        *self.print.borrow_mut() = None;
+        self.print_timer.stop();
         self.interaction.borrow_mut().cancel();
         *self.pan.borrow_mut() = None;
         self.last_pointer.set(None);
@@ -1422,7 +1482,7 @@ impl DesignerController {
 
     /// 判断是否有设计器对话框或 fx 浮层打开（打开时快捷键整体让位）。
     fn dialogs_open(&self) -> bool {
-        if self.fx_target.borrow().is_some() {
+        if self.fx_target.borrow().is_some() || self.print.borrow().is_some() {
             return true;
         }
         let dialogs = self.dialogs.borrow();
@@ -1455,6 +1515,9 @@ impl DesignerController {
                 .set_visible(false);
             window
                 .global::<DesignerImportDialogState>()
+                .set_visible(false);
+            window
+                .global::<PrinterPrintDialogState>()
                 .set_visible(false);
         });
     }
@@ -2865,6 +2928,602 @@ impl DesignerController {
         token
     }
 
+    // ==================== 打印弹窗 ====================
+
+    /// 打开设计器打印弹窗并立即触发首次预览。
+    ///
+    /// 打印服务未装配时不打开弹窗并提示；打印机名称与系统默认打印机同步读取一次
+    /// （对齐源构造期填充下拉）。会话参数只写入渲染副本，VIEW 模式 `commit=false`
+    /// 时打印确认不回写模板。
+    ///
+    /// 形参 `commit`：打印确认后是否回写打印属性（`false` 为 VIEW 只读会话打印）。
+    pub fn open_print_dialog(&self, commit: bool) {
+        if self.print.borrow().is_some() || !self.open.get() {
+            return;
+        }
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        if host.context.print_services.get().is_none() {
+            host.toast(ToastKind::Error, "打印服务尚未就绪");
+            return;
+        }
+        let lister = Arc::clone(&host.context.printer_lister);
+        let printer_names = print_dialog::sort_printer_names(lister.list_printer_names());
+        let default_printer = lister.default_printer_name();
+        let doc = self.ctx.borrow().doc().clone();
+        let model = PrintDialogModel::new(&doc, commit, printer_names, default_printer.as_deref());
+        self.reset_text_focus();
+        if !self.write_print_dialog(&model) {
+            return;
+        }
+        let token = self.next_dialog_token();
+        *self.print.borrow_mut() = Some(PrintDialogSession {
+            token,
+            preview_token: 0,
+            model,
+            debounce: PrintDebounce::new(),
+            printing: false,
+        });
+        self.start_print_timer();
+        // 源 `show` 后以 runLater 立即应用一次会话参数并渲染；这里同步发起首次预览。
+        self.apply_print_settings();
+    }
+
+    /// 把打印弹窗模型写入 Slint 全局并显示弹窗。
+    ///
+    /// 形参 `model`：打印弹窗模型。
+    ///
+    /// 返回窗口是否可用；窗口已释放时调用方应放弃打开。
+    fn write_print_dialog(&self, model: &PrintDialogModel) -> bool {
+        let printer_items: Vec<ComboItem> = model
+            .printer_names
+            .iter()
+            .map(|name| ComboItem {
+                value: name.as_str().into(),
+                label: name.as_str().into(),
+            })
+            .collect();
+        let inputs: Vec<PrintInputRow> = model
+            .inputs
+            .iter()
+            .map(|input| PrintInputRow {
+                label: input.id.as_str().into(),
+                value: input.value.as_str().into(),
+            })
+            .collect();
+        let draft = &model.draft;
+        self.with_window(|window| {
+            let state = window.global::<PrinterPrintDialogState>();
+            state.set_visible(true);
+            state.set_title(print_dialog::PRINT_DIALOG_TITLE.into());
+            state.set_printer_items(ModelRc::new(VecModel::from(printer_items)));
+            state.set_printer_index(
+                model
+                    .printer_index
+                    .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
+            );
+            state.set_copy_num(draft.copy_num.as_str().into());
+            state.set_paper_width(draft.paper_width.as_str().into());
+            state.set_paper_height(draft.paper_height.as_str().into());
+            state.set_left_margin(draft.left_margin.as_str().into());
+            state.set_right_margin(draft.right_margin.as_str().into());
+            state.set_top_margin(draft.top_margin.as_str().into());
+            state.set_bottom_margin(draft.bottom_margin.as_str().into());
+            state.set_col_num(draft.col_num.as_str().into());
+            state.set_row_num(draft.row_num.as_str().into());
+            state.set_col_margin(draft.col_margin.as_str().into());
+            state.set_row_margin(draft.row_margin.as_str().into());
+            state.set_orientation_index(print_dialog::orientation_index(Some(
+                draft.orientation.as_str(),
+            )));
+            state.set_inputs(ModelRc::new(VecModel::from(inputs)));
+            state.set_preview_image(Image::default());
+            state.set_preview_progress(true);
+            state.set_form_error("".into());
+            state.set_preview_error("".into());
+            state.set_print_busy(false);
+        })
+        .is_some()
+    }
+
+    /// 启动打印防抖轮询定时器（30ms 检查纯计时器状态）。
+    fn start_print_timer(&self) {
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        self.print_timer
+            .start(TimerMode::Repeated, Duration::from_millis(30), move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.tick_print_debounce();
+                }
+            });
+    }
+
+    /// 防抖到期时应用会话参数并刷新预览；弹窗关闭后停止轮询。
+    fn tick_print_debounce(&self) {
+        let now = self.now_ms();
+        let (open, due) = {
+            let mut print = self.print.borrow_mut();
+            match print.as_mut() {
+                Some(session) => (true, session.debounce.take_due(now)),
+                None => (false, false),
+            }
+        };
+        if !open {
+            self.print_timer.stop();
+            return;
+        }
+        if due {
+            self.apply_print_settings();
+        }
+    }
+
+    /// 校验并把当前草稿写入渲染副本后发起后台预览。
+    ///
+    /// 校验失败只更新表单错误并保留上次合法预览（源防抖行为）；校验通过时清空错误、
+    /// 写入会话打印属性并递增预览令牌，迟到结果按令牌丢弃。
+    fn apply_print_settings(&self) {
+        let (errors, snapshot) = {
+            let mut print = self.print.borrow_mut();
+            let Some(session) = print.as_mut() else {
+                return;
+            };
+            match session.model.apply_attribute() {
+                Ok(_) => {
+                    session.preview_token = session.preview_token.wrapping_add(1);
+                    (
+                        None,
+                        Some((
+                            session.token,
+                            session.preview_token,
+                            session.model.panel.clone(),
+                            session.model.inputs.clone(),
+                        )),
+                    )
+                }
+                Err(errors) => (Some(errors), None),
+            }
+        };
+        if let Some(errors) = errors {
+            self.set_print_form_error(&errors.join("；"));
+            return;
+        }
+        let Some((token, preview_token, panel, inputs)) = snapshot else {
+            return;
+        };
+        self.with_window(|window| {
+            let state = window.global::<PrinterPrintDialogState>();
+            state.set_form_error("".into());
+            state.set_preview_error("".into());
+            state.set_preview_progress(true);
+        });
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let fonts = host
+            .context
+            .print_services
+            .get()
+            .map(|services| Arc::clone(&services.fonts));
+        let fallback = Arc::clone(&self.fallback_fonts);
+        let now = Local::now();
+        let env = print_dialog::preview_env(now.naive_local(), now.offset().local_minus_utc());
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        host.spawn_task(
+            move || -> Result<PrintPreviewOutcome, AppError> {
+                let fonts =
+                    match fonts {
+                        Some(fonts) => fonts,
+                        None => Arc::clone(fallback.get_or_init(|| {
+                            Arc::new(FontRegistry::discover(&FontConfig::default()))
+                        })),
+                    };
+                let datas =
+                    match print_dialog::build_datas(&panel, &inputs, &DefaultDatasetFetcher::new())
+                    {
+                        Ok(datas) => datas,
+                        Err(message) => return Ok(PrintPreviewOutcome::FetchFailed(message)),
+                    };
+                let context = PdfPrintContext::create_default();
+                match render_preview_with_env(
+                    &panel,
+                    &datas,
+                    &context,
+                    &fonts,
+                    true,
+                    print_dialog::PREVIEW_DPI,
+                    &env,
+                ) {
+                    Ok(image) => {
+                        let (width, height) = image.dimensions();
+                        let rgba = image.into_raw();
+                        // 在后台线程完成 Vec→Slint 像素缓冲复制，界面线程只做展示转换。
+                        Ok(PrintPreviewOutcome::Image(
+                            SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, width, height),
+                        ))
+                    }
+                    Err(error) => Ok(PrintPreviewOutcome::RenderFailed(error.to_string())),
+                }
+            },
+            move |_controller, result| {
+                if let Some(controller) = weak.upgrade() {
+                    controller.finish_print_preview(token, preview_token, result);
+                }
+            },
+        );
+    }
+
+    /// 预览任务完成：令牌仍为最新时写回图像或错误文案。
+    ///
+    /// 形参 `token`：弹窗会话令牌；
+    /// 形参 `preview_token`：本次预览请求令牌；
+    /// 形参 `result`：后台取数与渲染结果。
+    fn finish_print_preview(
+        &self,
+        token: u64,
+        preview_token: u64,
+        result: Result<PrintPreviewOutcome, AppError>,
+    ) {
+        let active = self.print.borrow().as_ref().is_some_and(|session| {
+            session.token == token && session.preview_token == preview_token
+        });
+        if !active {
+            return;
+        }
+        self.with_window(|window| {
+            let state = window.global::<PrinterPrintDialogState>();
+            state.set_preview_progress(false);
+            match result {
+                Ok(PrintPreviewOutcome::Image(buffer)) => {
+                    state.set_preview_image(Image::from_rgba8(buffer));
+                    state.set_preview_error("".into());
+                }
+                Ok(PrintPreviewOutcome::FetchFailed(message)) => {
+                    state.set_preview_error(format!("{PREVIEW_FAILED_PREFIX}{message}").into());
+                }
+                Ok(PrintPreviewOutcome::RenderFailed(detail)) => {
+                    error!("打印预览渲染失败：{detail}");
+                    state.set_preview_error(PREVIEW_RENDER_FAILED_MESSAGE.into());
+                }
+                Err(error) => {
+                    error!("打印预览任务失败：{error}");
+                    state.set_preview_error(PREVIEW_RENDER_FAILED_MESSAGE.into());
+                }
+            }
+        });
+    }
+
+    /// 关闭打印弹窗并丢弃会话：停止防抖、使迟到预览/打印结果失效并归还设计器焦点。
+    fn close_print_dialog(&self) {
+        let was_open = self.print.borrow_mut().take().is_some();
+        self.print_timer.stop();
+        self.with_window(|window| {
+            let state = window.global::<PrinterPrintDialogState>();
+            state.set_visible(false);
+            state.set_preview_progress(false);
+            state.set_print_busy(false);
+            state.set_preview_image(Image::default());
+        });
+        if was_open {
+            self.reset_text_focus();
+            self.request_designer_focus();
+        }
+    }
+
+    /// 设置表单校验错误文本。
+    ///
+    /// 形参 `text`：错误文本（多组以「；」连接）。
+    fn set_print_form_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<PrinterPrintDialogState>()
+                .set_form_error(text.into());
+        });
+    }
+
+    /// 打印设置字段变化：写入草稿并重启 300ms 防抖。
+    ///
+    /// 形参 `field`：字段编码（见 `print_dialog::SETTING_*`）；
+    /// 形参 `text`：输入文本。
+    fn print_dialog_setting_changed(&self, field: i32, text: &str) {
+        let now = self.now_ms();
+        let mut print = self.print.borrow_mut();
+        let Some(session) = print.as_mut() else {
+            return;
+        };
+        session.model.draft.set_field(field, text);
+        session.debounce.restart(now);
+    }
+
+    /// 取值输入变化：写入会话并重启 300ms 防抖。
+    ///
+    /// 形参 `index`：取值行下标；
+    /// 形参 `text`：输入文本。
+    fn print_dialog_input_changed(&self, index: usize, text: &str) {
+        let now = self.now_ms();
+        let mut print = self.print.borrow_mut();
+        let Some(session) = print.as_mut() else {
+            return;
+        };
+        session.model.set_input_value(index, text);
+        session.debounce.restart(now);
+    }
+
+    /// 打印方向变化：仅在显示方向改变时写入引擎词表值（旧 `portrait` 等原值保留）。
+    ///
+    /// 形参 `index`：下拉下标（0 纵向、1 横向）。
+    fn print_dialog_orientation_changed(&self, index: i32) {
+        let now = self.now_ms();
+        let mut print = self.print.borrow_mut();
+        let Some(session) = print.as_mut() else {
+            return;
+        };
+        if print_dialog::orientation_index(Some(&session.model.draft.orientation)) == index {
+            return;
+        }
+        session.model.draft.orientation = print_dialog::orientation_value(index).to_owned();
+        session.debounce.restart(now);
+    }
+
+    /// 打印机下拉变化：仅更新会话选择（不改预览）。
+    ///
+    /// 形参 `index`：打印机下标。
+    fn print_dialog_printer_changed(&self, index: i32) {
+        if let Some(session) = self.print.borrow_mut().as_mut() {
+            session.model.set_printer_index(index);
+        }
+    }
+
+    /// 「打印」动作：校验打印机与参数 → 后台取数 → 回写打印属性 → 直调队列提交。
+    fn print_dialog_confirm(&self) {
+        let prepared = {
+            let mut print = self.print.borrow_mut();
+            let Some(session) = print.as_mut() else {
+                return;
+            };
+            if session.printing {
+                return;
+            }
+            let Some(printer) = session.model.selected_printer().map(str::to_owned) else {
+                return self.set_print_form_error(print_dialog::NO_PRINTER_MESSAGE);
+            };
+            let errors = session.model.validate();
+            if !errors.is_empty() {
+                return self.set_print_form_error(&errors.join("；"));
+            }
+            let attribute = match session.model.apply_attribute() {
+                Ok(attribute) => attribute,
+                Err(errors) => return self.set_print_form_error(&errors.join("；")),
+            };
+            session.debounce.cancel();
+            session.printing = true;
+            PrintSubmission {
+                token: session.token,
+                printer,
+                attribute,
+                commit: session.model.commit,
+                panel: session.model.panel.clone(),
+                inputs: session.model.inputs.clone(),
+            }
+        };
+        self.with_window(|window| {
+            let state = window.global::<PrinterPrintDialogState>();
+            state.set_form_error("".into());
+            state.set_print_busy(true);
+        });
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let fetch_submission = PrintSubmission {
+            token: prepared.token,
+            printer: prepared.printer.clone(),
+            attribute: prepared.attribute.clone(),
+            commit: prepared.commit,
+            panel: prepared.panel.clone(),
+            inputs: prepared.inputs.clone(),
+        };
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        host.spawn_task(
+            move || {
+                let datas = print_dialog::build_datas(
+                    &fetch_submission.panel,
+                    &fetch_submission.inputs,
+                    &DefaultDatasetFetcher::new(),
+                );
+                Ok(datas)
+            },
+            move |_controller, result| {
+                if let Some(controller) = weak.upgrade() {
+                    controller.finish_print_fetch(prepared, result);
+                }
+            },
+        );
+    }
+
+    /// 取数完成：失败回填预览内联错误；成功回写属性并后台提交打印队列。
+    ///
+    /// 形参 `submission`：确认时刻的打印快照；
+    /// 形参 `result`：后台取数结果（内层为取数错误文案）。
+    fn finish_print_fetch(
+        &self,
+        submission: PrintSubmission,
+        result: Result<Result<Vec<PrintData>, String>, AppError>,
+    ) {
+        let active = self
+            .print
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.token == submission.token && session.printing);
+        if !active {
+            return;
+        }
+        let datas = match result {
+            Err(error) => {
+                error!("打印取数任务失败：{error}");
+                self.finish_print_submit(submission.token, Err(error));
+                return;
+            }
+            Ok(Err(message)) => {
+                self.with_window(|window| {
+                    window
+                        .global::<PrinterPrintDialogState>()
+                        .set_preview_error(format!("{PREVIEW_FAILED_PREFIX}{message}").into());
+                });
+                self.reset_print_busy(submission.token);
+                return;
+            }
+            Ok(Ok(datas)) => datas,
+        };
+        // 源取数成功后清掉上一次预览取数失败的残留提示，避免提交期间误导用户。
+        self.with_window(|window| {
+            window
+                .global::<PrinterPrintDialogState>()
+                .set_preview_error("".into());
+        });
+        if submission.commit {
+            let attribute = submission.attribute.clone();
+            let result = {
+                let mut ctx = self.ctx.borrow_mut();
+                ctx.run_data_edit(move |doc, _| {
+                    doc.panel.print_attribute = Some(attribute);
+                    Ok(())
+                })
+            };
+            match result {
+                Ok(changed) => {
+                    if changed {
+                        self.after_document_change();
+                    }
+                }
+                Err(error) => {
+                    error!("打印属性回写失败：{error}");
+                    self.finish_print_submit(submission.token, Err(error));
+                    return;
+                }
+            }
+        }
+        if let Some(session) = self.print.borrow_mut().as_mut() {
+            session.model.panel.print_attribute = Some(submission.attribute.clone());
+        }
+        let mut panel = submission.panel;
+        panel.print_attribute = Some(submission.attribute);
+        let template_bytes = match to_vec(&panel) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                error!("打印模板序列化失败：{error}");
+                self.finish_print_submit(
+                    submission.token,
+                    Err(AppError::Internal("打印模板序列化失败".to_owned())),
+                );
+                return;
+            }
+        };
+        let request = print_dialog::build_print_request(&submission.printer, template_bytes, datas);
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let Some(services) = host.context.print_services.get().map(Arc::clone) else {
+            self.finish_print_submit(
+                submission.token,
+                Err(AppError::Internal("打印服务尚未就绪".to_owned())),
+            );
+            return;
+        };
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let token = submission.token;
+        host.spawn_task(
+            move || {
+                let handle =
+                    print_dialog::submit_direct(&services.queue, &services.tasks, &request)
+                        .map_err(map_print_error)?;
+                // 后台等待打印终态（源 `PrintDialog` 在 future 完成后提示成功/失败）。
+                handle
+                    .wait_result(SYNC_WAIT_TIMEOUT)
+                    .map_err(map_print_error)
+            },
+            move |_controller, result| {
+                if let Some(controller) = weak.upgrade() {
+                    controller.finish_print_submit(token, result);
+                }
+            },
+        );
+    }
+
+    /// 解除打印在途状态并恢复按钮（仅会话令牌仍匹配时生效）。
+    ///
+    /// 形参 `token`：发起打印时的会话令牌。
+    fn reset_print_busy(&self, token: u64) {
+        let matched = {
+            let mut print = self.print.borrow_mut();
+            match print.as_mut() {
+                Some(session) if session.token == token => {
+                    session.printing = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if matched {
+            self.with_window(|window| {
+                window
+                    .global::<PrinterPrintDialogState>()
+                    .set_print_busy(false);
+            });
+        }
+    }
+
+    /// 打印任务终态：成功提示并关闭；失败提示且保留弹窗供重试。
+    ///
+    /// 形参 `token`：发起打印时的会话令牌；
+    /// 形参 `result`：队列等待结果（成功或失败状态）。
+    fn finish_print_submit(&self, token: u64, result: Result<PrintTaskResult, AppError>) {
+        let active = self
+            .print
+            .borrow()
+            .as_ref()
+            .is_some_and(|session| session.token == token && session.printing);
+        if !active {
+            return;
+        }
+        let failed = match &result {
+            Err(error) => {
+                error!("打印任务失败：{error}");
+                true
+            }
+            Ok(task) if task.status == PrintTaskStatus::Fail => {
+                error!(
+                    task_id = task.task_id.as_deref().unwrap_or_default(),
+                    result_msg = task.result_msg.as_deref().unwrap_or_default(),
+                    "打印任务失败"
+                );
+                true
+            }
+            Ok(_) => false,
+        };
+        self.reset_print_busy(token);
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        if failed {
+            host.toast(ToastKind::Error, PRINT_FAILED_MESSAGE);
+            return;
+        }
+        host.toast(ToastKind::Success, PRINT_SUBMITTED_MESSAGE);
+        self.close_print_dialog();
+    }
+
+    /// 打印弹窗取消/关闭。
+    fn print_dialog_cancel(&self) {
+        self.close_print_dialog();
+    }
+
     /// 图层面板纸张头折叠/展开。
     fn layer_toggle_collapsed(&self) {
         self.layer_collapsed.set(!self.layer_collapsed.get());
@@ -3787,6 +4446,56 @@ fn bind_pane_globals(window: &AppWindow, weak: Weak<DesignerController>) {
         import.on_cancel(move || {
             if let Some(controller) = weak.upgrade() {
                 controller.close_import_dialog();
+            }
+        });
+    }
+
+    let print = window.global::<PrinterPrintDialogState>();
+    {
+        let weak = weak.clone();
+        print.on_printer_changed(move |index| {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_printer_changed(index);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        print.on_setting_changed(move |field, text| {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_setting_changed(field, text.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        print.on_orientation_changed(move |index| {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_orientation_changed(index);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        print.on_input_changed(move |index, text| {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_input_changed(index.max(0) as usize, text.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        print.on_confirm(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_confirm();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        print.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.print_dialog_cancel();
             }
         });
     }

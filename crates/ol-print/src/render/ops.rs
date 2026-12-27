@@ -140,17 +140,35 @@ pub fn emit_label(
     mode: LabelEmitMode,
     fonts: &FontRegistry,
 ) -> Result<Vec<DrawItem>, AppError> {
+    emit_label_with_env(input, label, mode, fonts, &InstructionEnv::default())
+}
+
+/// 生成 Graphics 标签分段的绘制项（指定指令环境）。
+///
+/// 形参 `input`：渲染输入（模板、数据、上下文与页面尺寸）；
+/// 形参 `label`：Graphics 分页段；
+/// 形参 `mode`：物理页上下文（$P 页码绑定口径）；
+/// 形参 `fonts`：字体注册表；
+/// 形参 `env`：指令生成环境（日期内置变量与系统参数覆盖，预览注入固定系统参数时使用）。
+///
+/// 返回按源绘制顺序排列的绘制项；组件数据绑定失败/条码编码失败/图片解码失败只告警跳过。
+pub fn emit_label_with_env(
+    input: &RenderInput<'_>,
+    label: &LabelPlan,
+    mode: LabelEmitMode,
+    fonts: &FontRegistry,
+    env: &InstructionEnv,
+) -> Result<Vec<DrawItem>, AppError> {
     let panel = input.panel;
     let models = panel.model_list.as_deref().unwrap_or(&[]);
     let groups = group_graphics(panel);
     let data = input.datas.get(label.data_index);
     let rows = table_rows(data);
     let plain = plain_data(data);
-    let env = InstructionEnv::default();
     let context = ComponentContext {
         panel,
         fonts,
-        env: &env,
+        env,
         scale: panel.effective_scale(),
         mode: CoordinateMode::Graphics,
         page_w_pt: to_points(input.page_width_mm),
@@ -215,6 +233,24 @@ pub fn emit_legacy_page(
     page: &LegacyPageLayout,
     fonts: &FontRegistry,
 ) -> Result<Vec<DrawItem>, AppError> {
+    emit_legacy_page_with_env(input, page, fonts, &InstructionEnv::default())
+}
+
+/// 生成 LegacyPdf 物理页的绘制项（指定指令环境）。
+///
+/// 形参 `input`：渲染输入（模板与数据）；
+/// 形参 `page`：LegacyPdf 物理页布局（槽位事件 + footer 固定叠层）；
+/// 形参 `fonts`：字体注册表；
+/// 形参 `env`：指令生成环境（日期内置变量与系统参数覆盖）。
+///
+/// 返回按槽位/事件顺序排列的绘制项，`fixed_overlays` 按记录顺序追加在页末（源第 1 页
+/// APPEND 语义）。所有组件坐标沿用布局阶段已换算的左上原点 pt。
+pub fn emit_legacy_page_with_env(
+    input: &RenderInput<'_>,
+    page: &LegacyPageLayout,
+    fonts: &FontRegistry,
+    env: &InstructionEnv,
+) -> Result<Vec<DrawItem>, AppError> {
     let panel = input.panel;
     let models = panel.model_list.as_deref().unwrap_or(&[]);
     let scale = panel.effective_scale();
@@ -222,11 +258,10 @@ pub fn emit_legacy_page(
     let attribute = normalize(panel.print_attribute.clone(), Some(panel), None, None);
     let page_w_pt = attribute.print_paper_width.unwrap_or(DEFAULT_PAPER_WIDTH) * POINTS_PER_MM;
     let page_h_pt = attribute.print_paper_height.unwrap_or(DEFAULT_PAPER_HEIGHT) * POINTS_PER_MM;
-    let env = InstructionEnv::default();
     let context = ComponentContext {
         panel,
         fonts,
-        env: &env,
+        env,
         scale,
         mode: CoordinateMode::LegacyPdf,
         page_w_pt,

@@ -27,6 +27,7 @@ import { DesignerFieldDialog, DesignerFieldDialogState } from "../dialogs/design
 import { DesignerQueryParamDialog, DesignerQueryParamDialogState } from "../dialogs/designer_query_param_dialog.slint";
 import { DesignerVariableDialog, DesignerVariableDialogState } from "../dialogs/designer_variable_dialog.slint";
 import { DesignerImportDialog, DesignerImportDialogState } from "../dialogs/designer_import_dialog.slint";
+import { PrinterPrintDialog, PrinterPrintDialogState } from "../dialogs/printer_print_dialog.slint";
 import { PrinterTplFileDialog } from "../dialogs/printer_tpl_file_dialog.slint";
 import { PrinterTplPrintDialog } from "../dialogs/printer_tpl_print_dialog.slint";
 import { LabelTplPage } from "label_tpl.slint";
@@ -740,7 +741,7 @@ export component Shell inherits Rectangle {
     property <bool> designer-dialog-visible: DesignerSourceDialogState.visible
         || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
         || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible
-        || DesignerImportDialogState.visible;
+        || DesignerImportDialogState.visible || PrinterPrintDialogState.visible;
     // 用户信息弹层是否可见。
     in-out property <bool> user-popover-visible: false;
     // 应用级模态弹窗（关闭行为/退出确认）是否可见；可见时全局快捷键让位。
@@ -1004,7 +1005,8 @@ export component Shell inherits Rectangle {
         // 覆盖整个内容区（含设计器宿主工具栏与侧栏），对齐源窗口模态；键盘入口在
         // shortcut-scope 门控，若程序化打开其他弹窗仍可见并可叠加。
         if (DesignerSourceDialogState.visible || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
-            || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible || DesignerImportDialogState.visible) : Rectangle {
+            || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible || DesignerImportDialogState.visible
+            || PrinterPrintDialogState.visible) : Rectangle {
             y: root.fullscreen ? 0px : 40px;
             width: 100%;
             height: root.fullscreen ? root.height : root.height - 40px;
@@ -1016,6 +1018,7 @@ export component Shell inherits Rectangle {
             if DesignerQueryParamDialogState.visible : DesignerQueryParamDialog { }
             if DesignerVariableDialogState.visible : DesignerVariableDialog { }
             if DesignerImportDialogState.visible : DesignerImportDialog { }
+            if PrinterPrintDialogState.visible : PrinterPrintDialog { }
         }
 
         // 搜索弹窗。

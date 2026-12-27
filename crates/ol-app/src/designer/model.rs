@@ -12,7 +12,7 @@
 use ol_core::error::{AppError, BusinessCode};
 use ol_core::model::PrtToolType;
 use ol_core::print::decode::try_decode_json;
-use ol_core::print::model::{PrintModel, PrintPanel};
+use ol_core::print::model::{PrintAttribute, PrintModel, PrintPanel};
 use ol_core::service::printer_tpl::PrinterTplDraft;
 
 /// 缺省纸张宽度（毫米）：新建空白设计与面板未给正数宽高时使用。
@@ -159,6 +159,20 @@ pub fn serialize_panel(doc: &DesignerDoc) -> Result<String, AppError> {
     let normalized = normalize_panel(doc);
     serde_json::to_string(&normalized.panel)
         .map_err(|error| AppError::internal(format!("{SAVE_ERROR_PREFIX}{error}")))
+}
+
+/// 由设计器文档构建打印会话面板：纸张置首、`zIndex` 重排、列表归一为数组，
+/// 并写入会话打印属性。
+///
+/// 与 [`serialize_panel`] 使用同一归一化规则，供设计器打印弹窗的预览渲染与模板序列化；
+/// 不修改传入文档（源 `PrintDialog.copyPanel` 的渲染副本语义）。
+///
+/// 形参 `doc`：设计器文档（只读来源）；
+/// 形参 `attribute`：会话打印属性（弹窗表单当前值）。
+pub fn print_panel(doc: &DesignerDoc, attribute: PrintAttribute) -> PrintPanel {
+    let mut normalized = normalize_panel(doc);
+    normalized.panel.print_attribute = Some(attribute);
+    normalized.panel
 }
 
 /// 把旧设计器 classify 迁移为打印引擎词汇。
