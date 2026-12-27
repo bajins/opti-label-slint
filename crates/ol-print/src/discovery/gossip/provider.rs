@@ -14,6 +14,7 @@
 //! shutdown 不等待已派生连接任务；其余协议语义逐分支对齐源 `GossipProvider`。
 
 use std::collections::BTreeMap;
+use std::io::{Error as IoError, ErrorKind, Result as IoResult};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -27,7 +28,7 @@ use tracing::{debug, info, warn};
 
 use crate::discovery::model::PeerInfo;
 use crate::discovery::{
-    DiscoveryCallback, DiscoveryError, GossipProperties, NowMsFn, system_now_ms,
+    DiscoveryCallback, DiscoveryError, GossipProperties, NowMsFn, system_now_ms, validate_interval,
 };
 
 use super::engine::GossipDirective;
@@ -64,7 +65,7 @@ pub struct GossipProviderConfig {
     pub indirect_probes: usize,
     /// SUSPECT 超时。
     pub suspect_timeout: Duration,
-    /// TCP 连接/读取超时（默认 3 秒对齐源；测试可缩短以加快失败判定）。
+    /// TCP 连接与读写超时（各自 3 秒，对齐源 connect + SO_TIMEOUT；测试可缩短）。
     pub tcp_timeout: Duration,
 }
 
@@ -82,6 +83,24 @@ impl GossipProviderConfig {
             suspect_timeout: props.suspect_timeout,
             tcp_timeout: TCP_TIMEOUT,
         }
+    }
+
+    /// 校验端口与全部定时器间隔，保证 `interval`/`Instant + Duration` 运算安全。
+    fn validate(&self) -> Result<(), DiscoveryError> {
+        if self.tcp_port == 0 {
+            return Err(DiscoveryError::Config(
+                "Gossip TCP 端口必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        if self.udp_port == 0 {
+            return Err(DiscoveryError::Config(
+                "Gossip UDP 端口必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        validate_interval("Gossip 协议周期", self.protocol_period)?;
+        validate_interval("Gossip SUSPECT 超时", self.suspect_timeout)?;
+        validate_interval("Gossip TCP 超时", self.tcp_timeout)?;
+        Ok(())
     }
 }
 
@@ -123,6 +142,7 @@ impl GossipProvider {
         callback: Arc<dyn DiscoveryCallback>,
         now_ms: NowMsFn,
     ) -> Result<Self, DiscoveryError> {
+        config.validate()?;
         if self_info.client_id.trim().is_empty() {
             return Err(DiscoveryError::Config("自身 clientId 不能为空".to_owned()));
         }
@@ -316,14 +336,10 @@ impl GossipShared {
         address: SocketAddr,
         message: GossipMessage,
     ) -> Option<GossipMessage> {
-        match timeout(self.config.tcp_timeout, exchange(address, message)).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(error)) => {
+        match exchange(address, message, self.config.tcp_timeout).await {
+            Ok(reply) => reply,
+            Err(error) => {
                 debug!(%address, %error, "Gossip TCP 交换失败");
-                None
-            }
-            Err(_) => {
-                debug!(%address, "Gossip TCP 交换超时");
                 None
             }
         }
@@ -448,16 +464,25 @@ impl GossipShared {
 /// 建立 TCP 连接、写入一帧并读取一帧应答。
 ///
 /// 形参 `address`：目标地址；
-/// 形参 `message`：待发送消息。
+/// 形参 `message`：待发送消息；
+/// 形参 `tcp_timeout`：连接超时与读写超时（分别计时，对齐源两条 3 秒超时）。
 async fn exchange(
     address: SocketAddr,
     message: GossipMessage,
-) -> std::io::Result<Option<GossipMessage>> {
-    let mut stream = TcpStream::connect(address).await?;
-    let frame = encode_tcp_frame(&message).map_err(std::io::Error::other)?;
-    stream.write_all(&frame).await?;
-    stream.flush().await?;
-    read_frame(&mut stream).await
+    tcp_timeout: Duration,
+) -> IoResult<Option<GossipMessage>> {
+    // 连接超时与读超时分开计时（对齐源 connect 3s + SO_TIMEOUT 3s）。
+    let mut stream = timeout(tcp_timeout, TcpStream::connect(address))
+        .await
+        .map_err(|_| IoError::new(ErrorKind::TimedOut, "Gossip TCP 连接超时"))??;
+    let frame = encode_tcp_frame(&message).map_err(IoError::other)?;
+    timeout(tcp_timeout, async {
+        stream.write_all(&frame).await?;
+        stream.flush().await?;
+        read_frame(&mut stream).await
+    })
+    .await
+    .map_err(|_| IoError::new(ErrorKind::TimedOut, "Gossip TCP 读写超时"))?
 }
 
 /// 读取一帧 TCP 消息：4 字节大端长度 + JSON。
@@ -695,8 +720,8 @@ mod tests {
     use super::{GossipProvider, GossipProviderConfig};
     use crate::discovery::model::PeerInfo;
     use crate::discovery::{
-        DiscoveryCallback, GossipMessage, GossipProperties, MemberState, MemberStatus,
-        decode_tcp_payload, encode_tcp_frame, frame_payload_len,
+        DiscoveryCallback, GossipMessage, GossipProperties, GossipType, MAX_INTERVAL_SECONDS,
+        MemberState, MemberStatus, decode_tcp_payload, encode_tcp_frame, frame_payload_len,
     };
 
     /// 记录回调：收集发现与下线事件。
@@ -800,23 +825,37 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// 启动 Provider 并在端口被抢占时重试（最多 5 次，每次重新分配端口）。
+    ///
+    /// 形参 `label`：节点名称（失败信息）；
+    /// 形参 `self_peer`：自身对端信息；
+    /// 形参 `callback`：状态回调；
+    /// 形参 `build_config`：以 `(tcp_port, udp_port)` 构造配置的闭包（可捕获种子地址）。
+    async fn start_with_retry(
+        label: &str,
+        self_peer: PeerInfo,
+        callback: Arc<dyn DiscoveryCallback>,
+        build_config: impl Fn(u16, u16) -> GossipProviderConfig,
+    ) -> (GossipProvider, u16) {
+        let mut last_error = None;
+        for _ in 0..5 {
+            let tcp_port = free_tcp_port();
+            let udp_port = free_udp_port();
+            let config = build_config(tcp_port, udp_port);
+            match GossipProvider::start(config, self_peer.clone(), Arc::clone(&callback)).await {
+                Ok(provider) => return (provider, tcp_port),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        panic!("启动{label}失败（端口重试 5 次）: {last_error:?}");
+    }
+
     /// 两节点回环测试：种子 JOIN 双向互见（源协议假定所有节点共享同一 TCP 端口，
     /// 同机不同端口的 PING 会指回自身，故 DEAD 判定由独立用例覆盖）。
     #[tokio::test]
     async fn should_discover_each_other_via_seed_join() {
-        let ports = distinct_ports();
-        let (a_tcp, a_udp, b_tcp, b_udp) = (ports[0], ports[1], ports[2], ports[3]);
         let callback_a = Arc::new(RecordingCallback::default());
         let callback_b = Arc::new(RecordingCallback::default());
-        let config_b = GossipProviderConfig {
-            tcp_port: b_tcp,
-            udp_port: b_udp,
-            seed_nodes: Vec::new(),
-            protocol_period: Duration::from_millis(100),
-            indirect_probes: 3,
-            suspect_timeout: Duration::from_millis(300),
-            tcp_timeout: Duration::from_millis(500),
-        };
         let peer_b = PeerInfo::new(
             "node-b",
             "节点 B",
@@ -827,19 +866,22 @@ mod tests {
             BTreeMap::new(),
         );
         let callback_b_trait: Arc<dyn DiscoveryCallback> = callback_b.clone();
-        let provider_b = GossipProvider::start(config_b, peer_b, callback_b_trait)
-            .await
-            .expect("启动节点 B");
+        let (provider_b, b_tcp) = start_with_retry(
+            "节点 B",
+            peer_b,
+            callback_b_trait,
+            |tcp_port, udp_port| GossipProviderConfig {
+                tcp_port,
+                udp_port,
+                seed_nodes: Vec::new(),
+                protocol_period: Duration::from_millis(100),
+                indirect_probes: 3,
+                suspect_timeout: Duration::from_millis(300),
+                tcp_timeout: Duration::from_millis(500),
+            },
+        )
+        .await;
 
-        let config_a = GossipProviderConfig {
-            tcp_port: a_tcp,
-            udp_port: a_udp,
-            seed_nodes: vec![format!("127.0.0.1:{b_tcp}")],
-            protocol_period: Duration::from_millis(100),
-            indirect_probes: 3,
-            suspect_timeout: Duration::from_millis(300),
-            tcp_timeout: Duration::from_millis(500),
-        };
         let peer_a = PeerInfo::new(
             "node-a",
             "节点 A",
@@ -850,9 +892,21 @@ mod tests {
             BTreeMap::new(),
         );
         let callback_a_trait: Arc<dyn DiscoveryCallback> = callback_a.clone();
-        let provider_a = GossipProvider::start(config_a, peer_a, callback_a_trait)
-            .await
-            .expect("启动节点 A");
+        let (provider_a, _) = start_with_retry(
+            "节点 A",
+            peer_a,
+            callback_a_trait,
+            |tcp_port, udp_port| GossipProviderConfig {
+                tcp_port,
+                udp_port,
+                seed_nodes: vec![format!("127.0.0.1:{b_tcp}")],
+                protocol_period: Duration::from_millis(100),
+                indirect_probes: 3,
+                suspect_timeout: Duration::from_millis(300),
+                tcp_timeout: Duration::from_millis(500),
+            },
+        )
+        .await;
 
         assert!(
             callback_a
@@ -893,7 +947,7 @@ mod tests {
             let mut payload = vec![0_u8; length];
             stream.read_exact(&mut payload).await.expect("读取帧负载");
             let join = decode_tcp_payload(&payload).expect("解析 JOIN");
-            assert_eq!(join.kind, crate::discovery::GossipType::Join);
+            assert_eq!(join.kind, GossipType::Join);
             let mut members = BTreeMap::new();
             members.insert(
                 "ghost".to_owned(),
@@ -920,15 +974,6 @@ mod tests {
         });
 
         let callback = Arc::new(RecordingCallback::default());
-        let config = GossipProviderConfig {
-            tcp_port: free_tcp_port(),
-            udp_port: free_udp_port(),
-            seed_nodes: vec![format!("127.0.0.1:{seed_port}")],
-            protocol_period: Duration::from_millis(100),
-            indirect_probes: 3,
-            suspect_timeout: Duration::from_millis(300),
-            tcp_timeout: Duration::from_millis(200),
-        };
         let self_info = PeerInfo::new(
             "node-a",
             "节点 A",
@@ -939,9 +984,21 @@ mod tests {
             BTreeMap::new(),
         );
         let callback_trait: Arc<dyn DiscoveryCallback> = callback.clone();
-        let provider = GossipProvider::start(config, self_info, callback_trait)
-            .await
-            .expect("启动节点 A");
+        let (provider, _) = start_with_retry(
+            "节点 A",
+            self_info,
+            callback_trait,
+            |tcp_port, udp_port| GossipProviderConfig {
+                tcp_port,
+                udp_port,
+                seed_nodes: vec![format!("127.0.0.1:{seed_port}")],
+                protocol_period: Duration::from_millis(100),
+                indirect_probes: 3,
+                suspect_timeout: Duration::from_millis(300),
+                tcp_timeout: Duration::from_millis(200),
+            },
+        )
+        .await;
         fake_seed.await.expect("假种子任务不应 panic");
 
         assert!(
@@ -963,31 +1020,111 @@ mod tests {
         provider.shutdown().await;
     }
 
-    /// 分配四个互不相同的临时端口（TCP/UDP 各两个）。
-    fn distinct_ports() -> [u16; 4] {
-        let mut ports = Vec::new();
-        while ports.len() < 4 {
-            let port = if ports.len() % 2 == 0 {
-                free_tcp_port()
-            } else {
-                free_udp_port()
+    /// 非法端口/定时器配置在监听与派生任务之前返回错误（避免 interval panic）。
+    #[tokio::test]
+    async fn should_reject_invalid_timing_before_listening() {
+        let self_info = PeerInfo::new(
+            "node-a",
+            "节点 A",
+            "127.0.0.1",
+            8080,
+            Vec::new(),
+            0,
+            BTreeMap::new(),
+        );
+        let callback: Arc<dyn DiscoveryCallback> = Arc::new(RecordingCallback::default());
+        let max_seconds = MAX_INTERVAL_SECONDS;
+        let cases = [
+            (
+                "TCP 端口 0",
+                0_u16,
+                free_udp_port(),
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+            ),
+            (
+                "UDP 端口 0",
+                free_tcp_port(),
+                0_u16,
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+            ),
+            (
+                "协议周期 0",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::ZERO,
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+            ),
+            (
+                "SUSPECT 超时 0",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::from_millis(100),
+                Duration::ZERO,
+                Duration::from_millis(300),
+            ),
+            (
+                "TCP 超时 0",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::ZERO,
+            ),
+            (
+                "协议周期超上限",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::from_secs(max_seconds + 1),
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+            ),
+            (
+                "SUSPECT 超时超上限",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::from_millis(100),
+                Duration::from_secs(max_seconds + 1),
+                Duration::from_millis(300),
+            ),
+            (
+                "TCP 超时超上限",
+                free_tcp_port(),
+                free_udp_port(),
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::from_secs(max_seconds + 1),
+            ),
+        ];
+        for (label, tcp_port, udp_port, protocol_period, suspect_timeout, tcp_timeout) in cases {
+            let config = GossipProviderConfig {
+                tcp_port,
+                udp_port,
+                seed_nodes: Vec::new(),
+                protocol_period,
+                indirect_probes: 3,
+                suspect_timeout,
+                tcp_timeout,
             };
-            if !ports.contains(&port) {
-                ports.push(port);
-            }
+            let result =
+                GossipProvider::start(config, self_info.clone(), Arc::clone(&callback)).await;
+            assert!(result.is_err(), "{label} 应在启动前被拒绝");
         }
-        [ports[0], ports[1], ports[2], ports[3]]
     }
 
     /// 绑定临时 TCP 端口并立即释放，返回端口号。
     fn free_tcp_port() -> u16 {
-        let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("绑定临时 TCP 端口");
+        let listener = StdTcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("绑定临时 TCP 端口");
         listener.local_addr().expect("读取本地地址").port()
     }
 
     /// 绑定临时 UDP 端口并立即释放，返回端口号。
     fn free_udp_port() -> u16 {
-        let socket = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("绑定临时 UDP 端口");
+        let socket = StdUdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("绑定临时 UDP 端口");
         socket.local_addr().expect("读取本地地址").port()
     }
 }

@@ -26,7 +26,9 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::discovery::model::PeerInfo;
-use crate::discovery::{DiscoveryCallback, DiscoveryError, NowMsFn, UdpProperties, system_now_ms};
+use crate::discovery::{
+    DiscoveryCallback, DiscoveryError, NowMsFn, UdpProperties, system_now_ms, validate_interval,
+};
 
 /// UDP 组播报文编解码。
 pub struct UdpMessageCodec;
@@ -139,34 +141,48 @@ pub struct UdpProviderConfig {
 }
 
 impl UdpProviderConfig {
-    /// 从配置属性解析组播地址并校验 TTL 范围。
+    /// 从配置属性解析组播地址并校验数值范围。
     ///
     /// 形参 `props`：`discovery.udp` 配置属性。
     ///
-    /// 返回值：解析后的 Provider 配置；组播地址非法/非组播地址或 TTL 超范围时返回
-    /// [`DiscoveryError::Config`]。
+    /// 返回值：解析后的 Provider 配置；组播地址非法/非组播地址、端口为 0、心跳间隔
+    /// 为 0 或超出安全上限、TTL 超范围时返回 [`DiscoveryError::Config`]。
     pub fn from_properties(props: &UdpProperties) -> Result<Self, DiscoveryError> {
         let group: Ipv4Addr = props.multicast_group.trim().parse().map_err(|_| {
             DiscoveryError::Config(format!("组播地址非法: {}", props.multicast_group))
         })?;
-        if !group.is_multicast() {
-            return Err(DiscoveryError::Config(format!(
-                "组播地址不在组播范围: {group}"
-            )));
-        }
-        if props.ttl > 255 {
-            return Err(DiscoveryError::Config(format!(
-                "组播 TTL 超出 0-255: {}",
-                props.ttl
-            )));
-        }
-        Ok(Self {
+        let config = Self {
             multicast_group: group,
             multicast_port: props.multicast_port,
             heartbeat_interval: props.heartbeat_interval,
             ttl: props.ttl,
             network_interface: props.network_interface.clone(),
-        })
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// 校验 Provider 配置，保证定时器间隔非零且在安全上限内。
+    fn validate(&self) -> Result<(), DiscoveryError> {
+        if !self.multicast_group.is_multicast() {
+            return Err(DiscoveryError::Config(format!(
+                "组播地址不在组播范围: {}",
+                self.multicast_group
+            )));
+        }
+        if self.multicast_port == 0 {
+            return Err(DiscoveryError::Config(
+                "组播端口必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        validate_interval("UDP 组播心跳间隔", self.heartbeat_interval)?;
+        if self.ttl > 255 {
+            return Err(DiscoveryError::Config(format!(
+                "组播 TTL 超出 0-255: {}",
+                self.ttl
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -214,11 +230,12 @@ impl UdpMulticastProvider {
         callback: Arc<dyn DiscoveryCallback>,
         now_ms: NowMsFn,
     ) -> Result<Self, DiscoveryError> {
+        config.validate()?;
         if self_info.client_id.trim().is_empty() {
             return Err(DiscoveryError::Config("自身 clientId 不能为空".to_owned()));
         }
         let (interface_name, interface_ip) = resolve_multicast_interface(&config);
-        let socket = create_multicast_socket(config.multicast_port)?;
+        let socket = create_multicast_socket(config.multicast_port, interface_ip)?;
         let join_address = interface_ip.unwrap_or(Ipv4Addr::UNSPECIFIED);
         if let Err(error) = socket.join_multicast_v4(config.multicast_group, join_address) {
             warn!(
@@ -427,10 +444,15 @@ async fn send_heartbeat(
     Ok(())
 }
 
-/// 创建组播套接字：`SO_REUSEADDR` + 非阻塞 + 绑定 `0.0.0.0:port`。
+/// 创建组播套接字：`SO_REUSEADDR` + 非阻塞 + 绑定 `0.0.0.0:port`，有选定网卡时
+/// 以 `IP_MULTICAST_IF` 固定发送出口（等价源 `setNetworkInterface`）。
 ///
-/// 形参 `port`：组播端口。
-fn create_multicast_socket(port: u16) -> Result<UdpSocket, DiscoveryError> {
+/// 形参 `port`：组播端口；
+/// 形参 `interface_ip`：选定的网卡地址（`None` 使用系统默认出口）。
+fn create_multicast_socket(
+    port: u16,
+    interface_ip: Option<Ipv4Addr>,
+) -> Result<UdpSocket, DiscoveryError> {
     let socket = socket2::Socket::new(
         socket2::Domain::IPV4,
         socket2::Type::DGRAM,
@@ -440,6 +462,9 @@ fn create_multicast_socket(port: u16) -> Result<UdpSocket, DiscoveryError> {
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+    if let Some(interface_ip) = interface_ip {
+        socket.set_multicast_if_v4(&interface_ip)?;
+    }
     let std_socket: StdUdpSocket = socket.into();
     Ok(UdpSocket::from_std(std_socket)?)
 }
@@ -558,7 +583,7 @@ mod tests {
 
     use super::{RecordingCallback, UdpMessageCodec, UdpMulticastProvider, UdpProviderConfig};
     use crate::discovery::model::PeerInfo;
-    use crate::discovery::{DiscoveryCallback, UdpProperties};
+    use crate::discovery::{DiscoveryCallback, MAX_INTERVAL_SECONDS, UdpProperties};
 
     /// 构造固定对端。
     fn full_peer() -> PeerInfo {
@@ -716,6 +741,14 @@ mod tests {
         props.multicast_group = "239.0.0.1".to_owned();
         props.ttl = 256;
         assert!(UdpProviderConfig::from_properties(&props).is_err());
+        props.ttl = 1;
+        props.multicast_port = 0;
+        assert!(UdpProviderConfig::from_properties(&props).is_err());
+        props.multicast_port = 54321;
+        props.heartbeat_interval = Duration::ZERO;
+        assert!(UdpProviderConfig::from_properties(&props).is_err());
+        props.heartbeat_interval = Duration::from_secs(MAX_INTERVAL_SECONDS + 1);
+        assert!(UdpProviderConfig::from_properties(&props).is_err());
     }
 
     /// 空自身 clientId 拒绝启动。
@@ -733,6 +766,42 @@ mod tests {
             UdpMulticastProvider::start(config, self_info, Arc::new(RecordingCallback::default()))
                 .await;
         assert!(result.is_err());
+    }
+
+    /// 非法端口/心跳间隔在绑定与派生任务之前返回错误（不 panic）。
+    #[tokio::test]
+    async fn should_reject_invalid_provider_timing_before_binding() {
+        let callback: Arc<dyn DiscoveryCallback> = Arc::new(RecordingCallback::default());
+        let self_info = PeerInfo::new(
+            "self-1",
+            "本机",
+            "127.0.0.1",
+            8080,
+            Vec::new(),
+            0,
+            BTreeMap::new(),
+        );
+        let cases = [
+            ("零心跳", free_udp_port(), Duration::ZERO),
+            (
+                "超长心跳",
+                free_udp_port(),
+                Duration::from_secs(MAX_INTERVAL_SECONDS + 1),
+            ),
+            ("零端口", 0_u16, Duration::from_secs(1)),
+        ];
+        for (label, port, heartbeat) in cases {
+            let config = UdpProviderConfig {
+                multicast_group: Ipv4Addr::new(239, 255, 255, 250),
+                multicast_port: port,
+                heartbeat_interval: heartbeat,
+                ttl: 1,
+                network_interface: None,
+            };
+            let result =
+                UdpMulticastProvider::start(config, self_info.clone(), Arc::clone(&callback)).await;
+            assert!(result.is_err(), "{label} 应在启动前被拒绝");
+        }
     }
 
     /// 真实组播网络冒烟：gated（`OL_DISCOVERY_NET_SMOKE=1`），环境不支持时输出 SKIP。

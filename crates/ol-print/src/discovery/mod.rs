@@ -20,6 +20,7 @@ pub mod model;
 pub mod registry;
 pub mod udp;
 
+use std::io::Error as IoError;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -62,6 +63,29 @@ pub const DEFAULT_PEER_TIMEOUT_MS: i64 = 15_000;
 pub const DEFAULT_EVICT_INTERVAL_MS: u64 = 5_000;
 /// mDNS 续约间隔（秒）：`ol-core` 配置未暴露该键，按规格默认 10 秒。
 pub const DEFAULT_MDNS_RENEW_INTERVAL_SECONDS: u64 = 10;
+/// 定时器类配置的秒上限：对齐源 Java `int` 秒上限（约 68 年），并保证
+/// `Instant + Duration` 不会溢出（见 P-237）。
+pub const MAX_INTERVAL_SECONDS: u64 = i32::MAX as u64;
+/// 毫秒类配置（`peerTimeout`/`evictInterval`）的上限（等价 `i32::MAX` 秒）。
+pub const MAX_INTERVAL_MILLIS: u64 = MAX_INTERVAL_SECONDS * 1_000;
+/// Provider 定时器可接受的最大间隔。
+pub const MAX_PROVIDER_INTERVAL: Duration = Duration::from_secs(MAX_INTERVAL_SECONDS);
+
+/// 校验定时器间隔：必须大于 0 且不超过 [`MAX_PROVIDER_INTERVAL`]。
+///
+/// 形参 `name`：配置项名称（用于错误文案）；
+/// 形参 `value`：待校验间隔。
+pub(crate) fn validate_interval(name: &str, value: Duration) -> Result<(), DiscoveryError> {
+    if value.is_zero() {
+        return Err(DiscoveryError::Config(format!("{name} 必须大于 0")));
+    }
+    if value > MAX_PROVIDER_INTERVAL {
+        return Err(DiscoveryError::Config(format!(
+            "{name} 超出上限（{MAX_INTERVAL_SECONDS} 秒）"
+        )));
+    }
+    Ok(())
+}
 
 /// 当前时间提供器（epoch 毫秒）；生产使用系统墙钟，测试可注入假时钟。
 pub type NowMsFn = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -82,7 +106,7 @@ pub enum DiscoveryError {
     Config(String),
     /// 网络资源（套接字、组播组、监听端口）初始化失败。
     #[error("发现网络初始化失败: {0}")]
-    Network(#[from] std::io::Error),
+    Network(#[from] IoError),
     /// 报文序列化失败或超出协议上限。
     #[error("发现报文编解码失败: {0}")]
     Codec(String),
@@ -185,8 +209,11 @@ impl DiscoveryProperties {
     /// 形参 `config`：`ol-core` 已合并默认值、外部 yml 与命令行覆盖的完整配置。
     ///
     /// 返回值：解析后的发现属性；客户端标识与名称在此处解析为最终值，端口按
-    /// 「发现端口优先，回退服务器端口」确定。
-    pub fn from_config(config: &Config) -> Self {
+    /// 「发现端口优先，回退服务器端口」确定。数值约束按源 JSR-303 校验
+    /// （端口 1-65535、peerTimeout/evictInterval ≥1000ms、心跳/协议/超时 ≥1 秒、
+    /// TTL 0-255）；非法配置返回 [`DiscoveryError::Config`]，调用方不得启动 Provider
+    /// （避免 0 间隔导致定时任务 panic）。间隔上限见 [`MAX_INTERVAL_SECONDS`]。
+    pub fn from_config(config: &Config) -> Result<Self, DiscoveryError> {
         let discovery = &config.discovery;
         let client_id = if discovery.client_id.trim().is_empty() {
             Uuid::new_v4().simple().to_string()
@@ -199,7 +226,7 @@ impl DiscoveryProperties {
             discovery.client_name.trim().to_owned()
         };
         let port = discovery.port.unwrap_or(config.server.port);
-        Self {
+        let properties = Self {
             enabled: discovery.enabled,
             client_id,
             client_name,
@@ -228,7 +255,78 @@ impl DiscoveryProperties {
                 indirect_probes: discovery.gossip.indirect_probes as usize,
                 suspect_timeout: Duration::from_secs(discovery.gossip.suspect_timeout),
             },
+        };
+        properties.validate()?;
+        Ok(properties)
+    }
+
+    /// 按源 JSR-303 约束校验映射后的数值配置。
+    ///
+    /// 端口 1-65535；`peerTimeout`/`evictInterval` ≥1000ms；UDP 心跳、Gossip 协议
+    /// 周期与 SUSPECT 超时 ≥1 秒；TTL 0-255；间隔均不超过安全上限。
+    fn validate(&self) -> Result<(), DiscoveryError> {
+        if self.port == 0 {
+            return Err(DiscoveryError::Config(
+                "discovery.port 必须在 1-65535 范围内".to_owned(),
+            ));
         }
+        if self.peer_timeout < Duration::from_millis(1_000) {
+            return Err(DiscoveryError::Config(
+                "discovery.peerTimeout 不能小于 1000ms".to_owned(),
+            ));
+        }
+        if self.peer_timeout > Duration::from_millis(MAX_INTERVAL_MILLIS) {
+            return Err(DiscoveryError::Config(format!(
+                "discovery.peerTimeout 超出上限（{MAX_INTERVAL_SECONDS} 秒）"
+            )));
+        }
+        if self.evict_interval < Duration::from_millis(1_000) {
+            return Err(DiscoveryError::Config(
+                "discovery.evictInterval 不能小于 1000ms".to_owned(),
+            ));
+        }
+        if self.evict_interval > Duration::from_millis(MAX_INTERVAL_MILLIS) {
+            return Err(DiscoveryError::Config(format!(
+                "discovery.evictInterval 超出上限（{MAX_INTERVAL_SECONDS} 秒）"
+            )));
+        }
+        if self.udp.multicast_port == 0 {
+            return Err(DiscoveryError::Config(
+                "discovery.udp.multicastPort 必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        validate_interval(
+            "discovery.udp.heartbeatInterval",
+            self.udp.heartbeat_interval,
+        )?;
+        if self.udp.ttl > 255 {
+            return Err(DiscoveryError::Config(
+                "discovery.udp.ttl 必须在 0-255 范围内".to_owned(),
+            ));
+        }
+        validate_interval(
+            "discovery.mdns.renewIntervalSeconds",
+            self.mdns.renew_interval,
+        )?;
+        if self.gossip.tcp_port == 0 {
+            return Err(DiscoveryError::Config(
+                "discovery.gossip.tcpPort 必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        if self.gossip.udp_port == 0 {
+            return Err(DiscoveryError::Config(
+                "discovery.gossip.udpPort 必须在 1-65535 范围内".to_owned(),
+            ));
+        }
+        validate_interval(
+            "discovery.gossip.protocolPeriod",
+            self.gossip.protocol_period,
+        )?;
+        validate_interval(
+            "discovery.gossip.suspectTimeout",
+            self.gossip.suspect_timeout,
+        )?;
+        Ok(())
     }
 
     /// 构造 UDP 组播 Provider 配置（解析组播地址并校验 TTL）。
@@ -285,14 +383,17 @@ fn local_hostname() -> String {
 mod tests {
     use std::time::Duration;
 
-    use ol_core::config::defaults;
+    use ol_core::config::{Config, defaults};
 
-    use super::{DiscoveryProperties, local_hostname, parse_seed_nodes};
+    use super::{
+        DiscoveryProperties, MAX_INTERVAL_MILLIS, MAX_INTERVAL_SECONDS, local_hostname,
+        parse_seed_nodes,
+    };
 
     /// 默认配置映射后应命中源默认值基线。
     #[test]
     fn should_match_source_defaults_when_map_default_config() {
-        let props = DiscoveryProperties::from_config(&defaults());
+        let props = DiscoveryProperties::from_config(&defaults()).expect("默认配置应通过校验");
         assert!(!props.enabled);
         assert_eq!(props.port, 8080);
         assert_eq!(props.peer_timeout, Duration::from_millis(15_000));
@@ -319,7 +420,7 @@ mod tests {
     #[test]
     fn should_generate_client_identity_when_blank() {
         let config = defaults();
-        let props = DiscoveryProperties::from_config(&config);
+        let props = DiscoveryProperties::from_config(&config).expect("默认配置应通过校验");
         assert_eq!(props.client_id.len(), 32);
         assert!(
             props
@@ -343,7 +444,7 @@ mod tests {
         config.discovery.client_name = "node-1".to_owned();
         config.discovery.port = Some(9000);
         config.discovery.gossip.seed_nodes = " 10.0.0.1:54322 , ,host:54322 ".to_owned();
-        let props = DiscoveryProperties::from_config(&config);
+        let props = DiscoveryProperties::from_config(&config).expect("显式配置应通过校验");
         assert_eq!(props.client_id, "client-1");
         assert_eq!(props.client_name, "node-1");
         assert_eq!(props.port, 9000);
@@ -372,7 +473,7 @@ mod tests {
     /// Provider 配置映射：组播地址解析与 Gossip 默认端口/超时。
     #[test]
     fn should_map_provider_configs_from_properties() {
-        let props = DiscoveryProperties::from_config(&defaults());
+        let props = DiscoveryProperties::from_config(&defaults()).expect("默认配置应通过校验");
         let udp = props.udp_provider_config().expect("默认组播配置应可解析");
         assert_eq!(
             udp.multicast_group,
@@ -389,5 +490,115 @@ mod tests {
         assert_eq!(gossip.indirect_probes, 3);
         assert_eq!(gossip.suspect_timeout, Duration::from_secs(5));
         assert_eq!(gossip.tcp_timeout, Duration::from_millis(3_000));
+    }
+
+    /// 断言给定配置变更会触发校验错误。
+    ///
+    /// 形参 `label`：失败时的说明；
+    /// 形参 `mutate`：对默认配置施加的非法变更。
+    fn assert_invalid(label: &str, mutate: impl Fn(&mut Config)) {
+        let mut config = defaults();
+        mutate(&mut config);
+        assert!(
+            DiscoveryProperties::from_config(&config).is_err(),
+            "{label} 应被拒绝"
+        );
+    }
+
+    /// 源 JSR-303 下界：0/低于最小值的端口与间隔必须返回错误（避免定时任务 panic）。
+    #[test]
+    fn should_reject_values_below_source_minimums() {
+        assert_invalid("discovery.port=0", |config| config.discovery.port = Some(0));
+        assert_invalid("server.port=0 且未配置发现端口", |config| {
+            config.server.port = 0;
+        });
+        assert_invalid("peerTimeout=0", |config| {
+            config.discovery.peer_timeout = 0;
+        });
+        assert_invalid("peerTimeout=999", |config| {
+            config.discovery.peer_timeout = 999;
+        });
+        assert_invalid("evictInterval=0", |config| {
+            config.discovery.evict_interval = 0;
+        });
+        assert_invalid("evictInterval=999", |config| {
+            config.discovery.evict_interval = 999;
+        });
+        assert_invalid("udp.multicastPort=0", |config| {
+            config.discovery.udp.multicast_port = 0;
+        });
+        assert_invalid("udp.heartbeatInterval=0", |config| {
+            config.discovery.udp.heartbeat_interval = 0;
+        });
+        assert_invalid("udp.ttl=256", |config| {
+            config.discovery.udp.ttl = 256;
+        });
+        assert_invalid("gossip.tcpPort=0", |config| {
+            config.discovery.gossip.tcp_port = 0;
+        });
+        assert_invalid("gossip.udpPort=0", |config| {
+            config.discovery.gossip.udp_port = 0;
+        });
+        assert_invalid("gossip.protocolPeriod=0", |config| {
+            config.discovery.gossip.protocol_period = 0;
+        });
+        assert_invalid("gossip.suspectTimeout=0", |config| {
+            config.discovery.gossip.suspect_timeout = 0;
+        });
+    }
+
+    /// 定时器上限：极大值配置返回错误，避免 `Instant + Duration` 溢出。
+    #[test]
+    fn should_reject_extreme_interval_values() {
+        assert_invalid("peerTimeout 超上限", |config| {
+            config.discovery.peer_timeout = MAX_INTERVAL_MILLIS + 1;
+        });
+        assert_invalid("peerTimeout=u64::MAX", |config| {
+            config.discovery.peer_timeout = u64::MAX;
+        });
+        assert_invalid("evictInterval 超上限", |config| {
+            config.discovery.evict_interval = MAX_INTERVAL_MILLIS + 1;
+        });
+        assert_invalid("evictInterval=u64::MAX", |config| {
+            config.discovery.evict_interval = u64::MAX;
+        });
+        assert_invalid("heartbeatInterval 超上限", |config| {
+            config.discovery.udp.heartbeat_interval = MAX_INTERVAL_SECONDS + 1;
+        });
+        assert_invalid("heartbeatInterval=u64::MAX", |config| {
+            config.discovery.udp.heartbeat_interval = u64::MAX;
+        });
+        assert_invalid("protocolPeriod 超上限", |config| {
+            config.discovery.gossip.protocol_period = MAX_INTERVAL_SECONDS + 1;
+        });
+        assert_invalid("protocolPeriod=u64::MAX", |config| {
+            config.discovery.gossip.protocol_period = u64::MAX;
+        });
+        assert_invalid("suspectTimeout 超上限", |config| {
+            config.discovery.gossip.suspect_timeout = MAX_INTERVAL_SECONDS + 1;
+        });
+        assert_invalid("suspectTimeout=u64::MAX", |config| {
+            config.discovery.gossip.suspect_timeout = u64::MAX;
+        });
+    }
+
+    /// 边界值（下界/上界）应通过校验且不 panic。
+    #[test]
+    fn should_accept_boundary_values() {
+        let mut config = defaults();
+        config.discovery.port = Some(u16::MAX);
+        config.discovery.peer_timeout = MAX_INTERVAL_MILLIS;
+        config.discovery.evict_interval = 1_000;
+        config.discovery.udp.multicast_port = 1;
+        config.discovery.udp.heartbeat_interval = MAX_INTERVAL_SECONDS;
+        config.discovery.udp.ttl = 255;
+        config.discovery.gossip.tcp_port = 1;
+        config.discovery.gossip.udp_port = u16::MAX;
+        config.discovery.gossip.protocol_period = 1;
+        config.discovery.gossip.suspect_timeout = MAX_INTERVAL_SECONDS;
+        config.discovery.gossip.indirect_probes = u32::MAX;
+        let props = DiscoveryProperties::from_config(&config).expect("边界值应通过校验");
+        assert_eq!(props.port, u16::MAX);
+        assert_eq!(props.udp.ttl, 255);
     }
 }

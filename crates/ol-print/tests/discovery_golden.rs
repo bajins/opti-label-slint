@@ -17,8 +17,9 @@ use ol_print::discovery::model::{DiscoveryEvent, DiscoveryEventType, PeerInfo};
 use ol_print::discovery::registry::RegisterOutcome;
 use ol_print::discovery::udp::UdpMessageCodec;
 use ol_print::discovery::{
-    DiscoveryProperties, GossipEngine, GossipEngineConfig, GossipEvent, GossipMessage, GossipState,
-    MemberState, MemberStatus, PeerRegistry, UdpProviderConfig, decode_tcp_frame, encode_tcp_frame,
+    DiscoveryProperties, GossipDirective, GossipEngine, GossipEngineConfig, GossipEvent,
+    GossipMessage, GossipState, GossipType, MemberState, MemberStatus, PeerRegistry,
+    UdpProviderConfig, decode_tcp_frame, encode_tcp_frame,
 };
 
 /// 计算字节数组的 SHA-256 小写十六进制摘要。
@@ -262,8 +263,8 @@ fn should_refute_suspect_with_alive_broadcast_in_engine() {
     let alive_broadcast = outcome.directives.iter().any(|directive| {
         matches!(
             directive,
-            ol_print::discovery::GossipDirective::UdpBroadcast(message)
-                if message.kind == ol_print::discovery::GossipType::Alive
+            GossipDirective::UdpBroadcast(message)
+                if message.kind == GossipType::Alive
         )
     });
     assert!(alive_broadcast, "应广播 ALIVE 反驳");
@@ -306,8 +307,8 @@ fn should_emit_peer_dead_after_suspect_timeout() {
     )));
     assert!(outcome.directives.iter().any(|directive| matches!(
         directive,
-        ol_print::discovery::GossipDirective::UdpBroadcast(message)
-            if message.kind == ol_print::discovery::GossipType::Dead
+        GossipDirective::UdpBroadcast(message)
+            if message.kind == GossipType::Dead
     )));
 }
 
@@ -326,7 +327,8 @@ fn should_frame_gossip_message_over_tcp() {
 /// 默认配置映射命中源默认值（含 UDP 组播地址与 Gossip 端口）。
 #[test]
 fn should_map_default_discovery_properties() {
-    let props = DiscoveryProperties::from_config(&ol_core::config::defaults());
+    let props =
+        DiscoveryProperties::from_config(&ol_core::config::defaults()).expect("默认配置应通过校验");
     assert!(!props.enabled);
     assert_eq!(props.peer_timeout, Duration::from_millis(15_000));
     assert_eq!(props.evict_interval, Duration::from_millis(5_000));

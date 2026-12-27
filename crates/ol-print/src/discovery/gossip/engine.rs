@@ -313,6 +313,15 @@ impl GossipEngine {
     fn handle_ping_req(&mut self, message: &GossipMessage, now_ms: i64) -> GossipOutcome {
         let mut outcome = self.merge_members(message.members.as_ref(), now_ms);
         let Some(target_id) = message.target_id.as_deref() else {
+            // 源：targetId 为 null 时代理无目标信息，回 targetId=null 的 NACK，
+            // 避免请求方一直等待应答超时。
+            let mut reply = GossipMessage::ping_req_nack(
+                self.self_client_id(),
+                "",
+                self.state.self_incarnation(),
+            );
+            reply.target_id = None;
+            outcome.reply = Some(reply);
             return outcome;
         };
         let probe = self.state.get(target_id).and_then(|member| {
@@ -775,6 +784,24 @@ mod tests {
             outcome.reply.as_ref().map(|reply| reply.kind),
             Some(GossipType::PingReqNack)
         );
+    }
+
+    /// PING_REQ 缺少 targetId：立即回 targetId=null 的 NACK，避免请求方等待超时。
+    #[test]
+    fn should_reply_nack_when_ping_req_without_target() {
+        let mut engine = engine();
+        let request = GossipMessage {
+            kind: GossipType::PingReq,
+            sender_id: "s9".to_owned(),
+            incarnation: 0,
+            members: None,
+            target_id: None,
+        };
+        let outcome = engine.on_message(&request, 2_000);
+        let reply = outcome.reply.expect("应回 NACK");
+        assert_eq!(reply.kind, GossipType::PingReqNack);
+        assert!(reply.target_id.is_none());
+        assert!(outcome.probe.is_none());
     }
 
     /// 完成 PING_REQ：目标可达回 ACK（携带成员表），不可达回 NACK。
