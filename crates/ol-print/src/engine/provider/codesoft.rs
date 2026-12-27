@@ -207,9 +207,9 @@ impl CodeSoftPrintProvider {
             deadline,
         };
         let result = self.run_document(&context, &mut owned, &mut active_document);
-        // finally（对齐源 `CodeSoftUtils.initialize`）：先释放工具层对象，再关闭全部文档，
+        // finally（对齐源 `CodeSoftUtils.initialize`）：先逆序释放工具层对象，再关闭全部文档，
         // 最后释放活动文档与文档集合；清理失败只告警，不覆盖主流程错误。
-        for object in &owned {
+        for object in owned.iter().rev() {
             backend.release_object(object);
         }
         let close_timeout = deadline.remaining().unwrap_or(CLEANUP_TIMEOUT);
@@ -262,11 +262,15 @@ impl CodeSoftPrintProvider {
                 remaining(deadline)?,
             )
         })?;
-        if open.is_none() {
+        let Some(opened) = open else {
             return Err(CodeSoftError::Message(format!(
                 "Open file fail: {}",
                 absolute_path.display()
             )));
+        };
+        // 源丢弃 Open 返回的 Variant 依赖 GC；Rust 显式登记文档对象，finally 释放句柄。
+        if let ComValue::Object(document) = opened {
+            owned.push(document);
         }
         let active = backend
             .get(root, "ActiveDocument", remaining(deadline)?)?
@@ -302,19 +306,19 @@ impl CodeSoftPrintProvider {
             return Ok(());
         }
 
+        // 每个对象取得后立即登记释放，任一后续获取失败都不会泄漏已取得的对象。
         let variables = backend
             .get(&active, "Variables", remaining(deadline)?)?
             .into_object()?;
+        owned.push(variables.clone());
         let free_variables = backend
             .get(&variables, "FreeVariables", remaining(deadline)?)?
             .into_object()?;
+        owned.push(free_variables.clone());
         let form_variables = backend
             .get(&variables, "FormVariables", remaining(deadline)?)?
             .into_object()?;
-        // 释放顺序对齐源 finally：printer → free → form → variables。
-        owned.push(free_variables.clone());
         owned.push(form_variables.clone());
-        owned.push(variables);
 
         for (index, row) in rows.iter().enumerate() {
             for (key, value) in row {

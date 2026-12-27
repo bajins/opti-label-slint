@@ -88,8 +88,10 @@ pub fn write_multicolumn(
     rows: &[Vec<CellValue>],
 ) -> Result<(), String> {
     let sheet_name = match path.exists() {
-        true => read_first_sheet_headers(path)
-            .map(|(name, _)| sanitize_sheet_name(&name))
+        // 保留首表名只需工作簿元数据；不加载整表单元格区域（源 POI 清空首表行，
+        // 不保留旧单元格内容，读取旧数据没有语义价值）。
+        true => read_first_sheet_name(path)
+            .map(|name| sanitize_sheet_name(&name))
             .unwrap_or_else(|| DEFAULT_SHEET_NAME.to_owned()),
         false => DEFAULT_SHEET_NAME.to_owned(),
     };
@@ -99,10 +101,24 @@ pub fn write_multicolumn(
     }
 }
 
-/// 读取既有数据源文件的首表名与首行文本。
+/// 读取既有数据源文件的首表名（轻量 API：只取工作簿元数据，不加载单元格区域）。
 ///
-/// 文件不存在或无法作为工作簿读取时返回 `None`（调用方回退 `Sheet1`，对齐源读取
-/// 既有文件失败时新建空工作簿的分支）。
+/// xlsx 读取器仅解析工作簿元数据；xls 读取器打开时解析整份 BIFF 工作簿，但本函数不
+/// 复制单元格区域。文件不存在或无法作为工作簿读取时返回 `None`（写入方回退 `Sheet1`）。
+///
+/// 形参 `path`：数据源文件路径。
+pub fn read_first_sheet_name(path: &Path) -> Option<String> {
+    if !path.exists() {
+        return None;
+    }
+    let workbook = open_workbook_auto(path).ok()?;
+    workbook.sheet_names().first().cloned()
+}
+
+/// 读取既有数据源文件的首表名与首行文本（诊断/测试辅助）。
+///
+/// 写入路径不使用本函数（仅用 [`read_first_sheet_name`] 保留表名，避免加载整张表）；
+/// 本函数保留给测试与诊断，会读取首表单元格区域。文件不存在或无法读取时返回 `None`。
 ///
 /// 形参 `path`：数据源文件路径。
 pub fn read_first_sheet_headers(path: &Path) -> Option<(String, Vec<String>)> {
@@ -480,7 +496,8 @@ mod tests {
     use calamine::{Data, Reader as _, open_workbook_auto};
 
     use super::{
-        CellValue, ExcelFormat, read_first_sheet_headers, write_multicolumn, write_xls, write_xlsx,
+        CellValue, ExcelFormat, read_first_sheet_headers, read_first_sheet_name, write_multicolumn,
+        write_xls, write_xlsx,
     };
     use crate::fonts::test_support::TempDir;
 
@@ -640,6 +657,21 @@ mod tests {
                 "{file_name} 首行文本应可读"
             );
         }
+    }
+
+    #[test]
+    fn should_read_first_sheet_name_without_row_data() {
+        let dir = TempDir::new("excel-sheet-name");
+        let path = dir.path().join("name.xlsx");
+        write_xlsx(&path, "数据源", &["h".to_owned()], &[]).expect("夹具写入应成功");
+        assert_eq!(read_first_sheet_name(&path).as_deref(), Some("数据源"));
+        assert_eq!(
+            read_first_sheet_name(&dir.path().join("missing.xlsx")),
+            None
+        );
+        let broken = dir.path().join("broken.xls");
+        fs::write(&broken, b"not excel").expect("写入损坏文件应成功");
+        assert_eq!(read_first_sheet_name(&broken), None);
     }
 
     #[test]

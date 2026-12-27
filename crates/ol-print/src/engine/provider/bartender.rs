@@ -18,7 +18,7 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -263,14 +263,18 @@ impl BartenderPrintProvider {
         let app = backend
             .create_object(BARTENDER_PROG_ID, remaining(deadline)?)
             .map_err(BartenderError::Connect)?;
-        let formats = match backend
-            .get(&app, "Formats", remaining(deadline)?)?
-            .into_object()
-        {
+        // 应用对象创建成功后，任何初始化失败都必须退出并释放，避免重试反复积累实例。
+        let formats = match Self::formats_of(backend.as_ref(), &app, deadline) {
             Ok(formats) => formats,
-            Err(_) => {
+            Err(failure) => {
+                let cleanup_timeout = deadline.remaining().unwrap_or(CLEANUP_TIMEOUT);
+                if let Err(cause) =
+                    backend.call(&app, "Quit", vec![ComValue::Bool(false)], cleanup_timeout)
+                {
+                    warn!(%cause, "退出初始化失败的 BarTender 应用失败");
+                }
                 backend.release_object(&app);
-                return Err(BartenderError::Unexpected);
+                return Err(failure);
             }
         };
         let session = BartenderSession {
@@ -280,6 +284,24 @@ impl BartenderPrintProvider {
         };
         *session_slot = Some(session.clone());
         Ok(session)
+    }
+
+    /// 读取应用对象的 `Formats` 集合；失败时由调用方负责释放应用对象。
+    ///
+    /// 形参 `backend`：COM 后端；
+    /// 形参 `app`：已创建的 BarTender 应用对象；
+    /// 形参 `deadline`：整体期限。
+    fn formats_of(
+        backend: &dyn ComBackend,
+        app: &ComObject,
+        deadline: &ComDeadline,
+    ) -> Result<ComObject, BartenderError> {
+        let timeout = remaining(deadline)?;
+        backend
+            .get(app, "Formats", timeout)
+            .map_err(BartenderError::Com)?
+            .into_object()
+            .map_err(|_| BartenderError::Unexpected)
     }
 
     /// 对已打开的标签格式执行打印：设置打印机，按数据/多列开关分流。
@@ -396,7 +418,12 @@ impl BartenderPrintProvider {
         {
             warn!(path = %directory.display(), %cause, "创建数据源目录失败");
         }
-        let path = directory.join(file_name);
+        // 对齐源 `new File(datasPath + File.separator + fileName)` 的字符串拼接语义：
+        // 绝对 fileName 不会替换数据源目录（`Path::join` 会），避免写到目录之外。
+        let path = PathBuf::from(format!(
+            "{}{MAIN_SEPARATOR}{file_name}",
+            env.settings.datas_path
+        ));
         let headers: Vec<String> = rows
             .first()
             .map(|row| row.keys().cloned().collect())
@@ -572,7 +599,9 @@ mod tests {
     use crate::engine::com::ComDeadline;
     use crate::engine::com::ComError;
     use crate::engine::com::ComRetryPolicy;
+    use crate::engine::com::ComValue;
     use crate::engine::com::excel::CellValue;
+    use crate::engine::error::PrintError;
     use crate::engine::provider::PrintProvider;
     use crate::engine::request::PrintRequest;
     use crate::fonts::test_support::TempDir;
@@ -604,23 +633,20 @@ mod tests {
 
     #[test]
     fn should_convert_scalar_values_like_source() {
-        assert_eq!(single_value(&json!(null)), Some(super::ComValue::Null));
-        assert_eq!(
-            single_value(&json!(true)),
-            Some(super::ComValue::Bool(true))
-        );
-        assert_eq!(single_value(&json!(25)), Some(super::ComValue::Int(25)));
+        assert_eq!(single_value(&json!(null)), Some(ComValue::Null));
+        assert_eq!(single_value(&json!(true)), Some(ComValue::Bool(true)));
+        assert_eq!(single_value(&json!(25)), Some(ComValue::Int(25)));
         assert_eq!(
             single_value(&json!(1.0)),
-            Some(super::ComValue::String("1.0".to_owned()))
+            Some(ComValue::String("1.0".to_owned()))
         );
         assert_eq!(
             single_value(&json!(1.5)),
-            Some(super::ComValue::String("1.5".to_owned()))
+            Some(ComValue::String("1.5".to_owned()))
         );
         assert_eq!(
             single_value(&json!("文本")),
-            Some(super::ComValue::String("文本".to_owned()))
+            Some(ComValue::String("文本".to_owned()))
         );
         assert_eq!(single_value(&json!([1, 2])), None);
         assert_eq!(single_value(&json!({"a": 1})), None);
@@ -702,7 +728,7 @@ mod tests {
             provider
                 .resolve_template_path(&mut absent)
                 .expect_err("缺模板应失败"),
-            crate::engine::error::PrintError::business(4001, "参数 labelTempData 不能为空")
+            PrintError::business(4001, "参数 labelTempData 不能为空")
         );
     }
 

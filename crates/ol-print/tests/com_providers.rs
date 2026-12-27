@@ -584,6 +584,19 @@ fn invoke_count(calls: &[ComCall], name: &str) -> usize {
         .count()
 }
 
+/// 收集释放对象的诊断标签。
+///
+/// 形参 `calls`：调用记录。
+fn released_labels(calls: &[ComCall]) -> Vec<String> {
+    calls
+        .iter()
+        .filter_map(|call| match call {
+            ComCall::Release { object } => Some(object.label().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// 统计创建对象次数。
 ///
 /// 形参 `calls`：调用记录；
@@ -994,6 +1007,40 @@ fn should_map_bartender_multicolumn_write_failure() {
 }
 
 #[test]
+fn should_not_escape_datas_path_with_absolute_datas_file_name() {
+    let dir = TempDir::new("bartender-absolute-name");
+    let template = dir.path().join("template.btw");
+    fs::write(&template, b"BTW").expect("写入模板应成功");
+    let datas_dir = dir.path().join("datas");
+    let absolute_target = dir.path().join("escaped-data.xlsx");
+    let com = FakeCom::new();
+    let provider = BartenderPrintProvider::with_options(dir.path().to_path_buf(), instant_retry());
+    let env = runtime(
+        Arc::clone(&com) as Arc<dyn ComBackend>,
+        PrintSettings {
+            multicolumn_print: true,
+            datas_path: datas_dir.display().to_string(),
+            datas_file_name: Some(absolute_target.display().to_string()),
+            ..PrintSettings::default()
+        },
+    );
+    let mut print_request = request(2, Some(&template), vec![row(&[("name", json!("Tom"))])]);
+    // 源按字符串拼接：绝对文件名变成数据源目录下的字面名称，写入失败而非写到目录之外。
+    assert_eq!(
+        provider.print(&mut print_request, &env),
+        Err(PrintError::business(
+            5000,
+            "写入 bartender 多列打印数据源文件失败"
+        ))
+    );
+    assert!(
+        !absolute_target.exists(),
+        "绝对文件名不得逃逸到数据源目录之外"
+    );
+    assert_eq!(invoke_count(&com.calls(), "PrintOut"), 0);
+}
+
+#[test]
 fn should_map_bartender_non_object_result_to_generic_failure() {
     let dir = TempDir::new("bartender-unexpected");
     let template = dir.path().join("template.btw");
@@ -1011,6 +1058,51 @@ fn should_map_bartender_non_object_result_to_generic_failure() {
         Err(PrintError::system("BarTender 打印失败"))
     );
     assert_eq!(invoke_count(&com.calls(), "PrintOut"), 0);
+}
+
+#[test]
+fn should_release_bartender_app_when_formats_initialization_fails() {
+    let dir = TempDir::new("bartender-formats-fail");
+    let template = dir.path().join("template.btw");
+    fs::write(&template, b"BTW").expect("写入模板应成功");
+    for error in [
+        ComError::Invoke("Formats 不可用".to_owned()),
+        ComError::Timeout,
+    ] {
+        let com = FakeCom::new();
+        com.fail("Formats", 1, error.clone());
+        let provider =
+            BartenderPrintProvider::with_options(dir.path().to_path_buf(), instant_retry());
+        let env = runtime(
+            Arc::clone(&com) as Arc<dyn ComBackend>,
+            PrintSettings::default(),
+        );
+        let mut print_request = request(2, Some(&template), vec![row(&[("name", json!("Tom"))])]);
+        let result = provider.print(&mut print_request, &env);
+        assert!(result.is_err(), "{error:?} 应失败");
+        let calls = com.calls();
+        assert_eq!(
+            release_count(&calls, BARTENDER_PROG_ID),
+            1,
+            "{error:?} 初始化失败应释放应用对象: {calls:?}"
+        );
+        assert_eq!(
+            invoke_count(&calls, "Quit"),
+            1,
+            "{error:?} 初始化失败应退出应用"
+        );
+    }
+}
+
+/// 统计指定标签对象的释放次数。
+///
+/// 形参 `calls`：调用记录；
+/// 形参 `label`：诊断标签。
+fn release_count(calls: &[ComCall], label: &str) -> usize {
+    calls
+        .iter()
+        .filter(|call| matches!(call, ComCall::Release { object } if object.label() == label))
+        .count()
 }
 
 #[test]
@@ -1095,6 +1187,28 @@ fn should_print_codesoft_rows_in_source_call_order() {
         "invoke CloseAll (1)".to_owned(),
     ];
     assert_eq!(member_sequence(&com.calls()), expected);
+    // Open 返回的文档对象、活动文档与变量集合都应显式释放（不复刻源依赖 GC 的丢弃）。
+    let released = released_labels(&com.calls());
+    assert!(
+        released.iter().any(|label| label.ends_with(".Open")),
+        "Open 返回的文档对象应释放: {released:?}"
+    );
+    assert!(
+        released.iter().any(|label| label.ends_with(".Variables")),
+        "Variables 应释放: {released:?}"
+    );
+    assert!(
+        released
+            .iter()
+            .any(|label| label.ends_with(".FreeVariables")),
+        "FreeVariables 应释放: {released:?}"
+    );
+    assert!(
+        released
+            .iter()
+            .any(|label| label.ends_with(".FormVariables")),
+        "FormVariables 应释放: {released:?}"
+    );
 }
 
 #[test]
@@ -1224,6 +1338,49 @@ fn should_map_codesoft_active_document_and_ole_errors() {
         "打印工具类型[CodeSoft]执行失败: CodeSoft, 错误: COM 调用失败：变量集合异常"
     );
     assert_eq!(invoke_count(&com.calls(), "CloseAll"), 1);
+}
+
+#[test]
+fn should_release_codesoft_objects_when_form_variables_fail() {
+    let dir = TempDir::new("codesoft-form-variables-fail");
+    let template = dir.path().join("template.lbl");
+    fs::write(&template, b"LBL").expect("写入模板应成功");
+    let com = FakeCom::new();
+    com.fail(
+        "FormVariables",
+        1,
+        ComError::Invoke("表单变量不可用".to_owned()),
+    );
+    let provider = CodeSoftPrintProvider::with_options(dir.path().to_path_buf(), instant_retry());
+    let env = runtime(
+        Arc::clone(&com) as Arc<dyn ComBackend>,
+        PrintSettings::default(),
+    );
+    let mut print_request = request(3, Some(&template), vec![row(&[("name", json!("Tom"))])]);
+    let error = provider
+        .print(&mut print_request, &env)
+        .expect_err("FormVariables 失败应终止");
+    assert_eq!(
+        error.message(),
+        "打印工具类型[CodeSoft]执行失败: CodeSoft, 错误: COM 调用失败：表单变量不可用"
+    );
+    let calls = com.calls();
+    let released = released_labels(&calls);
+    assert!(
+        released.iter().any(|label| label.ends_with(".Variables")),
+        "Variables 应释放: {released:?}"
+    );
+    assert!(
+        released
+            .iter()
+            .any(|label| label.ends_with(".FreeVariables")),
+        "FreeVariables 应释放: {released:?}"
+    );
+    assert!(
+        released.iter().any(|label| label.ends_with(".Open")),
+        "Open 文档应释放: {released:?}"
+    );
+    assert_eq!(invoke_count(&calls, "CloseAll"), 1);
 }
 
 #[test]
