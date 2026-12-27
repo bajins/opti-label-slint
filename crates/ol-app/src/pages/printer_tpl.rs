@@ -2033,7 +2033,6 @@ fn detail_save(controller: &Rc<StartupController>) {
         move || audit::with_actor(&actor, || service.save(draft)),
         move |controller, result| match result {
             Ok(saved) => {
-                controller.toast(ToastKind::Success, DETAIL_SAVED_TOAST);
                 let matched = with_printer_page(controller, |page: &PrinterTplPage| {
                     page.detail
                         .borrow()
@@ -2043,6 +2042,7 @@ fn detail_save(controller: &Rc<StartupController>) {
                 if matched != Some(true) {
                     return;
                 }
+                controller.toast(ToastKind::Success, DETAIL_SAVED_TOAST);
                 // 保存成功后保持编辑态：以含 id/审计列的保存实体重进，后续保存走更新。
                 let applied = switch_detail_mode(controller, DetailMode::Edit, Some(saved));
                 if !applied {
@@ -2422,7 +2422,7 @@ fn deliver_copy(
     }
 }
 
-/// 新建模板弹窗确认：校验后按引擎分流保存或显示设计器占位提示。
+/// 新建模板弹窗确认：校验后按引擎分流保存或进入设计器新增模式。
 ///
 /// 形参 `controller`：启动流控制器。
 fn confirm_create(controller: &Rc<StartupController>) {
@@ -2940,6 +2940,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use ol_core::db::{open_pool, run_migrations};
     use ol_core::model::{PrinterTpl, PrtToolType};
     use ol_core::print::model::PrintModel;
     use ol_core::print::validate::{ValidationError, ValidationTarget};
@@ -3823,10 +3824,10 @@ mod tests {
     fn should_persist_and_reload_detail_draft_through_service() {
         let dir = temp_dir();
         let db_path = dir.join("detail.db");
-        let pool = ol_core::db::open_pool(&db_path, "detail-key").unwrap();
+        let pool = open_pool(&db_path, "detail-key").unwrap();
         {
             let mut conn = pool.get().unwrap();
-            ol_core::db::run_migrations(&mut conn).unwrap();
+            run_migrations(&mut conn).unwrap();
         }
         let service = PrinterTplService::new(pool);
         let doc = detail_doc_with_text();

@@ -30,7 +30,7 @@ use ol_core::model::PrinterTpl;
 use ol_core::print::context::PdfPrintContext;
 use ol_core::print::data::PrintData;
 use ol_core::print::model::{PanelDataset, PrintAttribute, PrintModel, PrintPanel};
-use ol_core::print::validate::{ValidationError, ValidationTarget, validate_save};
+use ol_core::print::validate::{ValidationError, validate_save};
 use ol_print::engine::{PrintTaskResult, PrintTaskStatus};
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::{render_preview_with_background, render_preview_with_env};
@@ -487,10 +487,7 @@ impl DesignerController {
         if let Some(target) = first {
             let changed = {
                 let mut ctx = self.ctx.borrow_mut();
-                match target {
-                    ValidationTarget::Paper => ctx.select_paper(),
-                    ValidationTarget::Model(index) => ctx.select_model_only(index),
-                }
+                ctx.select_validation_target(target)
             };
             if changed {
                 *self.property_expanded.borrow_mut() = None;
@@ -4628,6 +4625,8 @@ fn geometry_handle_y(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Weak;
+
     use ol_core::model::{PrinterTpl, PrtToolType};
     use ol_core::print::model::PrintModel;
     use ol_core::print::validate::ValidationTarget;
@@ -4777,8 +4776,6 @@ mod tests {
 
     #[test]
     fn should_select_first_error_component_when_validate_for_save() {
-        use std::rc::Weak;
-
         let controller = super::DesignerController::create(Weak::new());
         let doc = DesignerDoc {
             panel: Default::default(),

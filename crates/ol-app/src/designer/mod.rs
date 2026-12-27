@@ -5,6 +5,8 @@
 //! 画布交互状态机（预览与释放一次提交）、快捷键映射与状态栏文本。后续画布渲染、
 //! 属性、数据与详情页任务只消费这里的接口，Slint 视图不直接拼装或改写打印模型 JSON。
 
+#[cfg(test)]
+mod acceptance;
 pub mod calc_field;
 pub mod canvas;
 pub mod commands;
