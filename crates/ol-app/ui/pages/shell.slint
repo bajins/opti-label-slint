@@ -735,6 +735,12 @@ export component Shell inherits Rectangle {
     in-out property <int> theme-accent: 0;
     // 诊断弹窗是否可见。
     in-out property <bool> diagnostics-visible: false;
+    // 设计器对话框（数据源/数据集/字段/查询参数/自定义变量/批量导入）是否可见；
+    // 可见时全局快捷键与全屏 Esc 让位，弹窗关闭后的焦点由设计器控制器归还。
+    property <bool> designer-dialog-visible: DesignerSourceDialogState.visible
+        || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
+        || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible
+        || DesignerImportDialogState.visible;
     // 用户信息弹层是否可见。
     in-out property <bool> user-popover-visible: false;
     // 应用级模态弹窗（关闭行为/退出确认）是否可见；可见时全局快捷键让位。
@@ -748,6 +754,9 @@ export component Shell inherits Rectangle {
 
     // 打开搜索弹窗并清空关键字（重新列出全部页面）。
     function open-search() {
+        if (root.designer-dialog-visible) {
+            return;
+        }
         root.search-query = "";
         root.search-query-changed("");
         root.user-popover-visible = false;
@@ -756,6 +765,9 @@ export component Shell inherits Rectangle {
 
     // 打开主题弹窗，用当前生效偏好回填草稿。
     function open-theme() {
+        if (root.designer-dialog-visible) {
+            return;
+        }
         root.theme-dark = root.pref-dark;
         root.theme-accent = root.pref-accent;
         root.user-popover-visible = false;
@@ -800,7 +812,8 @@ export component Shell inherits Rectangle {
 
         key-pressed(event) => {
             // 弹窗或应用级模态打开时全局快捷键让位给弹窗。
-            if (!root.modal-visible && !root.search-visible && !root.theme-visible && !root.diagnostics-visible && DialogState.kind == 0) {
+            if (!root.modal-visible && !root.search-visible && !root.theme-visible && !root.diagnostics-visible
+                && !root.designer-dialog-visible && DialogState.kind == 0) {
                 if (event.text == "/") {
                     root.open-search();
                     return accept;
@@ -821,7 +834,7 @@ export component Shell inherits Rectangle {
                 }
             }
             // Esc 退出全屏（弹窗内的 Esc 由弹窗自身优先处理；弹窗打开时快捷键让位）。
-            if (root.fullscreen && event.text == Key.Escape && DialogState.kind == 0) {
+            if (root.fullscreen && event.text == Key.Escape && DialogState.kind == 0 && !root.designer-dialog-visible) {
                 root.fullscreen = false;
                 root.fullscreen-toggle(false);
                 return accept;
@@ -849,8 +862,10 @@ export component Shell inherits Rectangle {
                         root.open-theme();
                     }
                     diagnostics-clicked => {
-                        root.user-popover-visible = false;
-                        root.diagnostics-visible = true;
+                        if (!root.designer-dialog-visible) {
+                            root.user-popover-visible = false;
+                            root.diagnostics-visible = true;
+                        }
                     }
                     search-clicked => {
                         root.open-search();
@@ -985,6 +1000,24 @@ export component Shell inherits Rectangle {
             }
         }
 
+        // 设计器对话框模态层：位于页面内容之上、搜索/主题/诊断与消息弹窗宿主之下，
+        // 覆盖整个内容区（含设计器宿主工具栏与侧栏），对齐源窗口模态；键盘入口在
+        // shortcut-scope 门控，若程序化打开其他弹窗仍可见并可叠加。
+        if (DesignerSourceDialogState.visible || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
+            || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible || DesignerImportDialogState.visible) : Rectangle {
+            y: root.fullscreen ? 0px : 40px;
+            width: 100%;
+            height: root.fullscreen ? root.height : root.height - 40px;
+            background: transparent;
+
+            if DesignerSourceDialogState.visible : DesignerSourceDialog { }
+            if DesignerDatasetDialogState.visible : DesignerDatasetDialog { }
+            if DesignerFieldDialogState.visible : DesignerFieldDialog { }
+            if DesignerQueryParamDialogState.visible : DesignerQueryParamDialog { }
+            if DesignerVariableDialogState.visible : DesignerVariableDialog { }
+            if DesignerImportDialogState.visible : DesignerImportDialog { }
+        }
+
         // 搜索弹窗。
         if root.search-visible : SearchDialog {
             results: root.search-results;
@@ -1026,23 +1059,6 @@ export component Shell inherits Rectangle {
             close => {
                 root.diagnostics-visible = false;
             }
-        }
-
-        // 设计器对话框模态层：位于通用弹窗宿主之下、页面内容之上，覆盖整个内容区
-        // （含设计器宿主工具栏与侧栏），对齐源窗口模态；消息弹窗仍可叠加其上。
-        if (DesignerSourceDialogState.visible || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
-            || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible || DesignerImportDialogState.visible) : Rectangle {
-            y: root.fullscreen ? 0px : 40px;
-            width: 100%;
-            height: root.fullscreen ? root.height : root.height - 40px;
-            background: transparent;
-
-            if DesignerSourceDialogState.visible : DesignerSourceDialog { }
-            if DesignerDatasetDialogState.visible : DesignerDatasetDialog { }
-            if DesignerFieldDialogState.visible : DesignerFieldDialog { }
-            if DesignerQueryParamDialogState.visible : DesignerQueryParamDialog { }
-            if DesignerVariableDialogState.visible : DesignerVariableDialog { }
-            if DesignerImportDialogState.visible : DesignerImportDialog { }
         }
 
         // 通用弹窗宿主：位于内容区最上层（非全屏时避开 40px 顶栏，HeaderBar ✕ 仍可点击；
@@ -1106,34 +1122,34 @@ export component Shell inherits Rectangle {
 
     // 弹窗关闭后把焦点归还给快捷层，保证 / 与 Ctrl+ 快捷键持续可用。
     changed search-visible => {
-        if (!root.search-visible) {
+        if (!root.search-visible && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
     changed theme-visible => {
-        if (!root.theme-visible) {
+        if (!root.theme-visible && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
     changed diagnostics-visible => {
-        if (!root.diagnostics-visible) {
+        if (!root.diagnostics-visible && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
     changed user-popover-visible => {
-        if (!root.user-popover-visible) {
+        if (!root.user-popover-visible && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
     // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层。
     changed modal-visible => {
-        if (!root.modal-visible) {
+        if (!root.modal-visible && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
     // 通用弹窗全部关闭后，把焦点归还主壳快捷层。
     changed dialog-kind => {
-        if (root.dialog-kind == 0) {
+        if (root.dialog-kind == 0 && !root.designer-dialog-visible) {
             shortcut-scope.focus();
         }
     }
