@@ -221,6 +221,7 @@ mod tests {
     use image::{Rgba, RgbaImage};
     use ol_core::print::context::{InstructionEnv, PdfPrintContext};
     use ol_core::print::model::{PrintAttribute, PrintPanel};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// 空计划应补一张白底单页，尺寸按 plan 页尺寸与预览 DPI 换算。
     #[test]
@@ -338,7 +339,14 @@ mod tests {
             ..PrintPanel::default()
         };
         let fonts = FontRegistry::discover(&FontConfig {
-            fonts_dir: std::env::temp_dir().join("ol-print-preview-env-no-fonts"),
+            fonts_dir: {
+                static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+                let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                std::env::temp_dir().join(format!(
+                    "ol-print-preview-env-{}-{sequence}-no-fonts",
+                    std::process::id()
+                ))
+            },
             fonts_default: String::new(),
             fonts_optional: String::new(),
             use_ttf: true,

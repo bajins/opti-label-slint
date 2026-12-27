@@ -31,16 +31,6 @@ use crate::designer::model::{self, DesignerDoc};
 pub const PREVIEW_DPI: f32 = 96.0;
 /// 参数与取值改动防抖停顿（毫秒）。
 pub const DEBOUNCE_MILLIS: u64 = 300;
-/// 左栏参数面板固定宽度（像素）。
-pub const PARAMS_PANE_WIDTH: f32 = 300.0;
-/// 预览视口首选宽度（像素）。
-pub const PREVIEW_VIEWPORT_WIDTH: f32 = 544.0;
-/// 预览视口首选高度（像素）。
-pub const PREVIEW_VIEWPORT_HEIGHT: f32 = 420.0;
-/// 弹窗内容区固定宽度（像素）。
-pub const BODY_WIDTH: f32 = 940.0;
-/// 预览图显示宽度（像素）。
-pub const IMAGE_FIT_WIDTH: f32 = 520.0;
 /// 引擎纵向词表常量（仅 `"p"` 为纵向）。
 pub const ORIENTATION_PORTRAIT: &str = "p";
 /// 横向打印方向常量。
@@ -299,10 +289,7 @@ impl PrintDialogModel {
         attribute: PrintAttribute,
         datas: Vec<PrintData>,
     ) -> Result<PrintRequest, JsonError> {
-        let mut panel = self.panel.clone();
-        panel.print_attribute = Some(attribute);
-        let template_bytes = to_vec(&panel)?;
-        Ok(build_print_request(printer, template_bytes, datas))
+        print_request_from_panel(&self.panel, attribute, printer, datas)
     }
 }
 
@@ -470,7 +457,23 @@ pub fn orientation_value(index: i32) -> &'static str {
     }
 }
 
-/// 为弹窗准备打印属性初值副本：缺失字段按画布纸张 → 面板 → 60×50mm 补齐。
+/// 应用打印方向下拉选择：写入引擎词表值并返回是否发生变化。
+///
+/// 源表单在旧值 `portrait` 显示「横向」后重新选择「横向」时，值会由 `portrait` 变为
+/// `landscape` 并触发参数刷新；已为同一词表值时不改动、不触发刷新。
+///
+/// 形参 `draft`：打印设置草稿（就地写入方向）；
+/// 形参 `index`：下拉下标（0 纵向、1 横向）。
+pub fn select_orientation(draft: &mut PrintDraft, index: i32) -> bool {
+    let next = orientation_value(index);
+    if draft.orientation == next {
+        return false;
+    }
+    draft.orientation = next.to_owned();
+    true
+}
+
+/// 为弹窗准备打印属性初值副本：缺失字段按面板纸张 → 画布纸张 → 60×50mm 补齐。
 ///
 /// 与源 `buildInitialAttribute` 一致返回副本，不修改设计器共享面板。
 ///
@@ -665,6 +668,25 @@ pub fn build_print_request(
         print_datas: Some(datas),
         ..PrintRequest::default()
     }
+}
+
+/// 由渲染面板与确认时刻的打印属性组装打印请求：面板副本写入属性后序列化为
+/// JSON 模板字节（不作为 `jsonData`），不设置 `prtToolType`。
+///
+/// 形参 `panel`：渲染面板副本（会话面板）；
+/// 形参 `attribute`：确认时刻的会话打印属性；
+/// 形参 `printer`：目标打印机名称；
+/// 形参 `datas`：取数合并后的打印数据行。
+pub fn print_request_from_panel(
+    panel: &PrintPanel,
+    attribute: PrintAttribute,
+    printer: &str,
+    datas: Vec<PrintData>,
+) -> Result<PrintRequest, JsonError> {
+    let mut panel = panel.clone();
+    panel.print_attribute = Some(attribute);
+    let template_bytes = to_vec(&panel)?;
+    Ok(build_print_request(printer, template_bytes, datas))
 }
 
 /// 构建预览/打印系统参数：固定首页页码与当前本地日期时间。
@@ -928,6 +950,18 @@ mod tests {
         doc.panel.paper_width = paper_width as f32;
         doc.panel.paper_height = paper_height as f32;
         doc
+    }
+
+    /// 返回本测试独占的字体目录路径（不创建目录，空字体注册表使用）。
+    ///
+    /// 形参 `label`：子目录标识。
+    fn unique_font_dir(label: &str) -> std::path::PathBuf {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "ol-app-print-dialog-{}-{sequence}-{label}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -1248,6 +1282,19 @@ mod tests {
         assert_eq!(orientation_index(Some("landscape")), 1);
         assert_eq!(orientation_value(0), "p");
         assert_eq!(orientation_value(1), "landscape");
+
+        // 旧值 portrait 显示「横向」，重新选择「横向」时归一为引擎词表 landscape。
+        let mut legacy = PrintDraft::from_attribute(&PrintAttribute {
+            print_orientation: Some("portrait".to_owned()),
+            ..PrintAttribute::default()
+        });
+        assert_eq!(legacy.orientation, "portrait");
+        assert_eq!(orientation_index(Some(&legacy.orientation)), 1);
+        assert!(select_orientation(&mut legacy, 1));
+        assert_eq!(legacy.orientation, "landscape");
+        assert!(!select_orientation(&mut legacy, 1), "相同词表值不重复触发");
+        assert!(select_orientation(&mut legacy, 0));
+        assert_eq!(legacy.orientation, "p");
     }
 
     #[test]
@@ -1350,7 +1397,7 @@ mod tests {
         let doc = doc_with(PrintPanel::default(), 60, 50);
         let model = PrintDialogModel::new(&doc, true, Vec::new(), None);
         let fonts = FontRegistry::discover(&FontConfig {
-            fonts_dir: std::env::temp_dir().join("ol-app-print-dialog-no-fonts"),
+            fonts_dir: unique_font_dir("no-fonts"),
             fonts_default: String::new(),
             fonts_optional: String::new(),
             use_ttf: true,

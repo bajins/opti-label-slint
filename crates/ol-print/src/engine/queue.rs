@@ -203,6 +203,38 @@ impl PrintQueueHandle {
             SyncOutcome::TimedOut => Err(PrintError::business(CODE_UNKNOWN, "打印超时")),
         }
     }
+
+    /// 无总体超时地等待任务完成，并按轮询间隔检查外部取消。
+    ///
+    /// 返回 `Ok(Some(result))` 表示任务已完成（成功或失败由调用方检查 `status`）；
+    /// `Ok(None)` 表示 `should_cancel` 返回 true 后放弃等待，已入队任务继续执行；
+    /// 完成但结果为空（任务不存在）返回业务错误「打印失败」。轮询间隔为零按 1ms 处理。
+    ///
+    /// 形参 `poll_interval`：每次等待切片时长（每次切片后检查取消）；
+    /// 形参 `should_cancel`：取消判定闭包，true 表示放弃等待。
+    pub fn wait_result_until_cancelled(
+        &self,
+        poll_interval: Duration,
+        mut should_cancel: impl FnMut() -> bool,
+    ) -> Result<Option<PrintTaskResult>, PrintError> {
+        let slice = if poll_interval.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            poll_interval
+        };
+        loop {
+            if should_cancel() {
+                return Ok(None);
+            }
+            match self.reply.wait(slice) {
+                SyncOutcome::Completed(Some(result)) => return Ok(Some(result)),
+                SyncOutcome::Completed(None) => {
+                    return Err(PrintError::business(CODE_UNKNOWN, "打印失败"));
+                }
+                SyncOutcome::TimedOut => continue,
+            }
+        }
+    }
 }
 
 /// 打印任务：队列调度的最小单元。
@@ -1487,6 +1519,54 @@ mod tests {
         assert_eq!(
             null_handle
                 .wait_result(Duration::ZERO)
+                .expect_err("null 结果应返回打印失败"),
+            PrintError::business(5000, "打印失败")
+        );
+    }
+
+    #[test]
+    fn should_wait_until_cancelled_without_overall_timeout() {
+        // 取消后立即放弃等待，任务通道保持未完成。
+        let cancelled = PrintQueueHandle::new("cancelled".to_owned(), SyncReply::new());
+        let mut checks = 0;
+        let abandoned = cancelled
+            .wait_result_until_cancelled(Duration::from_millis(1), || {
+                checks += 1;
+                checks >= 2
+            })
+            .expect("取消等待不应返回错误");
+        assert!(abandoned.is_none());
+        assert_eq!(checks, 2);
+
+        // 多次轮询切片后到达的结果仍返回终态（无总体超时）。
+        let reply = SyncReply::new();
+        let handle = PrintQueueHandle::new("slow".to_owned(), reply.clone());
+        let result = PrintTaskResult {
+            task_id: Some("slow".to_owned()),
+            status: PrintTaskStatus::Success,
+            result_msg: Some("打印成功".to_owned()),
+            create_time: 1,
+            finish_time: 2,
+        };
+        let expected = result.clone();
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            reply.complete(Some(expected));
+        });
+        let actual = handle
+            .wait_result_until_cancelled(Duration::from_millis(5), || false)
+            .expect("等待应成功")
+            .expect("任务应完成而非取消");
+        assert_eq!(actual, result);
+        worker.join().expect("完成线程应正常结束");
+
+        // 完成 null 与 wait_result 同口径返回「打印失败」。
+        let null_reply = SyncReply::new();
+        null_reply.complete(None);
+        let null_handle = PrintQueueHandle::new("null".to_owned(), null_reply);
+        assert_eq!(
+            null_handle
+                .wait_result_until_cancelled(Duration::from_millis(1), || false)
                 .expect_err("null 结果应返回打印失败"),
             PrintError::business(5000, "打印失败")
         );

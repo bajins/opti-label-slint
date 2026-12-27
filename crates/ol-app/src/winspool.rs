@@ -145,10 +145,8 @@ mod platform {
     pub fn default_printer_name() -> Option<String> {
         let mut needed = 0u32;
         // SAFETY: 空缓冲区是 Win32 规定的探测用法；needed 是有效输出参数。
-        let probe = unsafe { GetDefaultPrinterW(None, &mut needed) };
-        if !probe.as_bool() && needed == 0 {
-            return None;
-        }
+        let _ = unsafe { GetDefaultPrinterW(None, &mut needed) };
+        // 探测调用成功与否均以所需字符数为准：无默认打印机（或失败）时需求为 0。
         if needed == 0 {
             return None;
         }

@@ -17,6 +17,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,10 +31,9 @@ use ol_core::print::context::PdfPrintContext;
 use ol_core::print::data::PrintData;
 use ol_core::print::model::{PanelDataset, PrintAttribute, PrintModel, PrintPanel};
 use ol_core::print::validate::{ValidationError, ValidationTarget, validate_save};
-use ol_print::engine::{PrintTaskResult, PrintTaskStatus, SYNC_WAIT_TIMEOUT};
+use ol_print::engine::{PrintTaskResult, PrintTaskStatus};
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::{render_preview_with_background, render_preview_with_env};
-use serde_json::to_vec;
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     Timer, TimerMode, VecModel,
@@ -199,6 +199,15 @@ struct PrintDialogSession {
     debounce: PrintDebounce,
     /// 打印提交是否在途（按钮禁用防重复点击）。
     printing: bool,
+    /// 后台等待打印终态的取消标记（弹窗关闭/会话释放时置 true，任务继续执行）。
+    wait_cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PrintDialogSession {
+    /// 会话释放时让后台终态等待放弃（已入队任务不受影响）。
+    fn drop(&mut self) {
+        self.wait_cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// 打印确认快照：取数成功后据此组装请求并提交队列。
@@ -2964,6 +2973,7 @@ impl DesignerController {
             model,
             debounce: PrintDebounce::new(),
             printing: false,
+            wait_cancel: Arc::new(AtomicBool::new(false)),
         });
         self.start_print_timer();
         // 源 `show` 后以 runLater 立即应用一次会话参数并渲染；这里同步发起首次预览。
@@ -3252,7 +3262,7 @@ impl DesignerController {
         session.debounce.restart(now);
     }
 
-    /// 打印方向变化：仅在显示方向改变时写入引擎词表值（旧 `portrait` 等原值保留）。
+    /// 打印方向变化：写入引擎词表值（旧 `portrait` 重选「横向」归一为 `landscape`）。
     ///
     /// 形参 `index`：下拉下标（0 纵向、1 横向）。
     fn print_dialog_orientation_changed(&self, index: i32) {
@@ -3261,11 +3271,9 @@ impl DesignerController {
         let Some(session) = print.as_mut() else {
             return;
         };
-        if print_dialog::orientation_index(Some(&session.model.draft.orientation)) == index {
-            return;
+        if print_dialog::select_orientation(&mut session.model.draft, index) {
+            session.debounce.restart(now);
         }
-        session.model.draft.orientation = print_dialog::orientation_value(index).to_owned();
-        session.debounce.restart(now);
     }
 
     /// 打印机下拉变化：仅更新会话选择（不改预览）。
@@ -3410,42 +3418,56 @@ impl DesignerController {
         if let Some(session) = self.print.borrow_mut().as_mut() {
             session.model.panel.print_attribute = Some(submission.attribute.clone());
         }
-        let mut panel = submission.panel;
-        panel.print_attribute = Some(submission.attribute);
-        let template_bytes = match to_vec(&panel) {
-            Ok(bytes) => bytes,
+        let token = submission.token;
+        // 模板序列化由界面线程完成（与源 JavaFX 线程序列化同口径），仅提交与等待在后台。
+        let request = match print_dialog::print_request_from_panel(
+            &submission.panel,
+            submission.attribute,
+            &submission.printer,
+            datas,
+        ) {
+            Ok(request) => request,
             Err(error) => {
                 error!("打印模板序列化失败：{error}");
                 self.finish_print_submit(
-                    submission.token,
+                    token,
                     Err(AppError::Internal("打印模板序列化失败".to_owned())),
                 );
                 return;
             }
         };
-        let request = print_dialog::build_print_request(&submission.printer, template_bytes, datas);
         let Some(host) = self.host.upgrade() else {
             return;
         };
         let Some(services) = host.context.print_services.get().map(Arc::clone) else {
             self.finish_print_submit(
-                submission.token,
+                token,
                 Err(AppError::Internal("打印服务尚未就绪".to_owned())),
             );
+            return;
+        };
+        let Some(wait_cancel) = self
+            .print
+            .borrow()
+            .as_ref()
+            .map(|session| Arc::clone(&session.wait_cancel))
+        else {
             return;
         };
         let Some(weak) = self.self_weak.get().cloned() else {
             return;
         };
-        let token = submission.token;
         host.spawn_task(
             move || {
                 let handle =
                     print_dialog::submit_direct(&services.queue, &services.tasks, &request)
                         .map_err(map_print_error)?;
-                // 后台等待打印终态（源 `PrintDialog` 在 future 完成后提示成功/失败）。
+                // 后台无总体超时地等待打印终态（源 `PrintDialog` 在 future 完成后提示成功/失败）；
+                // 弹窗关闭后放弃等待，已入队任务继续执行。
                 handle
-                    .wait_result(SYNC_WAIT_TIMEOUT)
+                    .wait_result_until_cancelled(Duration::from_millis(100), || {
+                        wait_cancel.load(Ordering::Relaxed)
+                    })
                     .map_err(map_print_error)
             },
             move |_controller, result| {
@@ -3482,8 +3504,8 @@ impl DesignerController {
     /// 打印任务终态：成功提示并关闭；失败提示且保留弹窗供重试。
     ///
     /// 形参 `token`：发起打印时的会话令牌；
-    /// 形参 `result`：队列等待结果（成功或失败状态）。
-    fn finish_print_submit(&self, token: u64, result: Result<PrintTaskResult, AppError>) {
+    /// 形参 `result`：队列等待结果（`None` 表示弹窗关闭后放弃等待）。
+    fn finish_print_submit(&self, token: u64, result: Result<Option<PrintTaskResult>, AppError>) {
         let active = self
             .print
             .borrow()
@@ -3497,7 +3519,9 @@ impl DesignerController {
                 error!("打印任务失败：{error}");
                 true
             }
-            Ok(task) if task.status == PrintTaskStatus::Fail => {
+            // 弹窗关闭后放弃等待：不再提示或恢复按钮，任务继续在队列执行。
+            Ok(None) => return,
+            Ok(Some(task)) if task.status == PrintTaskStatus::Fail => {
                 error!(
                     task_id = task.task_id.as_deref().unwrap_or_default(),
                     result_msg = task.result_msg.as_deref().unwrap_or_default(),
@@ -3505,7 +3529,7 @@ impl DesignerController {
                 );
                 true
             }
-            Ok(_) => false,
+            Ok(Some(_)) => false,
         };
         self.reset_print_busy(token);
         let Some(host) = self.host.upgrade() else {
