@@ -18,7 +18,7 @@ import { TplSupRelDialog } from "../dialogs/tpl_sup_rel_dialog.slint";
 import { TplRuleViewDialog } from "../dialogs/tpl_rule_view_dialog.slint";
 import { ImagePreviewDialog } from "../dialogs/image_preview_dialog.slint";
 import { AboutDialog } from "../dialogs/about_dialog.slint";
-import { RuleGenPlaceholderDialog } from "../dialogs/rulegen_placeholder_dialog.slint";
+import { RuleGenWorkbenchDialog } from "../dialogs/rulegen_workbench_dialog.slint";
 import { OcrLogDetailDialog } from "../dialogs/ocr_log_detail_dialog.slint";
 import { PrinterTplCreateDialog } from "../dialogs/printer_tpl_create_dialog.slint";
 import { DesignerSourceDialog, DesignerSourceDialogState } from "../dialogs/designer_source_dialog.slint";
@@ -1114,8 +1114,8 @@ export component Shell inherits Rectangle {
             // kind == 9 关于弹窗。
             if DialogState.kind == 9 : AboutDialog {
             }
-            // kind == 10 从图生成占位弹窗。
-            if DialogState.kind == 10 : RuleGenPlaceholderDialog {
+            // kind == 10 从图生成规则工作台（含二级弹窗）。
+            if DialogState.kind == 10 : RuleGenWorkbenchDialog {
             }
             // kind == 11 识别日志详情弹窗。
             if DialogState.kind == 11 : OcrLogDetailDialog {

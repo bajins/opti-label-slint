@@ -117,6 +117,12 @@ export global LabelTplPageState {
     in-out property <[TableRow]> rule-rows;
     // 规则子表空态文案。
     in-out property <string> rule-empty-text: "暂无规则，选择图片后点击「从图生成」一键配置";
+    // 规则子表滚动目标行（-1 无）与触发序号。
+    in-out property <int> rule-scroll-row: -1;
+    in-out property <int> rule-scroll-seq: 0;
+    // 规则子表闪烁目标行（-1 无）与触发序号。
+    in-out property <int> rule-flash-row: -1;
+    in-out property <int> rule-flash-seq: 0;
     // 关联供应商子表列定义。
     in-out property <[TableColumn]> sup-columns;
     // 关联供应商子表行模型。
@@ -271,6 +277,16 @@ component SubTable inherits Rectangle {
     in property <string> empty-text;
     // 勾选列下标；-1 表示无勾选列。
     in property <int> checkbox-column: -1;
+    // 滚动目标行（-1 无）与触发序号：序号变化时把目标行滚到可视区。
+    in property <int> scroll-row: -1;
+    in property <int> scroll-seq: 0;
+    // 闪烁目标行（-1 无）与触发序号：序号变化时执行双脉冲高亮。
+    in property <int> flash-row: -1;
+    in property <int> flash-seq: 0;
+    // 双脉冲高亮当前是否点亮。
+    property <bool> flash-on: false;
+    // 已完成的脉冲切换次数（亮-灭-亮-灭共四次）。
+    property <int> flash-tick: 0;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
 
@@ -303,6 +319,53 @@ component SubTable inherits Rectangle {
     clip: true;
     accessible-role: table;
     accessible-label: root.checkbox-column >= 0 ? "关联供应商子表" : "规则子表";
+
+    // 滚动目标变化：按 32px 行高把目标行顶对齐到可视区。
+    changed scroll-seq => {
+        if root.scroll-row >= 0 {
+            sub-flick.scroll-to(
+                { x: sub-flick.content-x, y: root.scroll-row * 32px },
+                ScrollBehavior.instant
+            );
+        }
+    }
+
+    // 闪烁目标变化：启动 200ms 间隔的双脉冲（亮-灭-亮-灭）。
+    changed flash-seq => {
+        if root.flash-row >= 0 {
+            root.flash-tick = 0;
+            root.flash-on = true;
+            flash-timer.restart();
+        }
+    }
+
+    flash-timer := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => {
+            root.flash-tick += 1;
+            root.flash-on = !root.flash-on;
+            if root.flash-tick >= 4 {
+                root.flash-on = false;
+                flash-timer.running = false;
+            }
+        }
+    }
+
+    // 组件在应用回填后重建时（如切回规则页签）按当前目标补触发滚动与脉冲。
+    init => {
+        if root.scroll-row >= 0 {
+            sub-flick.scroll-to(
+                { x: sub-flick.content-x, y: root.scroll-row * 32px },
+                ScrollBehavior.instant
+            );
+        }
+        if root.flash-row >= 0 {
+            root.flash-tick = 0;
+            root.flash-on = true;
+            flash-timer.restart();
+        }
+    }
 
     VerticalLayout {
         spacing: 0px;
@@ -373,7 +436,9 @@ component SubTable inherits Rectangle {
 
                 for row[index] in root.rows : Rectangle {
                     height: 32px;
-                    background: row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
+                    background: index == root.flash-row && root.flash-on
+                        ? Theme.primary.with-alpha(0.20)
+                        : row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
                     accessible-role: list-item;
                     accessible-label: root.row-label(index);
                     accessible-action-default => {
@@ -1108,6 +1173,10 @@ export component LabelTplPage inherits Rectangle {
                         columns: LabelTplPageState.rule-columns;
                         rows: LabelTplPageState.rule-rows;
                         empty-text: LabelTplPageState.rule-empty-text;
+                        scroll-row: LabelTplPageState.rule-scroll-row;
+                        scroll-seq: LabelTplPageState.rule-scroll-seq;
+                        flash-row: LabelTplPageState.rule-flash-row;
+                        flash-seq: LabelTplPageState.rule-flash-seq;
                         row-activated(id) => {
                             LabelTplPageState.rule-row-activated(id);
                         }

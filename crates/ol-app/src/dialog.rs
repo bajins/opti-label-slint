@@ -226,8 +226,8 @@ pub enum DialogLayer {
     ImagePreview,
     /// 关于弹窗。
     About,
-    /// 从图生成占位弹窗。
-    RuleGenPlaceholder,
+    /// 从图生成规则工作台。
+    RuleGenWorkbench,
     /// 识别日志详情弹窗。
     OcrLogDetail,
     /// 打印模板新建弹窗。
@@ -251,7 +251,7 @@ impl DialogLayer {
             DialogLayer::TplRuleView => 7,
             DialogLayer::ImagePreview => 8,
             DialogLayer::About => 9,
-            DialogLayer::RuleGenPlaceholder => 10,
+            DialogLayer::RuleGenWorkbench => 10,
             DialogLayer::OcrLogDetail => 11,
             DialogLayer::PrinterTplCreate => 12,
             DialogLayer::PrinterTplFile => 13,
@@ -548,7 +548,7 @@ mod tests {
             (DialogLayer::TplRuleView, 7),
             (DialogLayer::ImagePreview, 8),
             (DialogLayer::About, 9),
-            (DialogLayer::RuleGenPlaceholder, 10),
+            (DialogLayer::RuleGenWorkbench, 10),
             (DialogLayer::OcrLogDetail, 11),
             (DialogLayer::PrinterTplCreate, 12),
             (DialogLayer::PrinterTplFile, 13),

@@ -1,0 +1,305 @@
+// 从图生成「测试」二级弹窗：用当前合成规则对可编辑的 OCR 全文与各码内容回测，
+// 结果表三列展示目标字段/识别提取值/二维码提取值，码行尾显示命中 ✓。
+// 输入变化经 300ms 防抖自动重跑，失焦立即重跑；Esc 关闭并回到工作台。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+
+// 码内容输入行：行下标、显示文本（控制字符已转义）、是否命中。
+export struct RuleGenTestInput {
+    index: int,
+    text: string,
+}
+
+// 回测结果行：目标字段与两轨提取值（显示文本已转义，空值留空）。
+export struct RuleGenTestResult {
+    field: string,
+    ocr-value: string,
+    qr-value: string,
+}
+
+// 测试弹窗全局状态：由 Rust 写入规则上下文与结果，Slint 只渲染并回传输入变化。
+export global RuleGenTestState {
+    // 识别全文输入框文本。
+    in-out property <string> ocr-text;
+    // 码输入行模型。
+    in-out property <[RuleGenTestInput]> qr-inputs;
+    // 各码输入行命中标记（与码输入行下标对齐）。
+    in-out property <[bool]> qr-hits;
+    // 回测结果行模型。
+    in-out property <[RuleGenTestResult]> results;
+
+    // 码行输入编辑（行下标, 文本）。
+    callback qr-edited(int, string);
+    // 执行回测（防抖到期或失焦）。
+    callback run();
+    // 关闭弹窗。
+    callback close();
+}
+
+export component RuleGenTestDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    // 输入防抖：任一输入变化后 300ms 重跑。
+    debounce := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            RuleGenTestState.run();
+        }
+    }
+
+    // 识别全文镜像：用户编辑与 Rust 回填都改变镜像，统一触发防抖。
+    property <string> ocr-mirror: RuleGenTestState.ocr-text;
+
+    changed ocr-mirror => {
+        debounce.restart();
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "测试";
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                RuleGenTestState.close();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards && footer-close.has-focus {
+                    close-button.take-focus();
+                    return accept;
+                }
+                if backwards && close-button.has-focus {
+                    footer-close.take-focus();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: min(900px, parent.width - 80px);
+            height: parent.height - 80px;
+            x: (parent.width - self.width) / 2;
+            y: 40px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            VerticalLayout {
+                x: 20px;
+                y: 16px;
+                width: parent.width - 40px;
+                height: parent.height - 32px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "测试";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    close-button := Button {
+                        text: "关闭";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenTestState.close();
+                        }
+                    }
+                }
+
+                Text {
+                    text: "识别文本";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    font-weight: 600;
+                }
+
+                ocr-area := TextArea {
+                    width: 100%;
+                    height: 132px;
+                    text <=> RuleGenTestState.ocr-text;
+                    placeholder: "识别文本（可编辑/粘贴）";
+                    label: "识别文本";
+                    rows: 6;
+                }
+
+                Text {
+                    text: "二维码";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    font-weight: 600;
+                }
+
+                Flickable {
+                    width: 100%;
+                    height: min(84px, qr-rows.preferred-height);
+                    interactive: true;
+                    content-width: parent.width;
+                    content-height: qr-rows.preferred-height;
+
+                    qr-rows := VerticalLayout {
+                        width: parent.width;
+                        spacing: 6px;
+
+                        for item[index] in RuleGenTestState.qr-inputs : HorizontalLayout {
+                            spacing: 8px;
+                            height: 32px;
+
+                            qr-input := Input {
+                                horizontal-stretch: 1;
+                                text: item.text;
+                                placeholder: "二维码内容（可编辑/粘贴）";
+                                label: "二维码内容";
+                                edited(text) => {
+                                    RuleGenTestState.qr-edited(item.index, text);
+                                    debounce.restart();
+                                }
+                                accepted => {
+                                    RuleGenTestState.run();
+                                }
+                                blurred => {
+                                    RuleGenTestState.run();
+                                }
+                            }
+
+                            Text {
+                                width: 20px;
+                                text: index < RuleGenTestState.qr-hits.length && RuleGenTestState.qr-hits[index] ? "✓" : "";
+                                color: Theme.success;
+                                font-size: Theme.font-size-md;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    height: 24px;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+
+                        Text {
+                            width: 25%;
+                            text: "目标字段";
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            width: 37.5%;
+                            text: "识别提取值";
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            width: 37.5%;
+                            text: "二维码提取值";
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    interactive: true;
+                    content-width: parent.width;
+                    content-height: results-rows.preferred-height;
+
+                    results-rows := VerticalLayout {
+                        width: parent.width;
+                        spacing: 0px;
+
+                        for row[index] in RuleGenTestState.results : Rectangle {
+                            height: 26px;
+                            background: Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg;
+
+                            HorizontalLayout {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                spacing: 0px;
+
+                                Text {
+                                    width: 25%;
+                                    text: row.field;
+                                    color: Theme.text;
+                                    font-size: Theme.font-size-sm;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    width: 37.5%;
+                                    text: row.ocr-value;
+                                    color: Theme.text;
+                                    font-size: Theme.font-size-sm;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    width: 37.5%;
+                                    text: row.qr-value;
+                                    color: Theme.text;
+                                    font-size: Theme.font-size-sm;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    footer-close := Button {
+                        text: "关闭";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenTestState.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        close-button.take-focus();
+    }
+}

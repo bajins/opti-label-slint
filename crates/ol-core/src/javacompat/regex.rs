@@ -285,6 +285,20 @@ impl JavaRegex {
         names
     }
 
+    /// 返回按下标排列的捕获组名称列表（下标 0 为整段匹配恒为 `None`）。
+    ///
+    /// 未命名捕获组对应位置为 `None`；命名组按组号原位返回，供工作台把数字引用
+    /// token（`$n`）映射回命名组身份，对齐 Java `RegexGroups.enumerate` 的组号语义。
+    pub fn capture_names(&self) -> Vec<Option<String>> {
+        let mut names = vec![None; self.inner.capture_names().len()];
+        for (name, &index) in self.named_groups.iter() {
+            if let Some(slot) = names.get_mut(index) {
+                *slot = Some(name.clone());
+            }
+        }
+        names
+    }
+
     /// 返回正则编译错误描述：合法返回 `None`，非法返回 PCRE2 错误描述。
     ///
     /// 形参 `pattern`：待检测的正则表达式字符串。
@@ -984,6 +998,15 @@ mod tests {
             vec!["a".to_string(), "m".to_string(), "z".to_string()]
         );
         assert_eq!(ordered.capture_count(), 3);
+        assert_eq!(
+            ordered.capture_names(),
+            vec![
+                None,
+                Some("z".to_string()),
+                Some("a".to_string()),
+                Some("m".to_string())
+            ]
+        );
 
         assert_eq!(JavaRegex::compile_error_description(r"\d+"), None);
         assert!(JavaRegex::compile_error_description("(").is_some());

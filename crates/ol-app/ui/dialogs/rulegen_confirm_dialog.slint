@@ -1,0 +1,389 @@
+// 从图生成「确认配置结果」二级弹窗：双主规则可编辑 + 四列规则编辑表 + 异常警示。
+// 返回关闭回到工作台；确认先校验（主规则可编译、引用不越界、@date 指令数）再写回并关闭。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+
+// 规则编辑行：目标字段与三列可编辑文本。
+export struct RuleGenResultRow {
+    field: string,
+    ocr-text: string,
+    escape-text: string,
+    qr-text: string,
+}
+
+// 确认配置结果弹窗全局状态。
+export global RuleGenConfirmState {
+    // 规则编辑行。
+    in-out property <[RuleGenResultRow]> rows;
+    // 是否显示识别匹配规则行。
+    in-out property <bool> ocr-visible: false;
+    // 是否显示二维码匹配规则行。
+    in-out property <bool> qr-visible: false;
+    // 识别匹配规则文本。
+    in-out property <string> ocr-master-text;
+    // 二维码匹配规则文本。
+    in-out property <string> qr-master-text;
+    // 工作台异常警示原句。
+    in-out property <[string]> anomalies;
+
+    // 规则行编辑（下标, 识别提取规则, 替换规则, 二维码提取规则）。
+    callback rule-edited(int, string, string, string);
+    // 主规则编辑（0 识别匹配规则、1 二维码匹配规则, 文本）。
+    callback master-edited(int, string);
+    // 恢复主规则到打开弹窗时值（0/1）。
+    callback master-restore(int);
+    // 返回修改（关闭弹窗回工作台）。
+    callback back();
+    // 确认应用。
+    callback apply();
+}
+
+// 单条规则编辑行：本地草稿聚合三列输入后统一回传。
+component RuleGenResultRowView inherits Rectangle {
+    in property <RuleGenResultRow> result-row;
+    in property <int> index;
+
+    property <string> ocr-draft: result-row.ocr-text;
+    property <string> escape-draft: result-row.escape-text;
+    property <string> qr-draft: result-row.qr-text;
+
+    changed result-row => {
+        ocr-draft = result-row.ocr-text;
+        escape-draft = result-row.escape-text;
+        qr-draft = result-row.qr-text;
+    }
+
+    function commit() {
+        RuleGenConfirmState.rule-edited(index, ocr-draft, escape-draft, qr-draft);
+    }
+
+    width: 100%;
+    height: 54px;
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        spacing: 8px;
+
+        Text {
+            width: 170px;
+            text: result-row.field;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        ocr-input := Input {
+            width: 220px;
+            text <=> root.ocr-draft;
+            placeholder: "识别提取规则(可写 $组名 或 $n)";
+            label: "识别提取规则";
+            edited(text) => {
+                commit();
+            }
+            accepted => {
+                commit();
+            }
+        }
+
+        escape-input := TextArea {
+            width: 200px;
+            height: 44px;
+            rows: 2;
+            text <=> root.escape-draft;
+            placeholder: "替换规则";
+            label: "替换规则";
+            blurred => {
+                commit();
+            }
+        }
+
+        qr-input := Input {
+            horizontal-stretch: 1;
+            text <=> root.qr-draft;
+            placeholder: "二维码提取规则(可写 $组名 或 $n)";
+            label: "二维码提取规则";
+            edited(text) => {
+                commit();
+            }
+            accepted => {
+                commit();
+            }
+        }
+    }
+}
+
+export component RuleGenConfirmDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    property <string> ocr-master-draft: RuleGenConfirmState.ocr-master-text;
+    property <string> qr-master-draft: RuleGenConfirmState.qr-master-text;
+    property <string> ocr-master-mirror: RuleGenConfirmState.ocr-master-text;
+    property <string> qr-master-mirror: RuleGenConfirmState.qr-master-text;
+
+    changed ocr-master-mirror => {
+        ocr-master-draft = ocr-master-mirror;
+    }
+
+    changed qr-master-mirror => {
+        qr-master-draft = qr-master-mirror;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "确认配置结果";
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                RuleGenConfirmState.back();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards && apply-button.has-focus {
+                    header-back.take-focus();
+                    return accept;
+                }
+                if backwards && header-back.has-focus {
+                    apply-button.take-focus();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: min(1040px, parent.width - 60px);
+            height: parent.height - 60px;
+            x: (parent.width - self.width) / 2;
+            y: 30px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            VerticalLayout {
+                x: 20px;
+                y: 16px;
+                width: parent.width - 40px;
+                height: parent.height - 32px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "确认配置结果";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    header-back := Button {
+                        text: "返回";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenConfirmState.back();
+                        }
+                    }
+                }
+
+                if RuleGenConfirmState.ocr-visible : HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+
+                    Text {
+                        width: 96px;
+                        text: "识别匹配规则";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                    }
+
+                    ocr-master-input := Input {
+                        horizontal-stretch: 1;
+                        text <=> ocr-master-draft;
+                        placeholder: "识别匹配规则正则(可编辑)";
+                        label: "识别匹配规则";
+                        edited(text) => {
+                            RuleGenConfirmState.master-edited(0, text);
+                        }
+                        accepted => {
+                            RuleGenConfirmState.master-edited(0, ocr-master-draft);
+                        }
+                    }
+
+                    Button {
+                        text: "恢复";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenConfirmState.master-restore(0);
+                        }
+                    }
+                }
+
+                if RuleGenConfirmState.qr-visible : HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+
+                    Text {
+                        width: 96px;
+                        text: "二维码匹配规则";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                    }
+
+                    qr-master-input := Input {
+                        horizontal-stretch: 1;
+                        text <=> qr-master-draft;
+                        placeholder: "二维码匹配规则正则(可编辑)";
+                        label: "二维码匹配规则";
+                        edited(text) => {
+                            RuleGenConfirmState.master-edited(1, text);
+                        }
+                        accepted => {
+                            RuleGenConfirmState.master-edited(1, qr-master-draft);
+                        }
+                    }
+
+                    Button {
+                        text: "恢复";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenConfirmState.master-restore(1);
+                        }
+                    }
+                }
+
+                // 四列表头。
+                HorizontalLayout {
+                    height: 24px;
+                    spacing: 8px;
+
+                    Text {
+                        width: 170px;
+                        text: "目标字段";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        width: 220px;
+                        text: "识别提取规则";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        width: 200px;
+                        text: "替换规则";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "二维码提取规则";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    interactive: true;
+                    content-width: parent.width;
+                    content-height: rows-layout.preferred-height;
+
+                    rows-layout := VerticalLayout {
+                        width: parent.width;
+                        spacing: 4px;
+
+                        for result-row[index] in RuleGenConfirmState.rows : RuleGenResultRowView {
+                            result-row: result-row;
+                            index: index;
+                        }
+                    }
+                }
+
+                if RuleGenConfirmState.anomalies.length > 0 : Rectangle {
+                    height: min(72px, anomalies-layout.preferred-height + 16px);
+                    background: Theme.warning.with-alpha(0.10);
+                    border-width: 1px;
+                    border-color: Theme.warning;
+                    border-radius: Theme.radius-md;
+
+                    anomalies-layout := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height - 16px;
+                        spacing: 4px;
+
+                        for text in RuleGenConfirmState.anomalies : Text {
+                            text: text;
+                            color: Theme.warning;
+                            font-size: Theme.font-size-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    Button {
+                        text: "返回";
+                        variant: 2;
+                        clicked => {
+                            RuleGenConfirmState.back();
+                        }
+                    }
+
+                    apply-button := Button {
+                        text: "确认";
+                        clicked => {
+                            RuleGenConfirmState.apply();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        apply-button.take-focus();
+    }
+}

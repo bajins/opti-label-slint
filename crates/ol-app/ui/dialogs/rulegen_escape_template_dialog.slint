@@ -1,0 +1,244 @@
+// 从图生成「格式转换模板」二级弹窗：左侧形近字纠正勾选，右侧日期格式源/目标选择。
+// 勾选即最终态（取消勾选移除模板行），确认后写回目标段替换规则并关闭；Esc 关闭不写回。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { CheckBox } from "../widgets/checkbox.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 模板项：展示名与反例说明。
+export struct RuleGenEscapeTemplate {
+    name: string,
+    hint: string,
+}
+
+// 格式转换模板弹窗全局状态：由 Rust 写入模板/回显与可选格式项。
+export global RuleGenEscapeState {
+    // 形近字模板项。
+    in-out property <[RuleGenEscapeTemplate]> templates;
+    // 各模板勾选态。
+    in-out property <[bool]> checked;
+    // 日期源格式候选项。
+    in-out property <[ComboItem]> source-items;
+    // 日期源格式选中下标。
+    in-out property <int> source-index: 0;
+    // 日期目标格式文本。
+    in-out property <string> target-text;
+    // 日期目标格式候选项。
+    in-out property <[ComboItem]> target-items;
+
+    // 切换模板勾选（下标, 勾选态）。
+    callback escape-toggled(int, bool);
+    // 选择日期源格式下标。
+    callback source-selected(int);
+    // 编辑日期目标格式文本。
+    callback target-edited(string);
+    // 应用所选模板。
+    callback apply();
+    // 关闭弹窗。
+    callback close();
+}
+
+export component RuleGenEscapeDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: "格式转换模板";
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                RuleGenEscapeState.close();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards && apply-button.has-focus {
+                    close-button.take-focus();
+                    return accept;
+                }
+                if backwards && close-button.has-focus {
+                    apply-button.take-focus();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            width: min(900px, parent.width - 80px);
+            height: min(560px, parent.height - 80px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            VerticalLayout {
+                x: 20px;
+                y: 16px;
+                width: parent.width - 40px;
+                height: parent.height - 32px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "格式转换模板";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    close-button := Button {
+                        text: "关闭";
+                        small: true;
+                        variant: 2;
+                        clicked => {
+                            RuleGenEscapeState.close();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+
+                    // 左栏：形近字纠正。
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+
+                        Text {
+                            text: "形近字纠正";
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                        }
+
+                        for template[index] in RuleGenEscapeState.templates : VerticalLayout {
+                            spacing: 0px;
+
+                            CheckBox {
+                                checked: RuleGenEscapeState.checked[index];
+                                text: template.name;
+                                label: template.name;
+                                toggled(checked) => {
+                                    RuleGenEscapeState.escape-toggled(index, checked);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 24px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: template.hint;
+                                    color: Theme.muted;
+                                    font-size: Theme.font-size-sm;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // 右栏：日期格式转换。
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+
+                        Text {
+                            text: "日期格式转换";
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: "源格式";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        ComboBox {
+                            width: 100%;
+                            items: RuleGenEscapeState.source-items;
+                            selected-index: RuleGenEscapeState.source-index;
+                            placeholder: "选择源格式";
+                            label: "源格式";
+                            selected(index) => {
+                                RuleGenEscapeState.source-selected(index);
+                            }
+                        }
+
+                        Text {
+                            text: "epoch=秒级时间戳，epoch_ms=毫秒时间戳；紧凑数字如 20260826 即 yyyyMMdd";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "目标格式";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        target-combo := SearchableComboBox {
+                            width: 100%;
+                            items: RuleGenEscapeState.target-items;
+                            text: RuleGenEscapeState.target-text;
+                            placeholder: "输入目标格式";
+                            label: "目标格式";
+                            query-changed(text) => {
+                                RuleGenEscapeState.target-edited(text);
+                            }
+                            selected(index) => {
+                                if index >= 0 && index < RuleGenEscapeState.target-items.length {
+                                    RuleGenEscapeState.target-edited(
+                                        RuleGenEscapeState.target-items[index].value
+                                    );
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "同一替换规则的 @date: 日期指令最多一条；目标格式留空并确认将移除已有指令";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+
+                    apply-button := Button {
+                        text: "确认";
+                        clicked => {
+                            RuleGenEscapeState.apply();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        apply-button.take-focus();
+    }
+}

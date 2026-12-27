@@ -438,12 +438,6 @@ pub fn bind_dialogs(controller: &Rc<StartupController>) {
     }
 
     {
-        let state = window.global::<DialogState>();
-        let controller = Rc::clone(controller);
-        state.on_rulegen_close(move || close_top_dialog(&controller));
-    }
-
-    {
         let controller = Rc::clone(controller);
         window.on_brand_double_clicked(move || open_about(&controller));
     }
@@ -641,18 +635,6 @@ pub fn open_about(controller: &Rc<StartupController>) {
     };
     window.global::<DialogState>().set_about(data);
     open_layer(controller, DialogLayer::About);
-}
-
-/// 打开从图生成占位弹窗并写入正文。
-///
-/// 形参 `controller`：启动流控制器；
-/// 形参 `body`：占位正文。
-pub fn open_rulegen_placeholder(controller: &Rc<StartupController>, body: &str) {
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
-    window.global::<DialogState>().set_rulegen_body(body.into());
-    open_layer(controller, DialogLayer::RuleGenPlaceholder);
 }
 
 /// 消息弹窗确认：取出挂起回调，先关闭弹窗再执行回调（回调内可继续打开新弹窗）。

@@ -23,9 +23,6 @@ export global DialogState {
     in-out property <float> preview-image-height: 0;
     // 关于弹窗数据（kind == 9）。
     in-out property <AboutData> about;
-    // 从图生成占位弹窗正文（kind == 10）。
-    in-out property <string> rulegen-body;
-
     // 消息弹窗：确认、取消/关闭、详情折叠。
     callback message-confirm();
     callback message-cancel();
@@ -35,9 +32,8 @@ export global DialogState {
     callback image-zoom-requested(factor: float, cursor_x: float, cursor_y: float, view_w: float, view_h: float, image_w: float, image_h: float);
     callback image-pan-requested(dx: float, dy: float, view_w: float, view_h: float, image_w: float, image_h: float);
     callback image-reset-requested();
-    // 关于弹窗与从图生成占位弹窗关闭。
+    // 关于弹窗关闭。
     callback about-close();
-    callback rulegen-close();
 }
 
 export component DialogHost inherits Rectangle {

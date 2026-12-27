@@ -42,9 +42,9 @@ use crate::dialog::{DialogLayer, MessageSpec};
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
+use crate::pages::rulegen::{self, RuleGenOpenInput, RuleGenSession};
 use crate::shell::{
-    close_top_dialog, open_image_preview, open_layer, open_message, open_rulegen_placeholder,
-    with_cached_page,
+    close_top_dialog, open_image_preview, open_layer, open_message, with_cached_page,
 };
 use crate::slint_ids::{from_slint_id, to_slint_id};
 use crate::table::{CellAlign, CellKind, PagedTableState, SelectionState, format_enabled};
@@ -64,14 +64,6 @@ pub const TPL_IMAGE_SAVE_ERROR_PREFIX: &str = "模板图保存失败: ";
 pub const TPL_IMAGE_PREVIEW_ERROR_PREFIX: &str = "图片预览加载失败: ";
 /// 从图生成无可用参考图时的警告文案。
 pub const RULEGEN_NO_IMAGE_WARNING: &str = "请先选择一张标签图片，再从图生成";
-/// 从图生成占位弹窗标题；与 Slint 弹窗标题保持一致，Task 17 接入标题状态后由页面使用。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "P1 公开契约，与占位弹窗标题对齐，供后续阶段使用")
-)]
-pub const RULEGEN_DIALOG_TITLE: &str = "从图生成 · 规则配置";
-/// 从图生成占位弹窗正文。
-pub const RULEGEN_PLACEHOLDER_TEXT: &str = "从图生成工作台将在后续版本提供";
 
 /// 列表参考图列下标（不含表格内置勾选列）。
 const LIST_IMAGE_COLUMN: usize = 2;
@@ -338,17 +330,17 @@ pub fn list_delete_confirm(count: usize) -> MessageSpec {
 pub enum RuleGenAction {
     /// 无可用参考图，提示警告。
     WarnNoImage,
-    /// 有参考图，打开占位弹窗（查看态只读）。
-    OpenPlaceholder,
+    /// 有参考图，打开工作台（查看态只读）。
+    OpenWorkbench,
 }
 
-/// 按是否有图与模式判定「从图生成」入口动作；查看态也允许只读打开占位弹窗。
+/// 按是否有图与模式判定「从图生成」入口动作；查看态也允许只读打开工作台。
 ///
 /// 形参 `has_image`：当前是否持有可用参考图；
 /// 形参 `_mode`：当前详情模式（保留以表达查看态亦可只读打开）。
 pub fn rulegen_action(has_image: bool, _mode: DetailMode) -> RuleGenAction {
     if has_image {
-        RuleGenAction::OpenPlaceholder
+        RuleGenAction::OpenWorkbench
     } else {
         RuleGenAction::WarnNoImage
     }
@@ -1174,6 +1166,8 @@ pub struct LabelTplPage {
     row_action_pending: Cell<bool>,
     /// 最近一次行操作请求令牌。
     row_action_token: Cell<u64>,
+    /// 从图生成工作台会话；未打开时为 `None`。
+    pub rulegen: RefCell<Option<RuleGenSession>>,
 }
 
 impl LabelTplPage {
@@ -1364,7 +1358,22 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
         load_token: Cell::new(0),
         row_action_pending: Cell::new(false),
         row_action_token: Cell::new(0),
+        rulegen: RefCell::new(None),
     })
+}
+
+/// 从详情页内存态构造工作台打开输入；编码以输入框为准，图片暂存文件优先。
+impl LabelTplPage {
+    /// 构造打开输入并同步净化策略到草稿内存。
+    ///
+    /// 返回 `None` 表示无详情会话或参考图不可用。
+    pub(crate) fn rulegen_open_input(&self) -> Option<RuleGenOpenInput> {
+        let detail = self.detail.borrow();
+        let session = detail.as_ref()?;
+        let input =
+            rulegen::open_input_from_draft(&session.draft, session.mode, session.source.as_ref())?;
+        Some(input)
+    }
 }
 
 /// 在页面缓存中访问标签模板页控制器（不要求其为当前页）。
@@ -2399,7 +2408,7 @@ fn detail_image_link_clicked(controller: &Rc<StartupController>) {
     open_image_preview(controller, Path::new(&path));
 }
 
-/// 点击规则 Tab「从图生成」：无图警告提示，有图打开占位弹窗，不修改任何数据。
+/// 点击规则 Tab「从图生成」：无图警告提示，有图打开工作台（查看态只读），不修改任何数据。
 ///
 /// 形参 `controller`：启动流控制器。
 fn rulegen_clicked(controller: &Rc<StartupController>) {
@@ -2417,19 +2426,74 @@ fn rulegen_clicked(controller: &Rc<StartupController>) {
         Some(RuleGenAction::WarnNoImage) => {
             controller.toast(ToastKind::Warning, RULEGEN_NO_IMAGE_WARNING);
         }
-        Some(RuleGenAction::OpenPlaceholder) => {
-            // 防重入：占位弹窗已在栈中时忽略重复点击，避免叠加多层弹窗。
-            let already_open = controller
-                .dialogs
-                .borrow()
-                .stack
-                .contains(DialogLayer::RuleGenPlaceholder);
-            if !already_open {
-                open_rulegen_placeholder(controller, RULEGEN_PLACEHOLDER_TEXT);
-            }
+        Some(RuleGenAction::OpenWorkbench) => {
+            let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+                // 防重入：工作台已打开时忽略重复点击；图片在点击与读取之间失效时同样警告。
+                if rulegen::workbench_open(page) {
+                    return;
+                }
+                let Some(input) = page.rulegen_open_input() else {
+                    controller.toast(ToastKind::Warning, RULEGEN_NO_IMAGE_WARNING);
+                    return;
+                };
+                rulegen::open(controller, page, input);
+            });
         }
         None => {}
     }
+}
+
+/// 把工作台确认计划回填详情内存（不落库），并触发引用告警、脏标记与变更行闪烁。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `baseline`：打开工作台时的存量规则基准（字段级覆盖判定基准）；
+/// 形参 `plan`：确认计划。
+///
+/// 返回 `false` 表示详情会话已不存在（工作台面板已失效），调用方不再关闭工作台。
+pub(crate) fn rulegen_apply_plan(
+    controller: &Rc<StartupController>,
+    baseline: &[OcrLabelTplRule],
+    plan: &ol_ocr::rulegen::ConfirmPlan,
+) -> bool {
+    let outcome = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let session = detail.as_mut()?;
+        Some(rulegen::apply_plan_to_draft(
+            &mut session.draft,
+            baseline,
+            plan,
+        ))
+    });
+    let Some(Some(outcome)) = outcome else {
+        return false;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        if let Some(window) = controller.window.upgrade() {
+            render_detail(controller, page, &window);
+            let global = window.global::<LabelTplPageState>();
+            global.set_tab_index(0);
+            global.set_rule_scroll_row(
+                outcome
+                    .first_changed_index
+                    .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
+            );
+            global.set_rule_scroll_seq(global.get_rule_scroll_seq().wrapping_add(1));
+            global.set_rule_flash_row(
+                outcome
+                    .first_changed_index
+                    .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
+            );
+            global.set_rule_flash_seq(global.get_rule_flash_seq().wrapping_add(1));
+        }
+    });
+    for warning in &outcome.warnings {
+        controller.toast(ToastKind::Warning, warning.clone());
+    }
+    controller.toast(
+        ToastKind::Success,
+        rulegen::apply_success_toast(outcome.changed_count),
+    );
+    true
 }
 
 /// 规则/关联供应商 Tab 切换回调：仅接受 0/1 并回写全局页签下标。
@@ -3486,6 +3550,9 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         sup_rel_state.on_sup_selected(move |index| sup_selected(&controller, index));
     }
+
+    // 从图生成工作台（含二级弹窗）的全局回调。
+    rulegen::bind(controller);
 }
 
 /// 重置规则查看弹窗全局状态：隐藏并清空规则字段与审计列。
@@ -3594,8 +3661,13 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_sup_empty_text(SUP_EMPTY_TEXT.into());
     page.set_sup_link_enabled(false);
     page.set_sup_unlink_enabled(false);
+    page.set_rule_flash_row(-1);
+    page.set_rule_flash_seq(0);
+    page.set_rule_scroll_row(-1);
+    page.set_rule_scroll_seq(0);
     reset_rule_view_state(window);
     reset_sup_rel_state(window);
+    rulegen::reset_window_state(window);
 }
 
 #[cfg(test)]
@@ -3609,20 +3681,20 @@ mod tests {
     use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
 
     use super::{
-        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_DIALOG_TITLE,
-        RULEGEN_NO_IMAGE_WARNING, RULEGEN_PLACEHOLDER_TEXT, RuleGenAction, SupRelDialogMode,
-        TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
-        TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
-        apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image, complete_row_action,
-        detail_delete_confirm, has_image, image_source, is_tpl_page, leave_confirm,
-        list_delete_confirm, mark_save_failed, missing_image_warning, remove_linked_sups,
-        revert_confirm, rule_view_dialog_title, rulegen_action, select_image, sup_link_candidates,
-        sup_link_dialog_title, sup_rel_form_state, sup_rel_validate, sup_unlink_confirm,
-        toolbar_state, validate_basic, view_session_after_save,
+        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_NO_IMAGE_WARNING,
+        RuleGenAction, SupRelDialogMode, TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX,
+        TPL_IMAGE_PREVIEW_ERROR_PREFIX, TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX,
+        TPL_SAVED_TOAST, ToolbarState, apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image,
+        complete_row_action, detail_delete_confirm, has_image, image_source, is_tpl_page,
+        leave_confirm, list_delete_confirm, mark_save_failed, missing_image_warning,
+        remove_linked_sups, revert_confirm, rule_view_dialog_title, rulegen_action, select_image,
+        sup_link_candidates, sup_link_dialog_title, sup_rel_form_state, sup_rel_validate,
+        sup_unlink_confirm, toolbar_state, validate_basic, view_session_after_save,
     };
     use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
     use crate::nav::PageId;
+    use crate::pages::rulegen::RULEGEN_DIALOG_TITLE;
     use crate::table::PagedTableState;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -3639,6 +3711,7 @@ mod tests {
             load_token: Cell::new(0),
             row_action_pending: Cell::new(false),
             row_action_token: Cell::new(0),
+            rulegen: RefCell::new(None),
         }
     }
 
@@ -3997,11 +4070,10 @@ mod tests {
             DetailMode::Edit,
         ] {
             assert_eq!(rulegen_action(false, mode), RuleGenAction::WarnNoImage);
-            assert_eq!(rulegen_action(true, mode), RuleGenAction::OpenPlaceholder);
+            assert_eq!(rulegen_action(true, mode), RuleGenAction::OpenWorkbench);
         }
         assert_eq!(RULEGEN_NO_IMAGE_WARNING, "请先选择一张标签图片，再从图生成");
         assert_eq!(RULEGEN_DIALOG_TITLE, "从图生成 · 规则配置");
-        assert_eq!(RULEGEN_PLACEHOLDER_TEXT, "从图生成工作台将在后续版本提供");
     }
 
     #[test]

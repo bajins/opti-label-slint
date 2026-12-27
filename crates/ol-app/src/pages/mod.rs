@@ -20,6 +20,7 @@ pub mod ocr_match;
 pub mod printer_designer;
 pub mod printer_query;
 pub mod printer_tpl;
+pub mod rulegen;
 pub mod sup;
 pub mod sup_mtrl;
 pub mod system_config;

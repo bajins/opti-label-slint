@@ -25,7 +25,8 @@ pub mod tier;
 
 pub use confirm::{
     AppliedRule, ApplySummary, ConfirmCollector, ConfirmPlan, ConflictRule, FieldSource,
-    FieldSourceGroup, MasterRulePlan, PlanStatistics, PlannedRule, RuleBase,
+    FieldSourceGroup, MasterRulePlan, PlanStatistics, PlannedRule, RuleBase, initial_master_rule,
+    master_rule_plan_from_edit,
 };
 pub use model::{
     ANCHOR_GAP, CharBounds, LineBounds, LineComposeInput, LineHit, LineSnapshot, LineTrack,

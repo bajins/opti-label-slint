@@ -27,11 +27,12 @@ use ol_core::javacompat::datetime::JavaTz;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::label::{OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl};
 use ol_core::model::ocr::{
-    Barcode, LogStatus, MatchedData, OcrLog, OcrResult, SupSnapshot, deserialize_matched_data,
-    serialize_matched_data, serialize_qrcodes,
+    Barcode, BarcodeBbox, LogStatus, MatchedData, OcrLog, OcrResult, SupSnapshot,
+    deserialize_matched_data, serialize_matched_data, serialize_qrcodes,
 };
 use ol_core::model::{ModelTier, OcrEngineType};
 use ol_core::ocr_no::generate_at;
+use ol_core::qrtext::sanitize_qr_content;
 use ol_core::rule::block::{LabelBlock, OcrTextBlock, cluster, matrix_only, qr_items_of};
 use ol_core::rule::template::{
     has_usable_anchor, pick_best_template, rank_sups, resolve_mtrl_matches,
@@ -449,6 +450,27 @@ impl RecognizeRun {
     }
 }
 
+/// 工作台二维码识别条目：按净化策略映射后的码内容与图片像素包围盒。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkbenchQr {
+    /// 码内容（净化策略开启时已剥离控制/零宽/方向/软连字符）。
+    pub content: String,
+    /// 码在图片中的像素包围盒；识别器未给出时为 `None`。
+    pub bbox: Option<BarcodeBbox>,
+}
+
+/// 工作台结构化识别结果：文字行与二维码两轨各自独立成败。
+///
+/// 只执行引擎识别与矩阵码扫描，不匹配模板、不写识别日志、不发布事件、不落库，
+/// 供「从图生成」工作台按轨展示错误并分别重试或应用结果。
+#[derive(Debug, Clone)]
+pub struct WorkbenchRecognition {
+    /// 文字轨：结构化文本行（Java 空白行已过滤）。
+    pub blocks: Result<Vec<OcrTextBlock>, AppError>,
+    /// 码轨：矩阵码内容列表（已按净化策略映射）。
+    pub qr: Result<Vec<WorkbenchQr>, AppError>,
+}
+
 impl OcrPipeline {
     /// 构造识别管线。
     ///
@@ -523,6 +545,49 @@ impl OcrPipeline {
         let ocr_no = self.new_ocr_no();
         self.recognize_blocking_with_ocr_no(image_path, ocr_no)
             .into_result()
+    }
+
+    /// 工作台结构化识别：仅引擎文字行 + 矩阵码扫描，两轨独立返回成败。
+    ///
+    /// 与完整识别管线隔离：不读取模板、不写识别日志、不发布事件、不消费待用扫码内容；
+    /// 文字引擎按当前配置裁决生效引擎与档位。二维码内容按 `sanitize` 策略映射
+    /// （true=剥离控制/零宽/方向/软连字符；false=原样透传），与识别运行时的消费点
+    /// 净化语义一致。码轨扫描异常在真实扫描器内已降级为空列表，此处仅转述错误。
+    ///
+    /// 形参 `path`：待识别图片路径；
+    /// 形参 `sanitize`：码内容净化策略。
+    pub fn recognize_for_workbench(&self, path: &Path, sanitize: bool) -> WorkbenchRecognition {
+        let selection = self.deps.engine.effective(self.deps.config.as_ref());
+        let blocks = self
+            .deps
+            .engine
+            .recognize_file(selection, path)
+            .map(filter_non_blank);
+        let qr = self.scan_workbench_qr(path, sanitize);
+        WorkbenchRecognition { blocks, qr }
+    }
+
+    /// 扫描工作台二维码：优先复用已解码原图，解码失败回退文件入口。
+    ///
+    /// 形参 `path`：图片路径；
+    /// 形参 `sanitize`：码内容净化策略。
+    fn scan_workbench_qr(&self, path: &Path, sanitize: bool) -> Result<Vec<WorkbenchQr>, AppError> {
+        let barcodes = match image::open(path) {
+            Ok(image) => self.deps.barcode.scan_matrix_image(&image, Some(path)),
+            Err(_) => self.deps.barcode.scan_matrix(path),
+        }?;
+        Ok(barcodes
+            .into_iter()
+            .filter(|barcode| barcode.matrix)
+            .map(|barcode| WorkbenchQr {
+                content: if sanitize {
+                    sanitize_qr_content(Some(&barcode.content))
+                } else {
+                    barcode.content
+                },
+                bbox: barcode.bbox,
+            })
+            .collect())
     }
 
     /// 以手工扫码内容执行异步模板匹配（不受识别信号量限制）。
@@ -1265,7 +1330,7 @@ mod tests {
     use ol_core::model::label::{
         OcrLabelSup, OcrLabelSupMtrl, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup,
     };
-    use ol_core::model::ocr::{Barcode, LogStatus, OcrLog, deserialize_qrcodes};
+    use ol_core::model::ocr::{Barcode, BarcodeBbox, LogStatus, OcrLog, deserialize_qrcodes};
     use ol_core::model::{ModelTier, OcrEngineType};
     use ol_core::rule::block::OcrTextBlock;
 
@@ -2809,5 +2874,70 @@ mod tests {
             second.field_extractions[0].ocr_value.as_deref(),
             Some("2023-11-14 17:13")
         );
+    }
+
+    #[test]
+    fn should_recognize_workbench_blocks_and_sanitize_qr_without_logging() {
+        let bbox = BarcodeBbox {
+            left: 10,
+            top: 20,
+            width: 30,
+            height: 40,
+        };
+        let barcode = |content: &str, matrix: bool| Barcode {
+            r#type: "QR_CODE".to_owned(),
+            content: content.to_owned(),
+            matrix,
+            bbox: Some(bbox.clone()),
+        };
+        let logs = Arc::new(FakeLogStore::new());
+        let sink = Arc::new(RecordingSink::new());
+        let pipeline = OcrPipeline::new(OcrDependencies {
+            templates: Arc::new(FakeCatalog {
+                templates: Vec::new(),
+            }),
+            mtrl: Arc::new(FakeMtrl::new(Vec::new())),
+            logs: logs.clone(),
+            config: Arc::new(FakeConfig::paddle()),
+            engine: Arc::new(FakeRouter::new(RouterOutcome::Blocks(vec![
+                line("PN: A1", 0, 0, 80, 20),
+                line("   ", 0, 30, 10, 10),
+                line("LOT: B2", 0, 50, 80, 20),
+            ]))),
+            barcode: Arc::new(FakeBarcode::new(vec![
+                vec![barcode("AB\u{1c}CD", true), barcode("1D", false)],
+                vec![barcode("AB\u{1c}CD", true)],
+            ])),
+            events: sink.clone(),
+            clock: fixed_clock(),
+            tz: fixed_tz(),
+            actor: Arc::new(|| "tester".to_owned()),
+            barcode_join_timeout: Duration::from_secs(5),
+        });
+        let path = Path::new("C:/fake/workbench.png");
+
+        // RAW：码内容原样透传，仅保留矩阵码；Java 空白文字行被过滤。
+        let raw = pipeline.recognize_for_workbench(path, false);
+        let blocks = raw.blocks.as_ref().expect("文字轨应成功");
+        assert_eq!(
+            blocks
+                .iter()
+                .map(|block| block.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["PN: A1", "LOT: B2"]
+        );
+        let qr = raw.qr.as_ref().expect("码轨应成功");
+        assert_eq!(qr.len(), 1);
+        assert_eq!(qr[0].content, "AB\u{1c}CD");
+        assert_eq!(qr[0].bbox.as_ref(), Some(&bbox));
+
+        // SANITIZE：控制字符被剥离；工作台识别不写日志、不发事件。
+        let sanitized = pipeline.recognize_for_workbench(path, true);
+        assert_eq!(
+            sanitized.qr.as_ref().expect("码轨应成功")[0].content,
+            "ABCD"
+        );
+        assert!(logs.logs().is_empty(), "工作台识别不得写识别日志");
+        assert!(sink.events().is_empty(), "工作台识别不得发布识别事件");
     }
 }
