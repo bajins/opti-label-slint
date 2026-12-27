@@ -3682,6 +3682,7 @@ pub fn commit_master_rule(
         controller.toast(ToastKind::Warning, message);
     }
     render_all(controller, page);
+    force_master_sync(controller, track);
 }
 
 /// 文字轨主规则手改提交后的引用失配警示（按行聚合前缀，多行换行合并）。
@@ -3762,6 +3763,7 @@ pub fn restore_master_rule(controller: &Rc<StartupController>, page: &LabelTplPa
         }
     }
     render_all(controller, page);
+    force_master_sync(controller, track);
 }
 
 /// 切换文字轨锚点模式（切换即按当前段重合成）。
@@ -4011,7 +4013,8 @@ pub fn reset_window_state(window: &AppWindow) {
     state.set_qr_ignored_mode(false);
     state.set_line_ignore_unmarked(false);
     state.set_qr_ignore_unmarked(false);
-    state.set_master_sync_seq(0);
+    state.set_ocr_master_sync_seq(0);
+    state.set_qr_master_sync_seq(0);
     state.set_focus_seq(0);
 }
 
@@ -4041,10 +4044,43 @@ pub fn master_display_changed(
     (current_ocr != next_ocr, current_qr != next_qr)
 }
 
-/// 写入双主规则显示值；仅在显示值变化时递增 `master-sync-seq`。
+/// 主规则输入草稿的同步动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MasterSyncAction {
+    /// 提交/恢复：即使显示值未变、输入框持焦也强制回写显示值。
+    Force,
+    /// 显示值变化且输入框未持焦：回写显示值。
+    Update,
+    /// 保留草稿：持焦编辑中的显示变化，或与本次事件无关。
+    Skip,
+}
+
+/// 决定主规则输入草稿的同步动作（Slint 行组件镜像规则的纯逻辑模型）。
 ///
-/// 只在变化时递增，保证用户在输入框内未提交的草稿不会被普通重绘覆盖，而提交/恢复
-/// 等导致模型显示值变化的路径即使输入框仍持焦也会强制回写草稿。
+/// 形参 `track`：本行所属轨（0 文字轨、1 码轨）；
+/// 形参 `event_track`：本次提交/恢复事件所属轨（`None` 表示普通显示重绘）；
+/// 形参 `display_changed`：本轨显示值是否变化；
+/// 形参 `focused`：本轨输入框是否持焦。
+pub fn master_sync_action(
+    track: usize,
+    event_track: Option<usize>,
+    display_changed: bool,
+    focused: bool,
+) -> MasterSyncAction {
+    if event_track == Some(track) {
+        MasterSyncAction::Force
+    } else if display_changed && !focused {
+        MasterSyncAction::Update
+    } else {
+        MasterSyncAction::Skip
+    }
+}
+
+/// 写入双主规则显示值；仅在显示值变化时更新属性。
+///
+/// 显示值变化只驱动未持焦输入框回写草稿；持焦输入框的提交/恢复回显由按轨递增的
+/// `ocr-master-sync-seq`/`qr-master-sync-seq` 单独触发，一轨刷新不会覆盖另一轨
+/// 持焦中的未提交草稿。
 ///
 /// 形参 `state`：工作台 Slint 全局状态；
 /// 形参 `ocr`：模型最新文字轨显示值；
@@ -4059,8 +4095,27 @@ fn publish_master_displays(state: &RuleGenState, ocr: String, qr: String) {
     if qr_changed {
         state.set_qr_master_display(qr.into());
     }
-    if ocr_changed || qr_changed {
-        state.set_master_sync_seq(state.get_master_sync_seq().wrapping_add(1));
+}
+
+/// 提交/恢复后强制回显本轨的模型显示值。
+///
+/// 提交/恢复是本轨显式事件：即使组合显示值与之前相同（如清空回车回到自动规则）、
+/// 输入框仍持焦，也要把模型显示值回写输入框，避免留下与服务端不一致的草稿。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `track`：0 文字轨、1 码轨。
+fn force_master_sync(controller: &Rc<StartupController>, track: usize) {
+    if master_sync_action(track, Some(track), false, true) != MasterSyncAction::Force {
+        return;
+    }
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let state = window.global::<RuleGenState>();
+    if track == 1 {
+        state.set_qr_master_sync_seq(state.get_qr_master_sync_seq().wrapping_add(1));
+    } else {
+        state.set_ocr_master_sync_seq(state.get_ocr_master_sync_seq().wrapping_add(1));
     }
 }
 
@@ -6568,9 +6623,13 @@ mod tests {
         assert!(model.add_segment_range(0, 4, 7));
         let auto = model.compose_ocr_master_rule();
         assert_eq!(master_display_changed("", "", &auto, ""), (true, false));
-        // 输入框内未提交草稿不改变模型显示值：不得触发镜像同步覆盖草稿。
+        // 输入框内未提交草稿不改变模型显示值：非提交事件不得强制回写草稿。
         assert_eq!(master_display_changed(&auto, "", &auto, ""), (false, false));
-        // 清空输入并回车：手改锁释放回自动合成，显示值变化触发持焦强制回写。
+        assert_eq!(
+            master_sync_action(0, None, false, true),
+            MasterSyncAction::Skip
+        );
+        // 清空输入并回车：手改锁释放回自动合成，显示值变化。
         model.manual_edit_ocr_rule(Some("MANUAL"));
         let manual = model.compose_ocr_master_rule();
         assert_eq!(manual, "MANUAL");
@@ -6580,6 +6639,98 @@ mod tests {
         assert_eq!(
             master_display_changed(&manual, "", &restored, ""),
             (true, false)
+        );
+        // 提交/恢复即使显示值未变也强制回显持焦输入框。
+        assert_eq!(
+            master_sync_action(0, Some(0), false, true),
+            MasterSyncAction::Force
+        );
+    }
+
+    #[test]
+    fn should_force_echo_auto_master_rule_after_empty_commit() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC"], "");
+        assert!(model.add_segment_range(0, 4, 7));
+        let auto = model.compose_ocr_master_rule();
+        assert!(!auto.is_empty());
+        // 已是自动态时清空输入框回车：空白解除手改（本就未锁定），显示值不变。
+        model.manual_edit_ocr_rule(Some(""));
+        assert_eq!(model.manual_ocr_rule(), None);
+        let committed = model.compose_ocr_master_rule();
+        assert_eq!(committed, auto);
+        assert_eq!(
+            master_sync_action(0, Some(0), committed != auto, true),
+            MasterSyncAction::Force,
+            "显示值未变的提交也必须强制回显自动规则，不能留下空输入框"
+        );
+    }
+
+    #[test]
+    fn should_force_echo_when_empty_commit_clears_manual_master_rule() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC"], "");
+        assert!(model.add_segment_range(0, 4, 7));
+        model.manual_edit_ocr_rule(Some("MANUAL"));
+        let manual = model.compose_ocr_master_rule();
+        assert_eq!(manual, "MANUAL");
+        // 清空回车：手改空白解除，模型回到自动合成。
+        model.manual_edit_ocr_rule(Some(""));
+        assert_eq!(model.manual_ocr_rule(), None);
+        let restored = model.compose_ocr_master_rule();
+        assert_eq!(restored, model.auto_ocr_master_rule());
+        assert_ne!(restored, manual);
+        assert_eq!(
+            master_sync_action(0, Some(0), restored != manual, true),
+            MasterSyncAction::Force
+        );
+    }
+
+    #[test]
+    fn should_force_master_sync_on_commit_even_when_display_unchanged() {
+        for (track, event_track) in [(0usize, Some(0usize)), (1, Some(1))] {
+            for focused in [false, true] {
+                assert_eq!(
+                    master_sync_action(track, event_track, false, focused),
+                    MasterSyncAction::Force,
+                    "本轨提交/恢复恒强制回显"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_clobber_focused_master_draft_on_cross_track_sync() {
+        // 码轨提交只递增码轨强制同步序号：文字轨持焦草稿保持不动。
+        assert_eq!(
+            master_sync_action(0, Some(1), false, true),
+            MasterSyncAction::Skip
+        );
+        assert_eq!(
+            master_sync_action(1, Some(0), false, true),
+            MasterSyncAction::Skip
+        );
+        // 本轨普通显示变化但输入框持焦：保留未提交草稿。
+        assert_eq!(
+            master_sync_action(0, None, true, true),
+            MasterSyncAction::Skip
+        );
+    }
+
+    #[test]
+    fn should_update_master_draft_on_unfocused_display_change() {
+        assert_eq!(
+            master_sync_action(0, None, true, false),
+            MasterSyncAction::Update
+        );
+        assert_eq!(
+            master_sync_action(1, None, true, false),
+            MasterSyncAction::Update
+        );
+        // 另一轨的提交事件不阻断本轨未持焦显示变化的普通回写。
+        assert_eq!(
+            master_sync_action(0, Some(1), true, false),
+            MasterSyncAction::Update
         );
     }
 

@@ -138,8 +138,10 @@ export global RuleGenState {
     in-out property <[RuleGenOverlay]> overlays;
     // 当前选中段身份（色块/叠层高亮；不重建段行组件以保留双击取消）。
     in-out property <int> selected-segment: -1;
-    // 主规则强制同步序号：提交后即使输入框仍持焦也把显示值回写草稿。
-    in-out property <int> master-sync-seq: 0;
+    // 文字轨主规则强制同步序号：提交/恢复后即使输入框仍持焦也把显示值回写草稿。
+    in-out property <int> ocr-master-sync-seq: 0;
+    // 码轨主规则强制同步序号：两轨独立，避免一轨刷新覆盖另一轨持焦中的草稿。
+    in-out property <int> qr-master-sync-seq: 0;
     // 焦点请求序号：打开工作台或二级弹窗关闭后递增，把焦点送回工作台默认按钮。
     in-out property <int> focus-seq: 0;
     // 二级弹窗类别：0 无、1 消息确认、2 测试、3 格式转换模板、4 确认配置结果、5 二维码内容输入。
@@ -576,18 +578,19 @@ component RuleGenMasterRow inherits Rectangle {
     in property <bool> anchor-visible: false;
     in property <bool> anchor-mode: false;
     in property <bool> read-only: false;
+    in property <int> sync-seq: 0;
 
     property <string> draft: display;
 
+    // 普通显示变化：输入框未持焦才回写，持焦中的未提交草稿不被覆盖。
     changed display => {
         if !field.has-focus {
             draft = display;
         }
     }
 
-    property <int> sync-mirror: RuleGenState.master-sync-seq;
-
-    changed sync-mirror => {
+    // 本轨提交/恢复：即使显示值未变、输入框持焦也强制回写显示值。
+    changed sync-seq => {
         draft = display;
     }
 
@@ -653,6 +656,7 @@ component RuleGenQrCardView inherits Rectangle {
     in property <[RuleGenSegmentRow]> segments;
     in property <[RuleGenIgnoredRow]> ignored;
     in property <string> master-display;
+    in property <int> master-sync-seq: 0;
     in property <string> ambiguity;
 
     callback select();
@@ -745,6 +749,7 @@ component RuleGenQrCardView inherits Rectangle {
             title: "匹配规则";
             track: 1;
             display: root.master-display;
+            sync-seq: root.master-sync-seq;
             read-only: root.view-only;
         }
 
@@ -1232,6 +1237,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                     title: "匹配规则";
                                     track: 0;
                                     display: RuleGenState.ocr-master-display;
+                                    sync-seq: RuleGenState.ocr-master-sync-seq;
                                     anchor-visible: true;
                                     anchor-mode: RuleGenState.anchor-mode;
                                     read-only: RuleGenState.view-only;
@@ -1304,6 +1310,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                         segments: RuleGenState.qr-segments;
                                         ignored: RuleGenState.qr-ignored;
                                         master-display: RuleGenState.qr-master-display;
+                                        master-sync-seq: RuleGenState.qr-master-sync-seq;
                                         ambiguity: RuleGenState.qr-ambiguity;
 
                                         select => {
