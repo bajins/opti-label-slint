@@ -1,8 +1,8 @@
 # P5 扩展能力 Implementation Plan
 
-> 状态：待执行（2026-12-27）。验收与门控记录完成后追加至 `docs/build-notes.md`，差异台账见 `docs/parity/README.md`（本阶段编号从 P-212 起续写；P4 已用到 P-211）。
+> 状态：**已执行完成（2026-12-27）**。Task 1–9 全部完成并提交（COM/BarTender/CodeSoft、WebView2、设备发现三协议、规则工作台算法/UI/入口）；终验 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` **2130 passed / 0 failed / 11 ignored**（57 套件）、`cargo build --workspace` 全部通过；gated 冒烟（COM/WebView2/UDP/mDNS）全部通过，`scripts/gen-p5-goldens.ps1 -Verify` 输出 `VERIFY PASS`（121 例），启动冒烟标题「图码通」无残留，源项目只读复核一致。验收与门控记录追加至 `docs/build-notes.md` §3.15，人工清单见 `docs/p5-manual-verification-checklist.md`，差异台账见 `docs/parity/README.md`（P-212～P-254；后续从 P-255 起续写），规格同步见 `docs/specs/03-print-domain.md` §8/§9/§12、`docs/specs/02-ui-data-contracts.md` §B3/B4/C3/C4 与 `docs/specs/07-rulegen-workbench.md` §7。
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [ ]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox 跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
 
 **Goal:** 在 P0–P4 之上交付四个扩展能力：BarTender/CodeSoft COM 自动化打印（含多列 `.xls` 最小 BIFF8 写入器与 `.xlsx`）、WebView2 HTML→PDF/HTML 截图（替换 `UnavailableHtmlRenderer` 占位）、设备发现三协议（UDP 组播 / mDNS / Gossip SWIM + REST/WS + 打印机查询远程表）、从图生成规则工作台（`ol-ocr::rulegen` 算法 + `ol-app` 全幅工作台弹窗与详情页接线）。验收：COM 调用序列/数据写入/错误文案用 `ComBackend` 假实现与单元测试固化；WebView2 真实运行时 gated 冒烟；发现协议编解码 Golden + 本地回环/多播/模拟对端测试；规则工作台算法与 Java Golden 对齐、UI 交互纯逻辑单测与 Slint 编译；交付人工验证清单（真实 BarTender/CodeSoft/实体打印机/局域网发现）。
 
@@ -76,9 +76,9 @@
   - 单元测试（Windows 纯逻辑可测部分：参数反转/VARIANT 映射/错误映射；真实 COM 探针 `OL_COM_SMOKE=1` 用本机注册 ProgID（如 `Scripting.Dictionary`）验证 get/put/call 并回收）。
 - 测试：`ol-print` 假后端记录 `create/get/put/call` 序列；`ol-app::com` 至少编译与 gated 探针；`CLAUDE.md` 白名单更新；无其它 `unsafe` 新增。
 
-- [ ] **Step 1: 写失败测试**（端口类型/假后端调用记录/错误映射；真 COM 探针 gated）。
-- [ ] **Step 2: 实现端口与 STA 后端**。
-- [ ] **Step 3: 全量检查后提交**：`feat(com): add com dispatch port and windows sta backend`。
+- [x] **Step 1: 写失败测试**（端口类型/假后端调用记录/错误映射；真 COM 探针 gated）。
+- [x] **Step 2: 实现端口与 STA 后端**。
+- [x] **Step 3: 全量检查后提交**：`feat(com): add com dispatch port and windows sta backend`。
 
 **审查门：** STA/消息泵/超时重建；DISPID 缓存；VARIANT/DISPPARAMS 正确性；资源释放/退出不阻塞；FFI 仅在 `com.rs`；`CLAUDE.md` 白名单；gated 记录；无 panic。
 
@@ -109,9 +109,9 @@
   - 测试：用 `calamine` 读回 xlsx/xls 校验表头与行（含中文、数字、日期文本、空单元格）；损坏/只读路径错误；大行数（如 1000）可读。
 - 测试：移植/对齐源 `BartenderUtilsTest`、`CodeSoftUtilsTest`、`BartenderPrintProviderImplTest`/`CodeSoftPrintProviderImplTest`（若存在）与 `print/service/bartender|codesoft` 测试；假 ComBackend 断言完整调用顺序/参数/重试次数/超时/清理（`.lbl` 删除、`.btw` 保留）；多列文件写出并回读；dispatcher 现在能路由类型 2/3（P-153 关闭）；无 COM 环境时测试不失败。
 
-- [ ] **Step 1: 写失败测试**（调用序列/错误/重试/多列/BIFF8 roundtrip）。
-- [ ] **Step 2: 实现 Providers、excel 写入器与注册**。
-- [ ] **Step 3: 全量检查后提交**：`feat(print): add bartender and codesoft providers with excel writers`。
+- [x] **Step 1: 写失败测试**（调用序列/错误/重试/多列/BIFF8 roundtrip）。
+- [x] **Step 2: 实现 Providers、excel 写入器与注册**。
+- [x] **Step 3: 全量检查后提交**：`feat(print): add bartender and codesoft providers with excel writers`。
 
 **审查门：** 调用序列/重试/超时/错误文案逐字对齐；属性 put/get vs method 调用类型；多列文件存在/清空/表头/类型映射；BIFF8 可被 calamine 读回；临时文件生命周期；`PrintRuntime.com` 装配与注册；P-153 关闭；`PrintServices` 测试；无 panic/阻塞 UI。
 
@@ -139,9 +139,9 @@
   - `PrintDispatcher` HTML(true)（需 Queue + WebView2）路径：由假 HtmlRenderer 已有单测 + gated 真实 HTML 打印到假 bitmap 后端/真实 `PrintQueueService` 可选；至少 `PrintServices` 注入后 HTML source 不再报「HTML 渲染尚未接入」。
   - 关闭 P-130 占位 parity，新增 WebView2 vs Flying Saucer 差异（页面尺寸/字体/渲染差异）登记 P-212 起。
 
-- [ ] **Step 1: 写失败测试**（纯逻辑 + gated 冒烟骨架）。
-- [ ] **Step 2: 实现 WebView2 渲染器并注入**。
-- [ ] **Step 3: 全量检查后提交**：`feat(webview2): add html to pdf and raster renderer`。
+- [x] **Step 1: 写失败测试**（纯逻辑 + gated 冒烟骨架）。
+- [x] **Step 2: 实现 WebView2 渲染器并注入**。
+- [x] **Step 3: 全量检查后提交**：`feat(webview2): add html to pdf and raster renderer`。
 
 **审查门：** WebView2 API/特性版本与 `windows 0.62` 兼容；COM/消息循环线程与超时/清理；PrintToPdf 参数逐项对齐源 `HtmlToPdfRenderer`；空/失败文案；截图白底与尺寸；临时目录与无进度残留；FFI 仅 `webview2.rs`/`CLAUDE.md` 更新；gated 记录；无 panic/阻塞。
 
@@ -173,9 +173,9 @@
   - 测试：移植/对齐源 `GossipMessageTest`、`GossipStateTest`、`GossipProviderTest`、`UdpMessageCodecTest`、`UdpMulticastProviderTest`、`PeerRegistryTest`（若可行用 Java 测试向量）；Golden JSON 字段名/枚举/大小写；状态转换表（JOIN/PING/ACK/PING_REQ/NACK/SUSPECT/ALIVE/DEAD/incarnation）。
 - 与源差异登记 P-212 起（如 UDP 接口选择/广播地址/定时实现/消息大小上限等）。
 
-- [ ] **Step 1: 写失败测试**（模型/注册表/编解码 Golden/engine 状态机）。
-- [ ] **Step 2: 实现模型、注册表、UDP、Gossip**。
-- [ ] **Step 3: 全量检查后提交**：`feat(discovery): add peer registry udp multicast and gossip swim`。
+- [x] **Step 1: 写失败测试**（模型/注册表/编解码 Golden/engine 状态机）。
+- [x] **Step 2: 实现模型、注册表、UDP、Gossip**。
+- [x] **Step 3: 全量检查后提交**：`feat(discovery): add peer registry udp multicast and gossip swim`。
 
 **审查门：** 模型字段/JSON 名/枚举/时间单位；UDP 帧格式/版本/长度/4096/自身过滤/心跳/接口选择；Gossip 状态机转换/incarnation/间接探测/超时/广播与 TCP 帧、shutdown；锁/任务清理/端口绑定失败不崩溃；时钟可注入与确定性测试；无 panic；gated 记录。
 
@@ -205,9 +205,9 @@
 - `PrinterQuery` 页：`DiscoveryPeersPort` 真实实现读取 `get_peers()`（未启用→None/Disabled）；刷新：本机排序 + 远程行（`client_name/ip/port/printers` 按源顺序与显示；`printers` 逗号/列表格式按源）；toast `已刷新:本机 N 台,远程 M 台`（发现启用且成功）/`已刷新:本机 N 台(远程发现未启用)`（未启用）；数组/空态；后台加载不阻塞 UI；远程表列名 `客户端名称/IP 地址/端口/打印机列表`；空占位 `发现模块未启用或无远程打印机`；P-162/远程占位关闭。
 - 测试：`DiscoveryProperties` 默认/映射；`DiscoveryServiceImpl` 启停/事件/过期/status（用假 provider/注入时钟）；REST/WS 契约（axum/loopback、tower、tokio-tungstenite）字段/方法/动作/广播/未启用行为；`PrinterQuery` 刷新摘要/行映射/端口契约；`ol-app` 装配/停机测试；mDNS/UDP/Gossip 真实网络 gated 记录。
 
-- [ ] **Step 1: 写失败测试**（mdns 码、service 状态、REST/WS 契约、页面端口）。
-- [ ] **Step 2: 实现 mDNS/服务/接口/装配/页面**。
-- [ ] **Step 3: 全量检查后提交**：`feat(discovery): add mdns service discovery APIs and printer query wiring`。
+- [x] **Step 1: 写失败测试**（mdns 码、service 状态、REST/WS 契约、页面端口）。
+- [x] **Step 2: 实现 mDNS/服务/接口/装配/页面**。
+- [x] **Step 3: 全量检查后提交**：`feat(discovery): add mdns service discovery APIs and printer query wiring`。
 
 **审查门：** mDNS 注册名/TXT/续约/注销；服务启停/事件/过期/时间单位/广播；REST 方法/路径/字段/未启用注册；WS 行为；与 OCR/print 路由合并与端口复用；装配字段/停机顺序/无残留任务/端口；`PrinterQuery` 文案/映射/异步/刷新摘要；discovery 禁用时零网络监听；parity/关闭记录；无 panic/阻塞 UI。
 
@@ -235,9 +235,9 @@
 - `ConfirmCollector` / `ConfirmPlan`：输入当前模型 + 既有模板基准（规则列表+双主规则+字段表）：汇总新增规则列表、字段级覆盖、双主规则回填/清除意图、冲突/覆盖统计；`apply` 语义计划（只产出计划，不改持久化）；字段级覆盖规则（`ocrExpression/qrcodeExpression/escapeExpression` 非空覆盖；新字段新增；未生成保留；备注保留；重算引用校验 warnings 由 Task 7/8 提供或模型提供）。
 - 测试：移植/对齐源 `util/regex` 测试（如有 `WorkbenchModelTest`/`ConfirmCollectorTest`/`ValueTierTest`/`FoldedRangeTest`/`SegmentComposeSupportTest`，先搜源测试清单）；模型操作/重排/锁/确认计划统计/字段合并覆盖/双主规则意图；`FoldedRange` 嵌套/重叠规则；边界（空行/空码/全选/跨行/嵌套选区）；无 panic。
 
-- [ ] **Step 1: 写失败测试**（模型/段/档位/确认收集）。
-- [ ] **Step 2: 实现 `rulegen` 模型层**。
-- [ ] **Step 3: 全量检查后提交**：`feat(rulegen): add workbench model segments and confirm collector`。
+- [x] **Step 1: 写失败测试**（模型/段/档位/确认收集）。
+- [x] **Step 2: 实现 `rulegen` 模型层**。
+- [x] **Step 3: 全量检查后提交**：`feat(rulegen): add workbench model segments and confirm collector`。
 
 **审查门：** 源字段/默认值/枚举/重排规则；选区/段/折叠/锁定优先级；ConfirmPlan 合并/覆盖/双主规则意图；确认不改既有模板/不落库；边界与无 panic；文档/差异 parity（P-212 起）。
 
@@ -264,9 +264,9 @@
   - 若能以源 Java 生成 Golden（源 `target/classes` + shaded jar，只写 `%TEMP%`），生成 compose/reproduce 往返 JSON fixtures 并 `-Verify`；否则自建 Golden + 引用源测试断言并登记 parity（不得伪造 Java Golden）；
   - 反向回显与再合成一致性（往返固定点/源语义）；`countQrHits` 歧义/多命中；引用校验（双主规则生成后字段引用 `$n`/`$name` 校验 warning 格式对齐源 `RuleExpressionValidator`? 按需要） 。
 
-- [ ] **Step 1: 写失败测试**（算法向量/Golden）。
-- [ ] **Step 2: 实现合成/回显算法**。
-- [ ] **Step 3: 全量检查后提交**：`feat(rulegen): add regex and qr template compose algorithms`。
+- [x] **Step 1: 写失败测试**（算法向量/Golden）。
+- [x] **Step 2: 实现合成/回显算法**。
+- [x] **Step 3: 全量检查后提交**：`feat(rulegen): add regex and qr template compose algorithms`。
 
 **审查门：** 逐字符转义/折叠/嵌套/重叠/忽略/控制字符与源 Java 对照；PCRE2 嵌套命名组语义；回显互斥与往返；`countQrHits`; 特殊输入（空、纯符号、全选、嵌套、跨行、emoji）；无 panic；Golden/测试证据真实。
 
@@ -294,9 +294,9 @@
 - 文案/按钮启用条件逐函数对齐源 `RuleGenWorkbenchDialog.java` 与二级对话框；与源差异登记 parity P-212 起（Task 6/7 已登记的不重复）。
 - 测试：视图模型/控制器纯逻辑（打开/缓存/OCR 完成/失败/重试、文本/码选区与段操作、折叠/忽略、合成/回显调用、测试弹窗回测、确认计划/回填差异、toast/不落库/dirty、viewOnly、未保存关闭确认）；Slint 编译；启动冒烟；GUI 登录后交互如不可行则记录并列入人工清单。
 
-- [ ] **Step 1: 写失败测试**（控制器/状态机/回填）。
-- [ ] **Step 2: 实现工作台控制器 + Slint 工作台与二级弹窗 + 入口接线**。
-- [ ] **Step 3: 全量检查后提交**：`feat(rulegen): add workbench dialog and label template wiring`。
+- [x] **Step 1: 写失败测试**（控制器/状态机/回填）。
+- [x] **Step 2: 实现工作台控制器 + Slint 工作台与二级弹窗 + 入口接线**。
+- [x] **Step 3: 全量检查后提交**：`feat(rulegen): add workbench dialog and label template wiring`。
 
 **审查门：** 打开入参/缓存键/OCR 复用/净化策略即时写回；交互状态/段/折叠/忽略/复制/双击取消；合成与回显接 Task 7；测试弹窗/逃逸模板/二维码输入/确认汇总；回填覆盖/双主规则/备注/引用校验/toast/dirty/不落库/闪烁；viewOnly；关闭确认/焦点归还/快捷键；文案逐字/启用条件；Slint 主题/无障碍/坐标；无 UI 阻塞；P-17 关闭；差异登记。
 
@@ -326,9 +326,9 @@
   - 文档：parity 无漏记、编号连续、P-17/P-120/P-130/P-153/P-162 等关闭/状态准确；规格与实现一致；build-notes P5 节；人工验证清单；计划勾选 1–9。
 - 人工验证清单至少：BarTender（ProgID/模板、单行/多列 xlsx/xls、错误提示）、CodeSoft（Open/Printer/变量/FormFeed/CloseAll）、WebView2（HTML→PDF A4 背景/无页眉页脚、截图）、发现（两台机器 UDP/mDNS/Gossip、禁用时无监听、打印机查询远程表）、从图生成工作台（打开/OCR/标注/折叠/合成/回测/确认回填/保存/VIEW 只读）。
 
-- [ ] **Step 1: 编写验收测试并跑通**。
-- [ ] **Step 2: 全量验证/门控运行并记录**。
-- [ ] **Step 3: 更新 parity/规格/build-notes/人工清单并提交**：`test(p5): add p5 acceptance coverage` / `docs(p5): record p5 parity verification and manual checklist`。
+- [x] **Step 1: 编写验收测试并跑通**。
+- [x] **Step 2: 全量验证/门控运行并记录**。
+- [x] **Step 3: 更新 parity/规格/build-notes/人工清单并提交**：`test(p5): add p5 acceptance coverage` / `docs(p5): record p5 parity verification and manual checklist`。
 
 **审查门：** 全阶段终审；无 Must-Fix；验收真实/非空洞；parity 编号/状态/描述准确（含 P-17/P-120/P-130/P-153/P-162 关闭）；规格/实测同步；build-notes 计数/跳过原因与报告一致；人工清单完整；源只读；无 `unwrap/expect/panic`；无 `Co-Authored-By`。
 

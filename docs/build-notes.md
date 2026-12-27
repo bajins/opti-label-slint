@@ -574,6 +574,108 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 - 修复：缩放手柄纯点击不写几何/不入撤销栈；画布强制显示 `needPrint != Y` 与表格内组件并为报表类/未知类型绘制占位框、变量原文叠层；Excel 工作表名大小写不敏感；打印弹窗校验失败停止预览进度；新增设计器内部工具栏（撤销/重做、复制/粘贴/删除、对齐 8、文本组、层级 4）；fx 浮层 Tab 圈闭/外点关闭/焦点归还并纳入 Shell 门控；Shell 消息弹窗关闭后焦点交还设计器；登出/到期复位全部设计器全局；连接测试期间保存可用；数据页未知枚举未改选时原样回写。
 - 验证：`cargo fmt --all -- --check` 通过、`cargo clippy --workspace --all-targets -- -D warnings` 通过、`cargo test --workspace` **1726 passed / 0 failed / 11 ignored**（`ol-app` 643 passed / 3 ignored；新增 11 项修复测试）、`cargo build -p ol-app` 通过；`%TEMP%` 独立工作目录启动 6s 冒烟：标题「图码通」、Responding=True、强杀后残留 0。观测证明与逐条修复记录见 SDD 工作区 `final-fix-report.md`（不入库）。
 
+### 3.15 P5 扩展能力验收（2026-12-27）
+
+> 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-27-p5-extensions-plan.md` Task 1–9；
+> 差异台账见 `docs/parity/README.md` P-212～P-254（Task 9 复核连续无缺号，P-17/P-130/
+> P-153/P-164/P-236 已关闭，未新增编号），规格同步见 `docs/specs/03-print-domain.md`
+> §8/§9/§12、`docs/specs/02-ui-data-contracts.md` §B3/B4/C3/C4、`docs/specs/07-rulegen-workbench.md`
+> §7；真实 BarTender/CodeSoft/实体打印机/局域网双机步骤见
+> `docs/p5-manual-verification-checklist.md`。
+
+**新增验收测试（Task 9，9 项）**
+
+- `crates/ol-print/tests/p5_acceptance.rs`（6 项，全内存假 COM/打印机/网络）：
+  1. BarTender 多列打印经 `PrintDispatcher` → 假 COM → `.xlsx`/`.xls` 数据源：两条数据
+     （中文/整数/浮点/布尔/规范日期字符串/null）写出，calamine 读回 `Sheet1` 表头
+     `name,qty,price,active,createTime,note,requestTimeZone`，数据行为 Java `toString`
+     文本、null 空白、日期保持 `yyyy-MM-dd HH:mm:ss`；COM 序列为
+     `create → Formats → Open → PrintSetup → Printer → PrintOut → Close`，多列不逐键赋值。
+  2. 多列 `datasPath`/`datasFileName` 缺失经调度器返回 5000 源文案，未触发 `PrintOut`，
+     finally 关闭格式各一次。
+  3. CodeSoft 经调度器完整序列（`Documents/Open/ActiveDocument/Printer/SwitchTo/
+     FreeVariables/FormVariables/Item/value/PrintLabel/FormFeed/CloseAll`），调度器写入的
+     `requestTimeZone` 作为两组变量赋值；断言释放 Open/Variables/FreeVariables/FormVariables；
+     错误路径 `Open` 连续 `VT_NULL` → retryOnNull 3 次 + `Open file fail: {绝对路径}`；
+     `PrintLabel` 超时 → `CodeSoft 打印超时` 且不重试、不 FormFeed、finally CloseAll。
+  4. 同一运行期的 `PrintQueueService` + `PrintTaskManager` 文档任务完成：`wait_result`
+     与 `tasks.query` 均为 `SUCCESS/打印成功`，假文档后端收到 `TEXT` 字节。
+  5. 发现编排：假 Provider 按 UDP→mDNS→Gossip 顺序装配，自身信息（clientId/名称/IP/
+     端口/打印机/lastSeen）正确；回调顺序 ONLINE→UPDATE；心跳扇出 3 次；假时钟推进后
+     过期清理发布 OFFLINE 并清空注册表；停机逐 Provider 关闭一次且重复停机幂等。
+  6. 发现总开关关闭：装配器零调用、无自身信息/对端/事件/心跳/关闭副作用。
+- `crates/ol-ocr/tests/rulegen_acceptance.rs`（3 项，纯逻辑）：
+  1. OCR 块 → `WorkbenchModel` 段/忽略区间/档位/字段/替换规则 + 码轨标记 → 合成文字轨/
+     码轨主规则 → 由命名组区间与 `revert_ignored_ranges` 回显重建全新模型：双主规则逐字
+     一致、段配置/忽略区间/字段来源一致（往返固定点）。
+  2. 二维码 `compose_template_ranges` + `count_qr_hits` + `extract_groups` 在嵌套/部分
+     重叠（前瞻）/末尾折叠区间上的往返；`revert_ignored_ranges` 恢复原折叠区间，重建
+     标记再合成逐字一致；歧义命中 2、非法 -1、未命中 0。
+  3. `ConfirmCollector` → `ConfirmPlan`：pn/lot/sn 三字段（文字/码双轨）新增 1、覆盖 1、
+     未变化 1、冲突 2；`apply_to` 字段覆盖/新字段追加/未生成字段与备注保留；确认弹窗
+     空白单元格折叠保留存量；`master_rule_plan_from_edit` 清空生成 `(旧值,None)` 清除
+     意图、同值不回填；`ocr_ref_mismatch`/`qr_ref_mismatch`/行引用失配与非法主规则/码
+     歧义警示。
+- 既有覆盖保持：`rulegen_golden.rs` 121 例 Java Golden、`discovery_golden.rs` 11 项
+  编解码/状态机、`com_providers.rs` 19 项 Provider 序列/多列/泄漏、`com_fake.rs` 6 项、
+  `p3c_acceptance.rs` 4 项、`ol-app` rulegen 38 项控制器测试、发现服务/REST/WS 单测。
+- RED/GREEN（如实）：`ol-print` 验收首次运行即通过（无实现改动）；`ol-ocr` 验收首次
+  运行 `1 passed; 2 failed`，两项均为测试期望与源语义核对后修正测试（非产品缺陷）：
+  ① `initialMasterRule` 在清除计划新值为 null 时按源回落存量值；② 码轨前导折叠通配使
+  源相同首匹配把组捕获为空，改用末尾折叠数据使组区间可从合成规则稳定回显。修正后
+  9 项全绿。
+
+**全量命令与结果（本机实测，Git Bash + 便携工具链）**
+
+| 命令 | 结果 | 耗时（实测） |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 通过（EXIT 0） | 2s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（EXIT 0） | 1s（增量缓存；含新测试的定向检查已先行通过） |
+| `cargo test --workspace` | **2130 passed / 0 failed / 11 ignored**（57 个测试套件全部 ok，EXIT 0） | 48s |
+| `cargo build --workspace` | 通过（EXIT 0） | 2s（增量） |
+| `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gen-p5-goldens.ps1 -Verify` | `VERIFY PASS`（121 例、2 个夹具、MANIFEST 一致；源项目只读校验通过） | 3s |
+| `cargo test -p ol-print --test p5_acceptance` | 6 passed / 0 failed | 0.09s |
+| `cargo test -p ol-ocr --test rulegen_acceptance` | 3 passed / 0 failed | <0.01s |
+
+**Gated 真实环境冒烟（全部通过，无 SKIP）**
+
+| 命令（环境变量） | 结果 | 耗时/环境事实 |
+| --- | --- | --- |
+| `OL_COM_SMOKE=1 cargo test -p ol-app --bin ol-app com::platform::tests::should_drive_real_com_when_smoke_enabled -- --nocapture` | 1 passed | 0.01s；本机注册 `Scripting.Dictionary` 与 `WScript.Shell` 探针，覆盖 create/get/put/call/未知方法/释放后访问/BSTR 返回值 |
+| `OL_WEBVIEW2_SMOKE=1 cargo test -p ol-app webview2::tests::should_render_html_and_png_with_real_webview2_when_smoke_enabled -- --nocapture` | 1 passed | 4.21s；WebView2 Runtime `159.0.4402.78`；HTML→PDF 可解析且 A4 MediaBox 595.44×841.68pt（±2pt），200×150 截图非全白 |
+| `OL_DISCOVERY_NET_SMOKE=1 cargo test -p ol-print --lib discovery::udp::tests::should_discover_remote_and_send_heartbeat_when_network_smoke_enabled -- --nocapture` | 1 passed | 0.35s；选择 WLAN `192.168.29.26/24`，外部心跳被发现、自身心跳被过滤、手动心跳可达 |
+| `OL_DISCOVERY_MDNS_SMOKE=1 cargo test -p ol-print --lib discovery::mdns::tests::should_discover_renew_and_remove_peer_when_mdns_smoke_enabled -- --nocapture` | 1 passed | 4.24s；双实例互发现、续约刷新 lastSeen、停止后 goodbye → 对端下线 |
+
+**环境事实**
+
+- COM 探针 ProgID：`Scripting.Dictionary`（get/put/call/未知方法/释放后访问）与
+  `WScript.Shell`（`ExpandEnvironmentStrings` BSTR 返回值）。本机**未安装 BarTender/
+  CodeSoft**，真实打印不执行，调用序列/错误/重试由假后端验收并列入人工清单。
+- WebView2 Runtime：`159.0.4402.78`（运行期预检读取，缺失时 gated 用例打印 SKIP）。
+- IPv4 接口：`WLAN 192.168.29.26/24` 为自动选择命中；`WLAN 4 169.254.110.198/16`、
+  `以太网 2 169.254.115.70/16`、`蓝牙网络连接 169.254.158.119/16`、
+  `WLAN 2 169.254.215.88/16` 为链路本地/媒体断开地址，按选择规则跳过；回环
+  `127.0.0.1` 不参与。Gossip 真实网络未跨机验证（本机同端口语义限制），由本地回环
+  两节点 JOIN/互见与不可达成员 SUSPECT→DEAD 用例覆盖；跨机步骤见人工清单。
+- pdfium：仓库 `data/pdfium/pdfium.dll` 仍缺失，PDF 光栅成功路径用例按既有 SKIP 逻辑
+  跳过（P-120）；本任务新增验收不依赖 pdfium。
+- 未设置 `OL_TEST_PRINTER`（无实体打印机）、MySQL/PostgreSQL 实例与真实 OneOCR/
+  Paddle 模型，对应既有 ignored/gated 用例不执行，不伪造通过。
+
+**启动冒烟与只读复核**
+
+- `target/debug/ol-app.exe` 在 `%TEMP%/ol-app-p5t9-smoke-<pid>` 独立工作目录启动 7s：
+  `ALIVE=True`、`TITLE=图码通`、`RESPONDING=True`；强杀后 `RESIDUAL=0`，临时目录
+  `CLEANED=yes`。登录后的工作台/真实打印 GUI 交互需人工按清单执行。
+- 测试临时目录：新增验收均使用 `%TEMP%/ol-p5-acceptance-<pid>-<seq>-*` 独占目录并在
+  `TempDir` 析构重试删除；冒烟脚本结束后删除工作目录；本任务未留下测试产生的
+  `%TEMP%` 目录（BarTender `.btw`/CodeSoft `.lbl` 仅真实提供者路径会创建，人工清单复核）。
+- 源项目 `git -C E:/projects/opti-label status --porcelain` 前后一致：
+  ` M pom.xml`、`?? .agents/`（`SOURCE_READONLY=PASS`）；本任务只写本仓库与 `%TEMP%`。
+- 11 ignored 组成（沿用既有 `#[ignore]`）：MySQL/PostgreSQL 本地实例 2 项、实体打印机
+  RAW 1 项、Windows 指纹 1 项、真实 OneOCR/Paddle 引擎与整管线 6 项、`ol-server::state`
+  文档测试 1 项；与 P5 新增测试无关。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |
