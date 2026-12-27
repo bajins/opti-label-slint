@@ -339,6 +339,24 @@ impl<'t> JavaMatch<'t> {
         self.group(idx)
     }
 
+    /// 按编号取捕获组的 UTF-16 码元区间（对齐 Java `Matcher.start/end`）：编号 0 为整段
+    /// 匹配；越界或未参与匹配时返回 `None`。PCRE2 返回 UTF-8 字节偏移，此处换算为
+    /// UTF-16 码元下标，含非 BMP 字符时与 Java 口径一致。
+    ///
+    /// 形参 `idx`：捕获组编号（0 为整段匹配）。
+    pub fn group_span(&self, idx: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.locs.get(idx)?;
+        Some((utf16_offset(self.text, start), utf16_offset(self.text, end)))
+    }
+
+    /// 按名称取捕获组的 UTF-16 码元区间：未知名称或未参与匹配时返回 `None`。
+    ///
+    /// 形参 `name`：分组名称。
+    pub fn group_named_span(&self, name: &str) -> Option<(usize, usize)> {
+        let idx = *self.named_groups.get(name)?;
+        self.group_span(idx)
+    }
+
     /// 返回整段匹配文本（等价于组 0）。
     pub fn full(&self) -> &'t str {
         self.group(0).unwrap_or("")
@@ -359,6 +377,15 @@ impl fmt::Debug for JavaMatch<'_> {
             .field("group_count", &self.group_count())
             .finish()
     }
+}
+
+/// 把 UTF-8 字节偏移换算为 UTF-16 码元下标（Java `Matcher.start/end` 口径）。
+///
+/// 形参 `text`：被匹配的完整文本；
+/// 形参 `byte_index`：PCRE2 返回的字节偏移（必落在字符边界）。
+fn utf16_offset(text: &str, byte_index: usize) -> usize {
+    text.get(..byte_index)
+        .map_or(0, |prefix| prefix.encode_utf16().count())
 }
 
 /// 按 Java `String.replaceAll` 语义做全局替换。
@@ -686,6 +713,24 @@ mod tests {
         let m = consuming.find("AB1234CD").expect("match exists");
         assert_eq!(m.full(), "1234CD");
         assert_eq!(m.group_named("code"), Some("1234"));
+    }
+
+    #[test]
+    fn should_expose_group_spans_in_utf16_offsets() {
+        // Java Matcher.start/end 返回 UTF-16 码元下标；含非 BMP 字符时不得用字节偏移。
+        let re = JavaRegex::compile(r"(?<dyn0>.*?)X(?<dyn1>.+)").expect("pattern compiles");
+        let m = re.find("😀aXb😀").expect("match exists");
+        assert_eq!(m.group_span(0), Some((0, 7)), "整段匹配按 UTF-16 码元");
+        assert_eq!(m.group_named_span("dyn0"), Some((0, 3)));
+        assert_eq!(m.group_named_span("dyn1"), Some((4, 7)));
+        assert_eq!(m.group_span(9), None, "越界编号无区间");
+        assert_eq!(m.group_named_span("missing"), None, "未知组名无区间");
+
+        // 未参与匹配的可选组与未参与匹配的命名组均返回 None。
+        let optional = JavaRegex::compile(r"(?<a>x)?(?<b>y)").expect("pattern compiles");
+        let m = optional.find("y").expect("match exists");
+        assert_eq!(m.group_named_span("a"), None);
+        assert_eq!(m.group_named_span("b"), Some((0, 1)));
     }
 
     #[test]

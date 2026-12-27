@@ -7,3 +7,5 @@ crates/ol-print/tests/fixtures/text/** -text
 crates/ol-print/tests/fixtures/barcode_image/** -text
 # P3c 线协议 Java 夹具（紧凑 JSON + LF、MANIFEST.sha256），禁止换行转换。
 crates/ol-print/tests/fixtures/wire/** -text
+# P5 规则合成/回显 Java 夹具（cases.json/golden.json 均按 LF 生成、MANIFEST.sha256），禁止换行转换。
+crates/ol-ocr/tests/fixtures/rulegen/** -text

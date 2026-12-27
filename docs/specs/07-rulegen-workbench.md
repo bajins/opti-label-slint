@@ -43,13 +43,13 @@
 
 ## 5. 合成/回显算法（以源为准，须补测试）
 
-- `QrTemplateComposer.composeTemplateRanges(qrContent, ranges, foldedRanges)`：未划选字符逐字符字面转义；动态标记区间折叠非捕获惰性 `(?:.*?)`；嵌套段命名组/前瞻（`(?=(?<name>...))` 由 PCRE2 兼容层支持，见 05）；部分重叠跳过；控制字符 `\x{XX}` 转义；全码回测 `countQrHits` 命中 >1 歧义警示。
+- `QrTemplateComposer.composeTemplateRanges(qrContent, ranges, foldedRanges)`：未划选字符逐字符字面转义；动态标记区间折叠非捕获惰性 `(?:.*?)`；嵌套段命名组/前瞻（`(?=(?<name>...))` 由 PCRE2 兼容层支持，见 05）；部分重叠且互不包含的段降级为前瞻命名组（零宽保留全部交叠段，起点较早者为主流捕获组）——源 Java 实测与 Golden 均如此，「部分重叠跳过」系旧描述已订正；控制字符 `\x{XX}` 转义；全码回测 `countQrHits` 命中 >1 歧义警示。
 - `RegexComposer`：行轨文本正则合成（字面转义 + 动态捕获组）。
 - `IgnoredRangeReverter`：回显反解（正则白名单通配 → 匹配动态区间）。
 - `ValueTier` / `SegmentComposeSupport` / `FoldedRange`：档位与段合成辅助。
 
 ## 6. 测试策略
 
-- 纯算法单测 + Golden（Java 生成语料提交为 fixtures）：compose/reproduce 往返、字面转义、折叠嵌套、忽略区间、手改锁、字段重排、ConfirmPlan 合并、control-escape 往返。
+- 纯算法单测 + Golden（Java 生成语料提交为 fixtures）：compose/reproduce 往返、字面转义、折叠嵌套、忽略区间、手改锁、字段重排、ConfirmPlan 合并、control-escape 往返。合成/回显 Golden 位于 `crates/ol-ocr/tests/fixtures/rulegen`（`scripts/gen-p5-goldens.ps1` 生成与 `-Verify`，用例见 `tools/java-golden/RuleGenGoldenGen.java`）。
 - **不移植 JavaFX probe 测试**；UI 交互以 Rust 模型单测 + 手动/Slint 冒烟覆盖。
 - 运行时 `sanitize_qr_content`/escape/unescape 的 Golden 纳入 OCR 管线测试（P2）。
