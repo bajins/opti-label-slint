@@ -107,6 +107,9 @@ http-body-util = "0.1"
 futures-util = "0.3"
 # 设计器数据源/数据集/字段新增时的唯一 ID（对齐源 UUID.randomUUID 形态）。
 uuid = { version = "1", features = ["v4"] }
+# HTML→PDF 与 HTML 截图：官方 WebView2 COM 绑定（0.39.1 依赖 windows 0.62，与工作区
+# 版本一致；MSVC 目标静态链接 WebView2Loader，无需随包分发 DLL）。
+webview2-com = "=0.39.1"
 
 [workspace.lints.clippy]
 all = "deny"

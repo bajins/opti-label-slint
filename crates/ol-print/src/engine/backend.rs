@@ -7,7 +7,8 @@
 //! - [`BitmapPrintJob`]：流式打印作业（PDF 等逐页渲染来源按页提交，内存只驻留当前页）；
 //! - [`DocPrinterBackend`]：文档投递式策略出口（按 datatype 发送原始文档字节）；
 //! - [`PrinterCatalog`]：系统打印机枚举端口；
-//! - [`HtmlRenderer`]：HTML 渲染端口，P3c 提供 [`UnavailableHtmlRenderer`] 占位实现。
+//! - [`HtmlRenderer`]：HTML 渲染端口，P5 起由 `ol-app::webview2` 提供 WebView2 实现；
+//!   [`UnavailableHtmlRenderer`] 保留给未装配端口或测试场景。
 //!
 //! 设计意图：端口与实现分离，使策略可脱离 Winspool 单测，也保持 `ol-print` 不依赖 `ol-app`
 //! 与 Slint。
@@ -19,7 +20,23 @@ use crate::engine::error::PrintError;
 /// 单页允许的最大像素数（1 亿像素 ≈ 400MB RGBA），超过返回系统错误而非分配。
 pub(crate) const MAX_PAGE_PIXELS: u64 = 100_000_000;
 
-/// HTML 渲染尚未接入时的固定系统错误文案（P3c 占位实现）。
+/// 校验页面像素尺寸：宽高非零且像素总数不超过 1 亿像素上限。
+///
+/// 形参 `width_px`：页面像素宽度；
+/// 形参 `height_px`：页面像素高度。
+///
+/// 供位图页构造与平台渲染器（HTML 截图等）在分配前共用同一上限与错误文案。
+pub fn ensure_page_size(width_px: u32, height_px: u32) -> Result<(), PrintError> {
+    let pixels = u64::from(width_px) * u64::from(height_px);
+    if width_px == 0 || height_px == 0 || pixels > MAX_PAGE_PIXELS {
+        return Err(PrintError::system(format!(
+            "位图页面尺寸非法: {width_px}×{height_px}"
+        )));
+    }
+    Ok(())
+}
+
+/// HTML 渲染尚未接入时的固定系统错误文案（占位实现使用；P5 生产装配不再使用）。
 pub const UNAVAILABLE_HTML_MESSAGE: &str = "HTML 渲染尚未接入";
 
 /// 单页位图：RGBA8 行优先像素数据。
@@ -51,12 +68,8 @@ impl PrintPage {
     /// 形参 `width_px`：页面像素宽度；
     /// 形参 `height_px`：页面像素高度。
     pub fn white(width_px: u32, height_px: u32) -> Result<Self, PrintError> {
+        ensure_page_size(width_px, height_px)?;
         let pixels = u64::from(width_px) * u64::from(height_px);
-        if width_px == 0 || height_px == 0 || pixels > MAX_PAGE_PIXELS {
-            return Err(PrintError::system(format!(
-                "位图页面尺寸非法: {width_px}×{height_px}"
-            )));
-        }
         let len = usize::try_from(pixels * 4)
             .map_err(|_| PrintError::system(format!("位图页面过大: {width_px}×{height_px}")))?;
         Ok(Self {
@@ -137,7 +150,7 @@ pub trait PrinterCatalog: Send + Sync {
     fn list_printer_names(&self) -> Vec<String>;
 }
 
-/// HTML 渲染端口：P3c 仅定义端口，P5 注入 WebView2 实现。
+/// HTML 渲染端口：P5 由 `ol-app::webview2` 注入 WebView2 实现（HTML→PDF 与截图）。
 pub trait HtmlRenderer: Send + Sync {
     /// 把 HTML 字节渲染为成品 PDF 字节（供 HTML 转 PDF 路径复用 PDF 策略）。
     ///
@@ -153,7 +166,7 @@ pub trait HtmlRenderer: Send + Sync {
     -> Result<PrintPage, PrintError>;
 }
 
-/// P3c 占位 HTML 渲染器：WebView2 接入前所有请求返回统一系统错误。
+/// 占位 HTML 渲染器（未装配端口/测试场景）：所有请求返回统一系统错误。
 pub struct UnavailableHtmlRenderer;
 
 impl HtmlRenderer for UnavailableHtmlRenderer {

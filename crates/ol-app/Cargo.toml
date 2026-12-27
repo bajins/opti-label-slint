@@ -38,16 +38,21 @@ rand = { workspace = true }
 rsa = { workspace = true }
 # 测试内生成临时 Excel 夹具（不读外部文件）。
 rust_xlsxwriter = { workspace = true }
+# WebView2 gated 冒烟用 lopdf 校验 PrintToPdf 产物可解析。
+lopdf = { workspace = true }
 
 # 托盘与原生窗口行为依赖 Win32 后端，只在 Windows 目标下编译。
 [target.'cfg(windows)'.dependencies]
 tray-icon = { workspace = true }
+webview2-com = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse",

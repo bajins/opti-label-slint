@@ -30,6 +30,7 @@ mod tasks;
 mod theme;
 mod toast;
 mod tray;
+mod webview2;
 mod winspool;
 
 use std::path::PathBuf;

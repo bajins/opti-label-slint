@@ -26,6 +26,7 @@ pub use backend::PrintPage;
 pub use backend::PrinterCatalog;
 pub use backend::UNAVAILABLE_HTML_MESSAGE;
 pub use backend::UnavailableHtmlRenderer;
+pub use backend::ensure_page_size;
 pub use callback::PrintCallbackExecutor;
 pub use com::ComBackend;
 pub use com::ComCall;

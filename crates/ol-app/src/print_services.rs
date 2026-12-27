@@ -1,17 +1,19 @@
-//! 打印服务装配：配置转运行期设置、字体注册表、Winspool 后端、队列、调度器与 HTTP 状态。
+//! 打印服务装配：配置转运行期设置、字体注册表、Winspool 后端、WebView2 HTML 渲染器、
+//! 队列、调度器与 HTTP 状态。
 //!
 //! 核心逻辑：把源 Spring 容器中的打印单例按依赖顺序手工装配——打印设置与字体注册表由
-//! `PrintConfig` 派生；[`PrintQueueService`] 与 [`PrintRuntime`] 共享同一份字体注册表与
-//! pdfium 目录（避免自绘台账与队列渲染各自持有不同字体快照）；调度器注册 OPTI_LABEL、
-//! BarTender、CodeSoft 与四类指令 Provider，COM 类 Provider 经 Windows STA 后端驱动外部
-//! 自动化程序；[`PrintApiState`] 以窄端口适配调度器、任务表与识别日志回写，供
-//! REST/WebSocket 复用；[`RealPrintPort`] 把识别中心页面组装的打印数据翻译为
+//! `PrintConfig` 派生；[`PrintQueueService`] 与 [`PrintRuntime`] 共享同一份字体注册表、
+//! WebView2 HTML 渲染端口与 pdfium 目录（避免队列渲染与运行期各自持有不同实例）；调度器
+//! 注册 OPTI_LABEL、BarTender、CodeSoft 与四类指令 Provider，COM 类 Provider 经 Windows
+//! STA 后端驱动外部自动化程序；[`PrintApiState`] 以窄端口适配调度器、任务表与识别日志
+//! 回写，供 REST/WebSocket 复用；[`RealPrintPort`] 把识别中心页面组装的打印数据翻译为
 //! [`PrintRequest`] 并同步调用调度器。
 //!
-//! 设计意图：外部端口收敛在 [`PrintPorts`]，生产使用 Winspool 实现，测试注入内存假实现，
-//! 装配过程不触碰真实打印机；字体目录扫描失败只告警，服务仍可启动。路径语义：字体目录
-//! 的相对路径优先按「`data/` 前缀 + 数据目录存在」解析到数据目录，其余相对路径按当前
-//! 工作目录（源 `user.dir`）解析；pdfium 目录取 `data_dir/pdfium` 或 `user_dir/data/pdfium`。
+//! 设计意图：外部端口收敛在 [`PrintPorts`]，生产使用 Winspool/WebView2 实现，测试注入
+//! 内存假实现，装配过程不触碰真实打印机；字体目录扫描失败只告警，服务仍可启动。路径
+//! 语义：字体目录的相对路径优先按「`data/` 前缀 + 数据目录存在」解析到数据目录，其余
+//! 相对路径按当前工作目录（源 `user.dir`）解析；pdfium 目录取 `data_dir/pdfium` 或
+//! `user_dir/data/pdfium`。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +33,7 @@ use ol_print::engine::{
     DocPrinterBackend, HtmlRenderer, InstructionPrintProvider, OptiLabelPrintProvider,
     PrintCallbackExecutor, PrintDispatcher, PrintError, PrintProvider, PrintQueueService,
     PrintRequest, PrintRuntime, PrintSettings, PrintTaskManager, PrintTaskResult, PrinterCatalog,
-    PrinterNameCache, RenderBackends, UnavailableHtmlRenderer,
+    PrinterNameCache, RenderBackends,
 };
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_server::{PrintApiState, PrintExecutor, PrintTaskPort, PrintedMarker};
@@ -42,6 +44,7 @@ use tracing::info;
 use crate::com::WindowsComBackend;
 use crate::context::AppContext;
 use crate::pages::ocr_match::PrintPort;
+use crate::webview2::WebView2HtmlRenderer;
 use crate::winspool::{
     WinBitmapPrinterBackend, WinDocPrinterBackend, WinPrinterLister, WinRawPrinterBackend,
 };
@@ -63,6 +66,8 @@ pub struct PrintPorts {
     pub doc: Arc<dyn DocPrinterBackend>,
     /// 位图打印后端（OPTI_LABEL 自绘式策略使用）。
     pub bitmap: Arc<dyn BitmapPrinterBackend>,
+    /// HTML 渲染端口（HTML→PDF 与 HTML 截图；生产为 WebView2，测试注入假实现）。
+    pub html: Arc<dyn HtmlRenderer>,
     /// 系统打印机枚举端口（名称缓存与队列精确匹配共用）。
     pub catalog: Arc<dyn PrinterCatalog>,
     /// 识别日志打印时间回写端口。
@@ -70,7 +75,7 @@ pub struct PrintPorts {
 }
 
 impl PrintPorts {
-    /// 构造生产端口集合：Winspool 后端、打印机枚举与识别日志回写服务。
+    /// 构造生产端口集合：Winspool 后端、打印机枚举、WebView2 HTML 渲染与识别日志回写服务。
     ///
     /// 形参 `pool`：已迁移的 SQLCipher 连接池，供识别日志回写使用。
     pub fn winspool(pool: &DbPool) -> Self {
@@ -78,6 +83,7 @@ impl PrintPorts {
             raw: Arc::new(WinRawPrinterBackend),
             doc: Arc::new(WinDocPrinterBackend),
             bitmap: Arc::new(WinBitmapPrinterBackend),
+            html: Arc::new(WebView2HtmlRenderer::new()),
             catalog: Arc::new(WinPrinterLister),
             marker: Arc::new(LogPrintedMarker {
                 logs: Arc::new(OcrLogService::new(pool.clone())),
@@ -149,7 +155,8 @@ impl PrintServices {
         let fonts = Arc::new(FontRegistry::discover(&font_config));
         let tasks = Arc::new(PrintTaskManager::new());
         let callback = Arc::new(PrintCallbackExecutor::new());
-        let html: Arc<dyn HtmlRenderer> = Arc::new(UnavailableHtmlRenderer);
+        // 队列与运行期共享同一 HTML 渲染端口实例（生产 WebView2，测试注入假实现）。
+        let html: Arc<dyn HtmlRenderer> = Arc::clone(&ports.html);
         let pdfium_dir = settings.pdfium_dir.clone();
         let backends = RenderBackends::new(
             Arc::clone(&ports.raw),
@@ -471,14 +478,17 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use ol_core::config;
     use ol_core::error::{AppError, BusinessCode};
     use ol_core::model::{PrinterTpl, PrtToolType};
+    use ol_core::print::context::PdfPrintContext;
     use ol_core::print::dispatch::RawPrinterBackend;
     use ol_print::engine::{
-        BitmapPrinterBackend, ContentValue, DocPrinterBackend, PrintError, PrintPage, PrintRequest,
-        PrinterCatalog,
+        BitmapPrinterBackend, ContentSource, ContentValue, DocPrinterBackend, HtmlRenderer,
+        PrintError, PrintJob, PrintPage, PrintPayload, PrintRequest, PrintTaskStatus,
+        PrinterCatalog, RenderContentOwned, RenderMode, SyncReply,
     };
     use ol_server::PrintedMarker;
     use serde_json::Value;
@@ -549,6 +559,64 @@ mod tests {
     /// 假位图后端。
     struct FakeBitmap;
 
+    /// 记录调用的假 HTML 渲染器：PDF 返回固定字节，光栅化返回白底页面。
+    #[derive(Default)]
+    struct FakeHtml {
+        /// PDF 渲染调用次数。
+        pdf_calls: AtomicUsize,
+    }
+
+    impl HtmlRenderer for FakeHtml {
+        /// 记录调用并返回固定 PDF 字节。
+        ///
+        /// 形参 `_html`：HTML 字节（忽略）。
+        fn render_pdf(&self, _html: &[u8]) -> Result<Vec<u8>, PrintError> {
+            self.pdf_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(b"%FAKE-HTML-PDF".to_vec())
+        }
+
+        /// 返回白底页面。
+        ///
+        /// 形参 `_html`：HTML 字节（忽略）；
+        /// 形参 `width`：目标像素宽度；
+        /// 形参 `height`：目标像素高度。
+        fn rasterize_html(
+            &self,
+            _html: &[u8],
+            width: u32,
+            height: u32,
+        ) -> Result<PrintPage, PrintError> {
+            PrintPage::white(width, height)
+        }
+    }
+
+    /// 记录投递数据的假文档后端。
+    #[derive(Default)]
+    struct RecordingDoc {
+        /// 已投递的（数据类型, 文档字节）。
+        hits: Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    impl DocPrinterBackend for RecordingDoc {
+        /// 记录投递内容并返回成功。
+        ///
+        /// 形参 `_printer`：打印机名（忽略）；
+        /// 形参 `datatype`：数据类型；
+        /// 形参 `bytes`：文档字节。
+        fn send_document(
+            &self,
+            _printer: &str,
+            datatype: &str,
+            bytes: &[u8],
+        ) -> Result<(), PrintError> {
+            self.hits
+                .lock()
+                .unwrap()
+                .push((datatype.to_owned(), bytes.to_vec()));
+            Ok(())
+        }
+    }
+
     impl BitmapPrinterBackend for FakeBitmap {
         /// 空操作。
         ///
@@ -608,6 +676,7 @@ mod tests {
             raw: Arc::new(FakeRaw),
             doc: Arc::new(FakeDoc),
             bitmap: Arc::new(FakeBitmap),
+            html: Arc::new(FakeHtml::default()),
             catalog: Arc::new(FakeCatalog {
                 names: vec!["Printer-A".to_owned()],
             }),
@@ -771,6 +840,86 @@ mod tests {
         services.shutdown();
         services.shutdown();
 
+        drop(services);
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_route_html_printing_through_injected_renderer() {
+        let dir = temp_dir("html-route");
+        let mut print_config = config::defaults().print;
+        print_config.fonts_dir_path = dir.join("fonts").display().to_string();
+        print_config.fonts_default = String::new();
+        let context = build_context(config::defaults(), dir.clone(), "test-fp".to_owned()).unwrap();
+        let doc = Arc::new(RecordingDoc::default());
+        let html = Arc::new(FakeHtml::default());
+        let ports = PrintPorts {
+            raw: Arc::new(FakeRaw),
+            doc: Arc::clone(&doc) as Arc<dyn DocPrinterBackend>,
+            bitmap: Arc::new(FakeBitmap),
+            html: Arc::clone(&html) as Arc<dyn HtmlRenderer>,
+            catalog: Arc::new(FakeCatalog {
+                names: vec!["Printer-A".to_owned()],
+            }),
+            marker: Arc::new(RecordingMarker::default()),
+        };
+        let services = PrintServices::build_with_ports(&context, &print_config, ports).unwrap();
+
+        // 运行期端口与装配共享同一注入实例。
+        assert_eq!(
+            services
+                .runtime
+                .html
+                .render_pdf(b"<p>x</p>")
+                .expect("假 HTML 渲染应成功"),
+            b"%FAKE-HTML-PDF"
+        );
+        assert_eq!(html.pdf_calls.load(Ordering::Relaxed), 1);
+
+        // HTML + contentToPdf=true：队列先经注入的 HTML 端口转 PDF，再经文档后端投递；
+        // 不再出现 P3c 占位文案「HTML 渲染尚未接入」。
+        let job = PrintJob {
+            task_id: services.tasks.submit(),
+            printer: "Printer-A".to_owned(),
+            payload: PrintPayload::Render(RenderContentOwned::Bytes(
+                "<p>你好</p>".as_bytes().to_vec(),
+            )),
+            source: ContentSource::Html,
+            render_mode: RenderMode::Raw,
+            content_to_pdf: true,
+            template_format: None,
+            ctx: PdfPrintContext::create_default(),
+            pdf_path: dir.join("html-route.pdf"),
+            callback_url: None,
+            reply: Some(SyncReply::new()),
+        };
+        let handle = services
+            .queue
+            .enqueue(job)
+            .expect("HTML 打印任务入队应成功");
+        let result = handle
+            .wait_result(Duration::from_secs(5))
+            .expect("HTML 打印应完成");
+        assert_eq!(
+            result.status,
+            PrintTaskStatus::Success,
+            "{}",
+            result.result_msg.unwrap_or_default()
+        );
+        assert_eq!(
+            html.pdf_calls.load(Ordering::Relaxed),
+            2,
+            "队列应使用注入的 HTML 端口"
+        );
+        {
+            let hits = doc.hits.lock().unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].0, "RAW");
+            assert_eq!(hits[0].1, b"%FAKE-HTML-PDF");
+        }
+
+        services.shutdown();
         drop(services);
         drop(context);
         remove_temp_dir(&dir);

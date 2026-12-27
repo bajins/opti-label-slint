@@ -5,7 +5,8 @@
 //! `round(595×dpi/72)` × `round(842×dpi/72)`，`dpi<=0` 时按 72。
 //!
 //! 端口说明：P3c 默认实现 [`UnavailableHtmlRenderer`](crate::engine::backend::UnavailableHtmlRenderer)
-//! 返回系统错误「HTML 渲染尚未接入」；P5 注入 WebView2 实现后恢复源渲染与错误文案。
+//! 返回系统错误「HTML 渲染尚未接入」；P5 起 `PrintServices` 注入 `ol-app::webview2` 的
+//! WebView2 实现（截图白底合成，差异见 parity P-224）。
 
 use std::slice::from_ref;
 
