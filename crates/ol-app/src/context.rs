@@ -23,11 +23,15 @@ use ol_core::service::printer_tpl::PrinterTplService;
 use ol_core::service::system_config::SystemConfigService;
 use ol_core::service::user::UserService;
 use ol_ocr::engine::{OneOcrPool, PaddlePool};
+use ol_print::discovery::DiscoveryService;
+use ol_server::DiscoveryApiState;
 use tracing::warn;
 
+use crate::discovery_services::DiscoveryServices;
 use crate::ocr_services::{OcrServices, build_ocr_services};
 use crate::ports::{
-    DisabledDiscovery, DiscoveryPeersPort, FolderWatchPort, PrinterLister, SwappableFolderWatch,
+    DiscoveryPeersPort, FolderWatchPort, PrinterLister, SwappableDiscoveryPeers,
+    SwappableFolderWatch,
 };
 use crate::print_services::PrintServices;
 use crate::session::Session;
@@ -83,8 +87,12 @@ pub struct AppContext {
     pub watch: Arc<SwappableFolderWatch>,
     /// 打印机枚举端口；生产使用 Winspool 真实枚举，测试可注入空实现。
     pub printer_lister: Arc<dyn PrinterLister>,
-    /// 远程打印机发现端口；发现模块接入前为 [`DisabledDiscovery`]（恒为未启用）。
+    /// 可延迟绑定的远程打印机发现句柄；发现服务装配完成后绑定真实服务。
+    pub discovery: Arc<SwappableDiscoveryPeers>,
+    /// 远程打印机发现端口；与 [`AppContext::discovery`] 指向同一实例，供页面直接使用。
     pub discovery_peers: Arc<dyn DiscoveryPeersPort>,
+    /// 客户端发现服务集合；与打印服务同一次装配填充（配置非法时保持为空）。
+    pub discovery_services: OnceLock<Arc<DiscoveryServices>>,
     /// 当前登录会话；登录成功前为 `None`。
     pub session: RwLock<Option<Session>>,
     /// OCR 识别日志审计人：登录写入用户名，登出、授权到期与退出恢复为系统操作人。
@@ -139,8 +147,8 @@ pub fn build_context(
     fingerprint: String,
 ) -> Result<Arc<AppContext>, AppError> {
     // 生产路径下 `watch_port` 与 `watch` 指向同一实例，服务就绪后即可切换到真实监控；
-    // 打印机枚举使用 Winspool，枚举失败由端口内部告警并退化为空列表；远程发现端口
-    // 固定为未启用，接入发现服务后在同一装配入口替换实现。
+    // 打印机枚举使用 Winspool，枚举失败由端口内部告警并退化为空列表；远程发现句柄
+    // 在服务装配完成后绑定真实发现服务，绑定前按未启用处理。
     let watch = Arc::new(SwappableFolderWatch::new());
     build_context_inner(
         config,
@@ -202,6 +210,7 @@ fn build_context_inner(
 ) -> Result<Arc<AppContext>, AppError> {
     let tasks = Arc::new(TaskRunner::new()?);
     let system_config: SystemConfigCell = Arc::new(OnceLock::new());
+    let discovery = Arc::new(SwappableDiscoveryPeers::new());
     let store: Arc<dyn TrialStore> = Arc::new(LazyTrialStore {
         cell: Arc::clone(&system_config),
     });
@@ -227,8 +236,9 @@ fn build_context_inner(
         watch_port,
         watch,
         printer_lister,
-        // 发现模块尚未接入：端口明确返回未启用，接入后替换为映射 PeerInfo 的实现。
-        discovery_peers: Arc::new(DisabledDiscovery),
+        discovery: Arc::clone(&discovery),
+        discovery_peers: discovery,
+        discovery_services: OnceLock::new(),
         session: RwLock::new(None),
         ocr_actor: Arc::new(RwLock::new(SYSTEM_ACTOR.to_owned())),
         tasks,
@@ -304,7 +314,8 @@ pub fn has_enabled_admin_in_configured_db(
     Ok(present)
 }
 
-/// 填充连接池、系统配置、配置域服务、OCR 服务、打印服务与认证服务；顺序重复调用为无操作。
+/// 填充连接池、系统配置、配置域服务、OCR 服务、打印服务、发现服务与认证服务；
+/// 顺序重复调用为无操作。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
@@ -312,8 +323,10 @@ pub fn has_enabled_admin_in_configured_db(
 /// 出现认证已就绪而其余服务为空的半填充状态。OCR 引擎池构造只保存数据目录，不加载模型，
 /// 因此不会因缺少模型文件导致启动失败；字体扫描失败只记录警告（`FontRegistry::discover`
 /// 内部降级）。打印服务装配失败（如 Provider 类型冲突等内部配置错误）向上返回错误并保持
-/// 认证未就绪以便重试。HTTP 服务绑定失败只记录警告，桌面端继续可用；打印服务就绪时 HTTP
-/// 服务同时挂载打印 REST 与 `/ws/print`。
+/// 认证未就绪以便重试。发现服务配置非法时记录告警并按「远程发现未启用」降级（不阻止
+/// 桌面端）；发现启用时在启动 HTTP 之前启动，使状态/对端接口立即可用。HTTP 服务绑定失败
+/// 只记录警告，桌面端继续可用；打印服务就绪时 HTTP 服务同时挂载打印 REST 与 `/ws/print`，
+/// 发现启用时再合并发现 REST 与 `/ws/discovery`。
 ///
 /// 早退检查不是原子操作：并发调用会各自装配并启动 HTTP 服务，启动路径因此由界面层
 /// `StartupGate` 串行化，本函数不承担并发去重。
@@ -385,12 +398,34 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     let _ = context.print_services.set(Arc::clone(&print));
     // 系统配置页经公开端口启停监控，绑定后与自动恢复共用同一服务实例。
     context.watch.set_service(Arc::clone(&ocr.watch));
+    // 发现服务：配置非法时降级为未启用（源 Spring 校验失败会终止上下文，差异见 parity）；
+    // 启用时先启动，再由 HTTP 合并发现路由，保证状态/对端接口立即可用。
+    match DiscoveryServices::build(&context.config, &print) {
+        Ok(discovery) => {
+            context.discovery.bind(Arc::clone(&discovery.service));
+            discovery.start(&context.tasks);
+            let _ = context.discovery_services.set(discovery);
+        }
+        Err(error) => {
+            warn!("客户端发现服务装配失败（远程发现按未启用处理）: {error}");
+        }
+    }
+    let discovery_state = context
+        .discovery_services
+        .get()
+        .filter(|discovery| discovery.enabled())
+        .map(|discovery| {
+            Arc::new(DiscoveryApiState::new(
+                Arc::clone(&discovery.service) as Arc<dyn DiscoveryService>
+            ))
+        });
     // 源 Spring 服务随应用常驻启动；P2 绑定失败不阻止桌面端，诊断状态显示未启动。
     if let Err(error) = ocr.start_server(
         context.config.server.port,
         Some(Arc::clone(&print.api_state)),
+        discovery_state,
     ) {
-        warn!("OCR/打印 HTTP 服务启动失败（桌面端继续运行）: {error}");
+        warn!("OCR/打印/发现 HTTP 服务启动失败（桌面端继续运行）: {error}");
     }
     // 认证服务最后写入：它可见即代表本轮全部服务已装配完成。
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));
@@ -413,6 +448,7 @@ mod tests {
     use ol_core::dbpass::DbPassConfig;
     use ol_core::model::Role;
     use ol_core::service::auth::AuthService;
+    use ol_print::discovery::DiscoveryService;
 
     use super::{
         build_context, build_context_with_ports, has_enabled_admin_in_configured_db,
@@ -566,6 +602,132 @@ mod tests {
             "打印连接测试应可访问: {response}"
         );
         assert!(response.contains("\"y\""), "连接状态应为 y: {response}");
+
+        shutdown(&context);
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_assemble_disabled_discovery_and_report_no_remote_peers() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        config.server.port = 0;
+        // 默认 discovery.enabled=false：服务对象存在但未启动，端口按未启用返回 None。
+        // 发现端口显式给出合法值，避免测试用临时 HTTP 端口 0 触发发现配置校验失败。
+        config.discovery.port = Some(8080);
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &db_setup_form()).unwrap();
+        prepare_services(&context).unwrap();
+
+        let discovery = context
+            .discovery_services
+            .get()
+            .expect("发现服务装配应为禁用状态对象");
+        assert!(!discovery.enabled());
+        assert!(!discovery.service.is_running());
+        assert_eq!(context.discovery_peers.discover_peers(), None);
+        let status = discovery.service.status();
+        assert!(!status.enabled);
+        assert_eq!(status.peer_count, 0);
+        assert!(status.active_providers.is_empty());
+
+        let addr = context
+            .ocr_services
+            .get()
+            .unwrap()
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("HTTP 服务应已启动")
+            .addr;
+        // 未启用发现：源控制器 Bean 缺失等价于 404。
+        let response = http_get(
+            SocketAddr::from(([127, 0, 0, 1], addr.port())),
+            "/api/discovery/status",
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 404"),
+            "未启用发现时路由应为 404: {response}"
+        );
+
+        shutdown(&context);
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_start_and_stop_enabled_discovery_without_providers() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        config.server.port = 0;
+        config.discovery.enabled = true;
+        // 服务器端口 0 仅用于测试监听；发现端口需显式给出合法值（源 @Min(1) 同样拒绝 0）。
+        config.discovery.port = Some(8080);
+        // 三个子 Provider 均关闭：不监听任何发现端口，仅验证编排与接口装配。
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &db_setup_form()).unwrap();
+        prepare_services(&context).unwrap();
+
+        let discovery = context
+            .discovery_services
+            .get()
+            .expect("启用发现后应装配服务");
+        assert!(discovery.enabled());
+        assert!(discovery.service.is_running());
+        let status = discovery.service.status();
+        assert!(status.enabled);
+        assert_eq!(status.peer_count, 0);
+        assert!(status.active_providers.is_empty());
+        assert_eq!(context.discovery_peers.discover_peers(), Some(Vec::new()));
+
+        let addr = context
+            .ocr_services
+            .get()
+            .unwrap()
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("HTTP 服务应已启动")
+            .addr;
+        let response = http_get(
+            SocketAddr::from(([127, 0, 0, 1], addr.port())),
+            "/api/discovery/status",
+        );
+        assert!(
+            response.contains("\"enabled\":true"),
+            "发现状态接口应返回启用: {response}"
+        );
+        assert!(
+            response.contains("\"activeProviders\":[]"),
+            "无子 Provider 时 activeProviders 应为空: {response}"
+        );
+
+        shutdown(&context);
+        assert!(!discovery.service.is_running(), "停机后发现服务应停止");
+        // 幂等：再次停机不 panic。
+        shutdown(&context);
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_fail_soft_when_discovery_config_invalid() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        config.server.port = 0;
+        config.discovery.enabled = true;
+        // peerTimeout 低于源下限：属性映射失败，应用其余服务仍应可用。
+        config.discovery.peer_timeout = 999;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &db_setup_form()).unwrap();
+        prepare_services(&context).unwrap();
+
+        assert!(context.discovery_services.get().is_none());
+        assert_eq!(context.discovery_peers.discover_peers(), None);
+        assert!(context.print_services.get().is_some());
 
         shutdown(&context);
         drop(context);

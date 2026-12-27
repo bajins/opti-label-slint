@@ -31,14 +31,17 @@ use ol_core::service::ocr_image::{LoadedImage, OcrImageService};
 use ol_core::service::ocr_log::OcrLogService;
 use ol_ocr::events::{OcrDoneEvent, OcrEventSink};
 use ol_ocr::pipeline::{OcrPipeline, RecognizeRun};
+use ol_print::discovery::service::DiscoveryService;
 use ol_print::engine::{PrintError, PrintRequest, PrintTaskResult};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{error, warn};
 
+use crate::discovery;
 use crate::ocr;
 use crate::print;
+use crate::ws_discovery;
 use crate::ws_ocr;
 use crate::ws_print;
 
@@ -299,6 +302,22 @@ impl PrintApiState {
     }
 }
 
+/// 发现服务共享状态：以窄接口 [`DiscoveryService`] 提供四个查询/动作能力。
+#[derive(Clone)]
+pub struct DiscoveryApiState {
+    /// 发现服务（生产为 `ol_print::discovery::DiscoveryServiceImpl`，测试注入假实现）。
+    pub service: Arc<dyn DiscoveryService>,
+}
+
+impl DiscoveryApiState {
+    /// 以发现服务装配状态。
+    ///
+    /// 形参 `service`：发现服务读取/动作接口。
+    pub fn new(service: Arc<dyn DiscoveryService>) -> Self {
+        Self { service }
+    }
+}
+
 /// 事件广播接收端适配器：把识别完成事件写入 `broadcast` 通道。
 #[derive(Clone)]
 pub struct BroadcastOcrEventSink {
@@ -350,6 +369,23 @@ pub fn router_with_print(ocr_state: Arc<OcrApiState>, print_state: Arc<PrintApiS
     ocr_router.merge(print_router)
 }
 
+/// 组合 OCR、打印与发现的 REST/WebSocket 路由。
+///
+/// 形参 `ocr_state`：OCR 服务共享状态；
+/// 形参 `print_state`：打印服务共享状态；
+/// 形参 `discovery_state`：发现服务共享状态（仅在 `discovery.enabled=true` 时由装配层
+/// 传入；未启用时使用 [`router_with_print`]，源 `@ConditionalOnProperty` 下端点不存在）。
+pub fn router_with_print_and_discovery(
+    ocr_state: Arc<OcrApiState>,
+    print_state: Arc<PrintApiState>,
+    discovery_state: Arc<DiscoveryApiState>,
+) -> Router {
+    let discovery_router = discovery::routes()
+        .merge(ws_discovery::routes())
+        .with_state(discovery_state);
+    router_with_print(ocr_state, print_state).merge(discovery_router)
+}
+
 /// 已启动的服务句柄（OCR 专用或 OCR+打印合并监听共用）。
 pub struct OcrServerHandle {
     /// 实际监听地址；端口 0 启动时为内核分配的端口。
@@ -391,6 +427,26 @@ pub async fn start_with_print(
     print_state: Arc<PrintApiState>,
 ) -> Result<OcrServerHandle, AppError> {
     start_router(port, router_with_print(ocr_state, print_state)).await
+}
+
+/// 在 `0.0.0.0:port` 启动 OCR、打印与发现合并服务。
+///
+/// 形参 `port`：监听端口，0 表示由内核分配临时端口；
+/// 形参 `ocr_state`：OCR 服务共享状态；
+/// 形参 `print_state`：打印服务共享状态；
+/// 形参 `discovery_state`：发现服务共享状态（发现启用时传入，路由与 `/ws/discovery`
+/// 在同一监听上合并；未启用时调用 [`start_with_print`]）。
+pub async fn start_with_print_and_discovery(
+    port: u16,
+    ocr_state: Arc<OcrApiState>,
+    print_state: Arc<PrintApiState>,
+    discovery_state: Arc<DiscoveryApiState>,
+) -> Result<OcrServerHandle, AppError> {
+    start_router(
+        port,
+        router_with_print_and_discovery(ocr_state, print_state, discovery_state),
+    )
+    .await
 }
 
 /// 以给定路由在 `0.0.0.0:port` 启动服务并返回生命周期句柄。

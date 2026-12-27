@@ -37,8 +37,8 @@ use ol_ocr::watch::{
     FolderWatchService, FolderWatchStarter, WatchArchive, WatchDedup, WatchPipeline,
 };
 use ol_server::{
-    BroadcastOcrEventSink, OcrApiState, OcrServerHandle, PrintApiState, new_channel,
-    start as start_ocr_server, start_with_print,
+    BroadcastOcrEventSink, DiscoveryApiState, OcrApiState, OcrServerHandle, PrintApiState,
+    new_channel, start as start_ocr_server, start_with_print, start_with_print_and_discovery,
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -283,11 +283,13 @@ pub struct OcrServices {
 }
 
 impl OcrServices {
-    /// 启动 OCR（可选附带打印）HTTP 服务；已启动时为空操作。
+    /// 启动 OCR（可选附带打印与发现）HTTP 服务；已启动时为空操作。
     ///
     /// 形参 `port`：监听端口，`0` 表示由内核分配临时端口；
     /// 形参 `print_state`：打印服务共享状态；`Some` 时经合并路由同时提供打印 REST 与
-    /// `/ws/print`，`None` 保持仅 OCR 路由（未装配打印服务的调用方语义不变）。
+    /// `/ws/print`，`None` 保持仅 OCR 路由（未装配打印服务的调用方语义不变）；
+    /// 形参 `discovery_state`：发现服务共享状态；`Some` 时在同一监听合并发现 REST 与
+    /// `/ws/discovery`（仅发现启用时由装配层传入），需要同时装配打印状态。
     ///
     /// 服务在共享运行时上启动并经标准通道回传绑定结果；绑定失败返回错误，由调用方
     /// 记录并保持桌面端运行。等待期间持有服务句柄锁，避免并发重复启动。
@@ -295,6 +297,7 @@ impl OcrServices {
         &self,
         port: u16,
         print_state: Option<Arc<PrintApiState>>,
+        discovery_state: Option<Arc<DiscoveryApiState>>,
     ) -> Result<(), AppError> {
         let mut guard = self
             .server
@@ -311,9 +314,18 @@ impl OcrServices {
         ));
         let (sender, receiver) = channel();
         self.tasks.spawn_detached(async move {
-            let outcome = match print_state {
-                Some(print_state) => start_with_print(port, state, print_state).await,
-                None => start_ocr_server(port, state).await,
+            let outcome = match (print_state, discovery_state) {
+                (Some(print_state), Some(discovery_state)) => {
+                    start_with_print_and_discovery(port, state, print_state, discovery_state).await
+                }
+                (Some(print_state), None) => start_with_print(port, state, print_state).await,
+                (None, None) => start_ocr_server(port, state).await,
+                (None, Some(_)) => {
+                    // 应用装配不会产生该组合（发现仅在打印装配成功后启用）；保留 OCR
+                    // 独立监听并记录告警，避免无打印状态的合并入口缺失。
+                    warn!("发现服务已启用但未装配打印服务，保持仅 OCR 监听");
+                    start_ocr_server(port, state).await
+                }
             };
             let _ = sender.send(outcome);
         });

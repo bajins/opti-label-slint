@@ -1,23 +1,28 @@
-//! P5 设备发现核心：模型、对端注册表、UDP 组播与 Gossip/SWIM 协议。
+//! P5 设备发现核心：模型、对端注册表、mDNS、UDP 组播、Gossip/SWIM 与服务编排。
 //!
 //! 本模块对齐源 `print/discovery` 的纯逻辑与网络协议：
 //! * 模型（[`model`]）：[`PeerInfo`]、[`DiscoveryEvent`]、[`DiscoveryStatusResult`]；
 //! * 注册表（[`registry`]）：线程安全对端表、注入时钟与过期清理；
 //! * UDP 组播（[`udp`]）：`0x01 + int32 大端长度 + UTF-8 JSON` 编解码与组播心跳；
-//! * Gossip/SWIM（[`gossip`]）：TCP 成员表交换、UDP 状态广播与可脱离网络单测的纯状态机。
+//! * mDNS（[`mdns`]）：DNS-SD 注册/浏览、TXT 编解码与周期续约（mdns-sd 实现）；
+//! * Gossip/SWIM（[`gossip`]）：TCP 成员表交换、UDP 状态广播与可脱离网络单测的纯状态机；
+//! * 服务编排（[`service`]）：Provider 生命周期、注册表/事件广播联动与过期清理。
 //!
 //! 设计意图：网络传输与状态判定分离——[`gossip::GossipEngine`] 只接受消息与当前时间，
 //! 返回待执行的网络指令与上层事件；Provider 只负责收发、定时与生命周期，从而让 SWIM
 //! 的分支（JOIN/PING/ACK/间接探测/SUSPECT/DEAD/incarnation 反驳）可以在无网络环境下
-//! 确定性测试。mDNS、服务编排（聚合注册表与事件发布器）及 REST/WebSocket 接口由后续
-//! 任务在 `DiscoveryServiceImpl` 层装配。
+//! 确定性测试。[`service::DiscoveryServiceImpl`] 聚合三类 Provider 并以可注入时钟、
+//! 假 Provider 与假本机 IP 完成编排单测；REST/WebSocket 接口位于 `ol-server`，应用
+//! 装配与打印机查询远程表位于 `ol-app`。
 //!
 //! 与源实现的已知差异（UDP 接口选择、TCP 帧上限、Gossip 种子加入修正等）登记于
 //! `docs/parity/README.md`。
 
 pub mod gossip;
+pub mod mdns;
 pub mod model;
 pub mod registry;
+pub mod service;
 pub mod udp;
 
 use std::io::Error as IoError;
@@ -53,6 +58,11 @@ pub use model::DiscoveryStatusResult;
 pub use model::PeerInfo;
 pub use registry::PeerRegistry;
 pub use registry::RegisterOutcome;
+pub use service::DiscoveryProvider;
+pub use service::DiscoveryService;
+pub use service::DiscoveryServiceImpl;
+pub use service::ProviderBuilder;
+pub use service::default_provider_builder;
 pub use udp::UdpMessageCodec;
 pub use udp::UdpMulticastProvider;
 pub use udp::UdpProviderConfig;
@@ -61,8 +71,6 @@ pub use udp::UdpProviderConfig;
 pub const DEFAULT_PEER_TIMEOUT_MS: i64 = 15_000;
 /// 默认过期清理间隔（毫秒），对齐源 `discovery.evictInterval`。
 pub const DEFAULT_EVICT_INTERVAL_MS: u64 = 5_000;
-/// mDNS 续约间隔（秒）：`ol-core` 配置未暴露该键，按规格默认 10 秒。
-pub const DEFAULT_MDNS_RENEW_INTERVAL_SECONDS: u64 = 10;
 /// 定时器类配置的秒上限：对齐源 Java `int` 秒上限（约 68 年），并保证
 /// `Instant + Duration` 不会溢出（见 P-237）。
 pub const MAX_INTERVAL_SECONDS: u64 = i32::MAX as u64;
@@ -244,7 +252,7 @@ impl DiscoveryProperties {
             mdns: MdnsProperties {
                 enabled: discovery.mdns.enabled,
                 service_type: discovery.mdns.service_type.clone(),
-                renew_interval: Duration::from_secs(DEFAULT_MDNS_RENEW_INTERVAL_SECONDS),
+                renew_interval: Duration::from_secs(discovery.mdns.renew_interval_seconds),
             },
             gossip: GossipProperties {
                 enabled: discovery.gossip.enabled,
@@ -443,11 +451,14 @@ mod tests {
         config.discovery.client_id = "client-1".to_owned();
         config.discovery.client_name = "node-1".to_owned();
         config.discovery.port = Some(9000);
+        config.discovery.mdns.renew_interval_seconds = 3;
         config.discovery.gossip.seed_nodes = " 10.0.0.1:54322 , ,host:54322 ".to_owned();
         let props = DiscoveryProperties::from_config(&config).expect("显式配置应通过校验");
         assert_eq!(props.client_id, "client-1");
         assert_eq!(props.client_name, "node-1");
         assert_eq!(props.port, 9000);
+        // mDNS 续约间隔读取配置键，不再固定 10 秒（P-236 关闭）。
+        assert_eq!(props.mdns.renew_interval, Duration::from_secs(3));
         assert_eq!(
             props.gossip.seed_nodes,
             vec!["10.0.0.1:54322".to_owned(), "host:54322".to_owned()]
@@ -533,6 +544,9 @@ mod tests {
         assert_invalid("udp.ttl=256", |config| {
             config.discovery.udp.ttl = 256;
         });
+        assert_invalid("mdns.renewIntervalSeconds=0", |config| {
+            config.discovery.mdns.renew_interval_seconds = 0;
+        });
         assert_invalid("gossip.tcpPort=0", |config| {
             config.discovery.gossip.tcp_port = 0;
         });
@@ -592,6 +606,7 @@ mod tests {
         config.discovery.udp.multicast_port = 1;
         config.discovery.udp.heartbeat_interval = MAX_INTERVAL_SECONDS;
         config.discovery.udp.ttl = 255;
+        config.discovery.mdns.renew_interval_seconds = 1;
         config.discovery.gossip.tcp_port = 1;
         config.discovery.gossip.udp_port = u16::MAX;
         config.discovery.gossip.protocol_period = 1;

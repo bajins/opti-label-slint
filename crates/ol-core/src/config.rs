@@ -80,6 +80,8 @@ pub struct MdnsDiscoveryConfig {
     pub enabled: bool,
     /// mDNS 服务类型。
     pub service_type: String,
+    /// 服务续约间隔（秒），刷新 TXT 中的 `lastSeen`。
+    pub renew_interval_seconds: u64,
 }
 
 /// Gossip 协议发现配置。
@@ -223,6 +225,8 @@ discovery:
     enabled: false
     # mDNS 服务类型
     service-type: "_print-discovery._tcp.local."
+    # 服务续约间隔（秒，刷新 TXT 中的 lastSeen）
+    renew-interval-seconds: 10
   gossip:
     # 是否启用 Gossip 协议
     enabled: false
@@ -281,6 +285,7 @@ pub fn defaults() -> Config {
             mdns: MdnsDiscoveryConfig {
                 enabled: false,
                 service_type: String::from("_print-discovery._tcp.local."),
+                renew_interval_seconds: 10,
             },
             gossip: GossipDiscoveryConfig {
                 enabled: false,
@@ -437,6 +442,11 @@ fn merge_from_yaml(root: &Value, config: &mut Config) {
                 mdns,
                 "service-type",
                 &mut config.discovery.mdns.service_type,
+            );
+            apply_unsigned(
+                mdns,
+                "renew-interval-seconds",
+                &mut config.discovery.mdns.renew_interval_seconds,
             );
         }
 
@@ -627,6 +637,7 @@ mod tests {
             config.discovery.mdns.service_type,
             "_print-discovery._tcp.local."
         );
+        assert_eq!(config.discovery.mdns.renew_interval_seconds, 10);
 
         assert!(!config.discovery.gossip.enabled);
         assert_eq!(config.discovery.gossip.tcp_port, 54322);
@@ -667,6 +678,7 @@ mod tests {
             "multicast-group: 239.255.255.250",
             "mdns:",
             "service-type: \"_print-discovery._tcp.local.\"",
+            "renew-interval-seconds: 10",
             "gossip:",
             "tcp-port: 54322",
             "udp-port: 54323",
@@ -758,6 +770,41 @@ discovery:
         assert_eq!(
             fs::read_to_string(data_dir.join("optilabel.yml")).unwrap(),
             content
+        );
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_apply_mdns_renew_interval_from_yml() {
+        let dir = temp_dir();
+        let data_dir = dir.join("data");
+        write_yml(
+            &data_dir,
+            "discovery:\n  mdns:\n    renew-interval-seconds: 3\n",
+        );
+
+        let config = load_config(&data_dir, None, None);
+
+        // 显式配置覆盖默认 10 秒；同文件的其它默认值不变。
+        assert_eq!(config.discovery.mdns.renew_interval_seconds, 3);
+        assert!(!config.discovery.mdns.enabled);
+        assert_eq!(
+            config.discovery.mdns.service_type,
+            "_print-discovery._tcp.local."
+        );
+
+        // 类型不符时保留默认值。
+        write_yml(
+            &data_dir,
+            "discovery:\n  mdns:\n    renew-interval-seconds: soon\n",
+        );
+        assert_eq!(
+            load_config(&data_dir, None, None)
+                .discovery
+                .mdns
+                .renew_interval_seconds,
+            10
         );
 
         remove_temp_dir(&dir);

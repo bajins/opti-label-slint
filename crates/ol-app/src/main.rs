@@ -12,6 +12,7 @@ mod context_menu;
 mod countdown;
 pub mod designer;
 mod dialog;
+mod discovery_services;
 mod image_preview;
 mod native_window;
 mod nav;

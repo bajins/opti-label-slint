@@ -1,11 +1,13 @@
-//! 统一停机：停止文件夹监控与打印队列、关闭 OCR/打印 HTTP 服务、合并数据库 WAL，
-//! 关闭后台任务运行时后结束进程。
+//! 统一停机：停止文件夹监控与客户端发现、停止打印队列、关闭 OCR/打印/发现 HTTP 服务、
+//! 合并数据库 WAL，关闭后台任务运行时后结束进程。
 //!
 //! 托盘「退出」、关闭确认与启动期页面关闭都经 [`exit_process`] 进入同一条停机路径：
-//! 先同步停止目录监控以阻断新的图片处理；再停止打印队列并等待在途打印（最多 5 秒）；
-//! 然后等待 OCR/打印 HTTP 服务优雅关闭（最多 5 秒，超时由进程退出终止剩余任务）；
-//! 尽力把 WAL 合并回主库；最后关闭后台任务运行时（等待阻塞任务最多 2 秒）。WAL 合并
-//! 失败或运行时停机超时只记录告警，不会阻止退出。
+//! 先同步停止目录监控以阻断新的图片处理；再停止客户端发现（UDP/Gossip 释放端口、
+//! Gossip 发送 LEAVE、mDNS 注销并发送 goodbye，最多 5 秒；源最高生命周期相位先停）；
+//! 然后停止打印队列并等待在途打印（最多 5 秒）；随后等待 OCR/打印/发现 HTTP 服务优雅
+//! 关闭（最多 5 秒，超时由进程退出终止剩余任务）；尽力把 WAL 合并回主库；最后关闭
+//! 后台任务运行时（等待阻塞任务最多 2 秒）。发现停机、WAL 合并或运行时停机超时只记录
+//! 告警，不会阻止退出。
 
 use std::process;
 use std::sync::{Arc, OnceLock};
@@ -30,21 +32,26 @@ pub fn install(context: Arc<AppContext>) {
     let _ = INSTALLED_CONTEXT.set(context);
 }
 
-/// 执行统一停机：停止目录监控与打印队列、关闭 HTTP 服务、合并 WAL 并关闭后台运行时。
+/// 执行统一停机：停止目录监控、客户端发现与打印队列，关闭 HTTP 服务、合并 WAL 并
+/// 关闭后台运行时。
 ///
 /// 形参 `context`：应用运行期上下文。
 ///
-/// 可重复调用：监控停止、打印队列停机、HTTP 服务句柄取出、WAL 合并与运行时关闭都按
-/// 空操作处理，第二次调用不会 panic。需在界面线程调用：HTTP 服务关闭与运行时停机在
-/// 非 tokio 线程上阻塞等待。
+/// 可重复调用：监控停止、发现停机、打印队列停机、HTTP 服务句柄取出、WAL 合并与运行时
+/// 关闭都按空操作处理，第二次调用不会 panic。需在界面线程调用：HTTP 服务关闭与运行时
+/// 停机在非 tokio 线程上阻塞等待。
 pub fn shutdown(context: &AppContext) {
     // 先停目录监控：同步回收监控线程，避免停机期间继续派发识别与写库。
     context.watch_port.stop();
-    // 再停打印队列：停止接收新任务并等待在途打印（最多 5 秒），避免退出时残留打印任务。
+    // 再停客户端发现（源最高生命周期相位先停）：注销 mDNS/发送 LEAVE 并释放端口。
+    if let Some(discovery) = context.discovery_services.get() {
+        discovery.shutdown(&context.tasks);
+    }
+    // 然后停打印队列：停止接收新任务并等待在途打印（最多 5 秒），避免退出时残留打印任务。
     if let Some(print) = context.print_services.get() {
         print.shutdown();
     }
-    // 然后停 OCR/打印 HTTP 服务：优雅关闭最多等待 5 秒，超时后由进程退出终止剩余任务。
+    // 随后停 OCR/打印/发现 HTTP 服务：优雅关闭最多等待 5 秒，超时后由进程退出终止剩余任务。
     if let Some(ocr) = context.ocr_services.get() {
         ocr.shutdown_server();
     }
@@ -157,6 +164,10 @@ mod tests {
         let dir = temp_dir();
         let mut config = config::defaults();
         config.server.port = 0;
+        // 启用发现但关闭全部子 Provider：验证停机路径停止发现服务且不监听网络。
+        config.discovery.enabled = true;
+        // 发现端口不能为 0（源 @Min(1)）；测试监听端口 0 只影响 HTTP。
+        config.discovery.port = Some(8080);
         let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
         let form = DbSetupForm {
             db_name: "optilabel".to_owned(),
@@ -173,6 +184,11 @@ mod tests {
         prepare_services(&context).unwrap();
         context.watch.start(&dir).unwrap();
         assert!(context.watch.is_watching());
+        let discovery = context
+            .discovery_services
+            .get()
+            .expect("启用发现后应装配服务");
+        assert!(discovery.service.is_running());
 
         // 停机路径清理当前审计人：退出后读取回落为默认值。
         audit::set_current_actor("alice");
@@ -192,6 +208,7 @@ mod tests {
         assert_eq!(*context.ocr_actor.read().unwrap(), "system");
         assert!(!context.watch.is_watching());
         assert!(!context.ocr_services.get().unwrap().is_server_running());
+        assert!(!discovery.service.is_running(), "停机后发现服务应停止");
         // 打印队列已停止：新任务被拒绝（队列停机先于 HTTP 关闭执行）。
         let error = print
             .queue

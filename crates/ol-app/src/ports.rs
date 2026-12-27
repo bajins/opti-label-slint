@@ -3,14 +3,17 @@
 //! 通过端口让系统配置页面向稳定接口编程：文件夹监控由 [`SwappableFolderWatch`] 在服务
 //! 装配完成后绑定真实监控服务，未就绪期间明确返回未接入错误；打印机枚举在 P3a 起由
 //! `crate::winspool::WinPrinterLister` 提供真实 Winspool 实现，[`EmptyPrinterLister`]
-//! 仅保留给测试注入与未装配场景，避免启动早期误报能力已完成；远程打印机发现在发现
-//! 模块接入前由 [`DisabledDiscovery`] 明确返回未启用。
+//! 仅保留给测试注入与未装配场景，避免启动早期误报能力已完成；远程打印机发现由
+//! [`SwappableDiscoveryPeers`] 在发现服务装配完成后绑定真实服务，[`DisabledDiscovery`]
+//! 明确返回未启用（测试注入与未装配场景）。
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use ol_core::error::AppError;
 use ol_ocr::watch::FolderWatchService;
+use ol_print::discovery::model::PeerInfo;
+use ol_print::discovery::{DiscoveryService, DiscoveryServiceImpl};
 
 /// 文件夹监控端口：启动/停止对指定目录树的递归监控。
 pub trait FolderWatchPort: Send + Sync {
@@ -149,8 +152,8 @@ impl PrinterLister for EmptyPrinterLister {
 
 /// 远程打印机行：局域网发现服务返回的对端客户端及其可用打印机。
 ///
-/// P5 发现模块接入前由 [`DiscoveryPeersPort`] 的默认实现恒返回未启用；接入后把发现
-/// 服务的 `PeerInfo` 映射为本结构，打印机查询页无需改动。
+/// 发现服务以源 `PeerInfo` 表达对端；本结构只保留页面展示所需字段，打印机查询页无需
+/// 感知发现模块的模型与网络细节。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemotePrinterRow {
     /// 客户端名称。
@@ -163,16 +166,81 @@ pub struct RemotePrinterRow {
     pub printers: Vec<String>,
 }
 
+impl RemotePrinterRow {
+    /// 从发现服务的对端信息构造远程行（字段原样保留，列表顺序不变）。
+    ///
+    /// 形参 `peer`：发现服务返回的对端信息。
+    pub fn from_peer(peer: &PeerInfo) -> Self {
+        Self {
+            client_name: peer.client_name.clone(),
+            ip: peer.ip.clone(),
+            port: i32::from(peer.port),
+            printers: peer.printers.clone(),
+        }
+    }
+}
+
 /// 远程打印机发现端口：返回局域网内发现服务收集的对端打印机列表。
 pub trait DiscoveryPeersPort: Send + Sync {
     /// 返回远程打印机行列表；`None` 表示发现模块未启用。
     fn discover_peers(&self) -> Option<Vec<RemotePrinterRow>>;
 }
 
+/// 可延迟绑定的远程打印机发现端口：服务装配完成后经 [`Self::bind`] 注入真实实现。
+///
+/// 装配早期（数据库与打印服务尚未就绪）端口保持未启用语义；绑定后所有调用透传给
+/// [`DiscoveryServiceImpl`] 的在线对端快照。发现模块未启用时仍返回 `None`（源
+/// `getBean(DiscoveryService.class)` 在 Bean 缺失时抛异常的等价语义）。
+pub struct SwappableDiscoveryPeers {
+    /// 真实发现服务；服务装配完成前为空。
+    inner: OnceLock<Arc<DiscoveryServiceImpl>>,
+}
+
+impl SwappableDiscoveryPeers {
+    /// 创建尚未绑定真实服务的发现端口。
+    pub fn new() -> Self {
+        Self {
+            inner: OnceLock::new(),
+        }
+    }
+
+    /// 绑定真实发现服务；重复绑定被忽略并保留首次注入的实例。
+    ///
+    /// 形参 `service`：已装配完成的发现服务。
+    pub fn bind(&self, service: Arc<DiscoveryServiceImpl>) {
+        let _ = self.inner.set(service);
+    }
+}
+
+impl Default for SwappableDiscoveryPeers {
+    /// 创建与 [`Self::new`] 等价的空端口。
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DiscoveryPeersPort for SwappableDiscoveryPeers {
+    /// 未绑定或发现未启用时返回 `None`；否则把 `PeerInfo` 快照映射为远程行。
+    fn discover_peers(&self) -> Option<Vec<RemotePrinterRow>> {
+        let service = self.inner.get()?;
+        if !service.is_enabled() {
+            return None;
+        }
+        Some(
+            service
+                .get_peers()
+                .iter()
+                .map(RemotePrinterRow::from_peer)
+                .collect(),
+        )
+    }
+}
+
 /// 发现模块未启用时的默认端口：恒返回 `None`。
 ///
-/// P5 接入真实发现服务后以映射 `PeerInfo` 的实现替换；打印机查询页在此前始终按
-/// 「远程发现未启用」提示与占位展示。
+/// 生产装配使用 [`SwappableDiscoveryPeers`]；保留本类型便于测试断言未启用语义与构造
+/// 不依赖发现服务的上下文。
+#[cfg_attr(not(test), expect(dead_code, reason = "测试注入保留的未启用发现端口"))]
 pub struct DisabledDiscovery;
 
 impl DiscoveryPeersPort for DisabledDiscovery {
@@ -193,10 +261,12 @@ mod tests {
     use ol_core::error::AppError;
     use ol_core::model::ocr::OcrResult;
     use ol_ocr::watch::{FolderWatchService, WatchArchive, WatchDedup, WatchPipeline};
+    use ol_print::discovery::model::PeerInfo;
+    use ol_print::discovery::{DiscoveryProperties, DiscoveryServiceImpl};
 
     use super::{
         DisabledDiscovery, DiscoveryPeersPort, EmptyPrinterLister, FolderWatchPort, PrinterLister,
-        SwappableFolderWatch, UnavailableFolderWatch,
+        RemotePrinterRow, SwappableDiscoveryPeers, SwappableFolderWatch, UnavailableFolderWatch,
     };
 
     /// 创建本测试独占的临时目录。
@@ -331,5 +401,63 @@ mod tests {
     fn should_report_discovery_disabled_by_default() {
         // 发现模块未启用：端口恒返回 `None`，页面按「远程发现未启用」提示。
         assert_eq!(DisabledDiscovery.discover_peers(), None);
+    }
+
+    #[test]
+    fn should_map_peer_info_to_remote_row() {
+        let peer = PeerInfo::new(
+            "client-1",
+            "PC-01",
+            "192.168.1.20",
+            8080,
+            vec!["Zebra".to_owned(), "PDF".to_owned()],
+            1_700_000_000_000,
+            Default::default(),
+        );
+        assert_eq!(
+            RemotePrinterRow::from_peer(&peer),
+            RemotePrinterRow {
+                client_name: "PC-01".to_owned(),
+                ip: "192.168.1.20".to_owned(),
+                port: 8080,
+                printers: vec!["Zebra".to_owned(), "PDF".to_owned()],
+            }
+        );
+        // 空打印机列表与零端口原样保留。
+        let bare = PeerInfo::default();
+        assert_eq!(
+            RemotePrinterRow::from_peer(&bare),
+            RemotePrinterRow {
+                client_name: String::new(),
+                ip: String::new(),
+                port: 0,
+                printers: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn should_report_peers_after_binding_enabled_discovery() {
+        let port = SwappableDiscoveryPeers::new();
+        // 未绑定：保持未启用语义。
+        assert_eq!(port.discover_peers(), None);
+
+        // 未启用发现服务：绑定后仍返回 None。
+        let properties =
+            DiscoveryProperties::from_config(&ol_core::config::defaults()).expect("默认配置");
+        let no_printers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = Arc::new(Vec::new);
+        let disabled = Arc::new(DiscoveryServiceImpl::new(properties, no_printers));
+        port.bind(Arc::clone(&disabled));
+        assert_eq!(port.discover_peers(), None);
+
+        // 启用但尚未发现对端：返回空列表（页面按成功摘要展示 0 台远程）。
+        let port = SwappableDiscoveryPeers::new();
+        let mut config = ol_core::config::defaults();
+        config.discovery.enabled = true;
+        let properties = DiscoveryProperties::from_config(&config).expect("启用配置");
+        let no_printers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = Arc::new(Vec::new);
+        let enabled = Arc::new(DiscoveryServiceImpl::new(properties, no_printers));
+        port.bind(enabled);
+        assert_eq!(port.discover_peers(), Some(Vec::new()));
     }
 }
