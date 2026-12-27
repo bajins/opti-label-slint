@@ -510,6 +510,61 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
   实测；Java 生成器在 `%TEMP%` 子目录复跑成功，指向仓库 fixtures 被保护拒绝且夹具未
   被改写）。
 
+### 3.13 P4 设计器验收（2026-12-27）
+
+> 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-27-p4-designer-plan.md` Task 1–11；
+> 差异台账见 `docs/parity/README.md` P-171～P-206（Task 11 未新增编号），规格同步见
+> `docs/specs/03-print-domain.md` §11 与 `docs/specs/02-ui-data-contracts.md` §B4。
+
+**端到端验收（Task 11，`crates/ol-app/src/designer/acceptance.rs`，5 项）**
+
+1. 工具箱新建 text/barcode/table → 画布拖拽吸附（预览 left=2、纸张左缘 0，释放一次提交）→
+   左对齐/置顶/复制粘贴（+2mm）/撤销重做/原位复制 → 字体、边框、条码码制、表格属性写回 →
+   自定义变量与查询参数 → `save_template`/`serialize_panel` → `load_template`：纸张 60×50、
+   组件逐字段（含 zIndex 重排 2..n）、面板表格属性与两个数据列表一致；再次序列化与首次
+   模板内容逐字相同。
+2. 旧设计器词汇 `rect`/`roundedRect` 仅在 `load_template` 迁移为 `box`/`circleRectangle`，
+   打印解码器 `try_decode_json` 保持原词；迁移后保存/回读稳定。
+3. 临时 SQLCipher 库 `open_pool` + `run_migrations`：`PrinterTplService::save` 新增 →
+   `find_by_id` 全字段回读 → 改标题/纸张后带 id 更新；`created_by`/`created_at` 与备注保留，
+   `find_all` 仍为 1 行。
+4. 本地 SQLite 数据源（`jdbc:sqlite:`、`:grp` 命名参数）经 `DefaultDatasetFetcher` 取数：
+   手动值优先、首行空缺补齐、`printTableDatas` 写入完整两行；60×50mm@96dpi 预览 227×189；
+   请求 `tempDataByte` 为面板 JSON、`prtToolType=None`、`jsonData=None`；`submit_direct`
+   直调队列后任务 SUCCESS、假位图后端收到 1 页 1 份、批次 PDF 生成。
+5. Excel 本地夹具（rust_xlsxwriter）经同一取数器读取首行字段；SQLite 命名参数/行截断以及
+   Excel/HTTP 的格式与错误矩阵引用 Task 6 既有单测
+   （`should_read_excel_first_row_as_fields_and_skip_empty_rows`、
+   `should_fetch_json_rows_with_jpath_and_scalar_values`、
+   `should_report_json_http_and_parse_errors`、
+   `should_bind_named_param_limit_rows_and_apply_calc_fields_on_sqlite`）。
+
+**GUI 冒烟（本机）**
+
+- `target/debug/ol-app.exe` 于 `%TEMP%/ol-app-p4-smoke-<guid>` 独立工作目录启动 8s：
+  窗口标题「图码通」，`Responding=True`；强制结束后同名进程残留 0，临时目录已删除。
+- 未执行登录后的设计器交互（拖入控件/保存/预览打印弹窗）：需要预置许可证/数据库/管理员与
+  真实桌面操作，本轮以纯逻辑端到端、Slint 编译与启动冒烟替代；焦点循环、Flickable 滚动与
+  预览比例仍建议在可用桌面手验一次（P-203/P-205）。
+
+**全量命令与结果**
+
+| 命令 | 结果 | 耗时（实测） |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | 通过 | 2s |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 29s |
+| `cargo test --workspace` | **1715 passed / 0 failed / 11 ignored**（`ol-app` 632 passed / 3 ignored） | 39s（增量） |
+| `cargo build --workspace` | 通过 | 98s（增量首轮；最终复跑命中缓存 0.5s） |
+| GUI 启动冒烟 | 通过（标题/响应/无残留） | 8s + 2s 残留检查 |
+| 源项目 `git status --porcelain`（前后） | 一致（` M pom.xml`、`?? .agents/`） | — |
+
+11 ignored：P4 新增 MySQL/PostgreSQL 本地实例用例 2 项
+（`OL_TEST_MYSQL_*`/`OL_TEST_POSTGRES_*` gated），其余 9 项沿用既有真实 OneOCR/Paddle
+引擎与整管线 6 项、真实打印机 RAW 1 项、Windows 指纹 1 项、`ol-server::state` 文档测试 1 项。
+本机 `data/pdfium/pdfium.dll` 仍缺失（P-120），pdfium 成功路径的 PDF 用例按 SKIP；
+`OL_PRINT_GDI_SMOKE` 未设置，GDI→PDF 真机冒烟按既有门控跳过（见 §3.12）；设计器打印弹窗
+验收使用假 RAW/Doc/Bitmap 后端，不触达真实打印机。
+
 ## 4. 环境变量与 PATH 汇总
 
 | 变量 | 用途 | 取值 |

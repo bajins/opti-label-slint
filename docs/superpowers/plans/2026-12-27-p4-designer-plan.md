@@ -1,6 +1,6 @@
 # P4 模板设计器 Implementation Plan
 
-> 状态：待执行（2026-12-27）。验收与门控记录完成后追加至 `docs/build-notes.md`，差异台账见 `docs/parity/README.md`（本阶段编号从 P-171 起续写；P3c 已用到 P-170）。
+> 状态：**已完成**（2026-12-27，Task 1–11；验收与全量验证记录见 `docs/build-notes.md` §3.13，差异台账见 `docs/parity/README.md` P-171～P-206）。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [ ]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
 
@@ -56,9 +56,9 @@
 - 现有 `ol-core::print::validate::validate_save` 复用；`PrinterTplService` 保存/更新由 Task 9 调用。
 - 测试：round-trip 属性测试（源 `PrintPanelRoundTripPropertyTest` 的随机/固定面板序列化→反序列化字段一致；未知字段忽略；null 列表行为）；旧词迁移；`paper` 提取/保存 `zIndex` 重排；默认模板纸 60×50；`create_default_model` 对 19 类逐一断言关键默认值；`wrap_text_content` 边界（≤5 字符等，按源）。
 
-- [ ] **Step 1: 写失败测试**（round-trip、迁移、默认控件、默认纸）。
-- [ ] **Step 2: 实现 `designer::model`/`toolbox` 与必要的 `ol-core` 辅助**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add template load save roundtrip and toolbox defaults`。
+- [x] **Step 1: 写失败测试**（round-trip、迁移、默认控件、默认纸）。
+- [x] **Step 2: 实现 `designer::model`/`toolbox` 与必要的 `ol-core` 辅助**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add template load save roundtrip and toolbox defaults`。
 
 **审查门：** 加载/保存字段与顺序；旧词迁移仅加载；paper 处理与 `zIndex`；空/0 纸回退 60×50；19 控件默认值逐项；文案；无 panic。
 
@@ -85,9 +85,9 @@
 - 网格/标尺：`pub fn grid_step_mm(grid_size: i32) -> i32`（0→5mm）；`pub fn ruler_tick_mm(...)` 1/5/10mm 级。
 - 测试：移植 `SnapGuideTest`、`CanvasMarqueeRealPipelineTest`、`CanvasMultiSelectTest`、`CanvasRotatedPickRealPipelineTest`、`TplDesignerInteractionTest` 的核心断言；覆盖 rotate 90/270 视觉盒、边界钳制、8 向缩放 min 10mm、吸附四组候选/阈值边界/纸四边、框选 3px 阈值、坐标 mm↔px zoom 0.2/1.0/5.0。
 
-- [ ] **Step 1: 写失败测试**（几何/命中/吸附 Golden）。
-- [ ] **Step 2: 实现 geometry/snap**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add designer geometry hit testing and snapping`。
+- [x] **Step 1: 写失败测试**（几何/命中/吸附 Golden）。
+- [x] **Step 2: 实现 geometry/snap**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add designer geometry hit testing and snapping`。
 
 **审查门：** 源算法逐项（视觉盒/枢轴/阈值/候选集/取整语义）；zoom 映射与 `MM_TO_PX`；组移动/缩放钳制；无浮点 NaN/除零；无 panic。
 
@@ -111,9 +111,9 @@
 - `DesignerMode`/`DetailMode`?（状态机在 Task 9；此处仅编辑上下文。）
 - 测试：移植 `AlignOpsTest`、`DesignerCommandsTest`（若有）、`DesignerShortcutsTest` 命令部分；覆盖复制/粘贴 +2mm 与钳制、组包围盒、Ctrl+D 不改剪贴板、层级 4 操作、对齐 8 操作焦点与 <2/纸张排除、撤销/重做/上限 50/字节上限/redo 清空、runEdit 失败不压栈。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现 commands/history**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add designer commands alignment and undo stack`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现 commands/history**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add designer commands alignment and undo stack`。
 
 **审查门：** 源命令/对齐细节（焦点、末位、等宽等高、层级顺序、粘贴偏移与夹取）；撤销快照完整性与上限；失败不污染栈；无 panic。
 
@@ -136,9 +136,9 @@
 - `status.rs`：状态栏文本（缩放百分比、光标坐标 mm、选中信息）纯函数；缩放控件按源范围/步进。
 - 测试：移植 `TplDesignerInteractionTest`、`DesignerShortcutsTest`、`CanvasMarqueeRealPipelineTest`、`CanvasRotatedPickRealPipelineTest`、`TplDesignerPaneDataTest` 中交互/快捷键部分；状态机序列（拖拽吸附、参考线 1s、Esc 取消、marquee 阈值、resize/rotate、Ctrl+滚轮 zoom clamp、文本焦点让位、undo/redo 后选择恢复）。
 
-- [ ] **Step 1: 写失败测试**（交互状态机/快捷键/状态栏）。
-- [ ] **Step 2: 实现 context/canvas/shortcuts/status**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add designer context canvas interaction and shortcuts`。
+- [x] **Step 1: 写失败测试**（交互状态机/快捷键/状态栏）。
+- [x] **Step 2: 实现 context/canvas/shortcuts/status**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add designer context canvas interaction and shortcuts`。
 
 **审查门：** 单一事实源与变更通知；拖拽/吸附/取消/参考线生命周期；快捷键焦点让位与映射（含 Ctrl+Z/Y 平台语义）；坐标/缩放；无递归/死锁/panic。
 
@@ -167,9 +167,9 @@
 - `FxFieldInsert` helper：属性面板 fx 浮层的搜索/分组由 Task 8 的 `property`/`data` 逻辑提供：`pub fn fx_field_groups(doc: &DesignerDoc) -> Vec<FxGroup>`（分组字段/计算字段/自定义变量/系统变量）与插入文本 `$P{id}`（text/varText 按前缀封装）由 Task 5 或 Task 6 提供，保持单一实现。
 - 测试：移植/对齐 `PrintModelUtilTest`（content/style 全 classify 向量）、`PrintModelUtilSysParamTest` 不相关、`PropertyItemsTest`（如存在）、`DesignerPropertyPane` 逻辑测试（若有）；自建每 classify 属性项/读写/批量测试；`content`/`style` 精确字符串向量（含 %/+ 与颜色/引号）；形状/条码/表格/扩展属性；错误值不破坏模型。
 
-- [ ] **Step 1: 写失败测试**（PrintModelUtil 向量、属性列表/读写/批量）。
-- [ ] **Step 2: 实现 print_model_util/property**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add property model and print model serialization helpers`。
+- [x] **Step 1: 写失败测试**（PrintModelUtil 向量、属性列表/读写/批量）。
+- [x] **Step 2: 实现 print_model_util/property**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add property model and print model serialization helpers`。
 
 **审查门：** `content`/`style` 与源逐字；属性项全集/标签/选项/顺序；三态/批量规则；类型转换错误提示；打印属性写回与归一；无 panic。
 
@@ -196,9 +196,9 @@
   - 合并计算字段：按行对 `calc_fields` 求值并写入字段 id。
 - 测试：移植 `PasswordObfuscatorTest`、`CalcFieldEvaluatorTest`、`PanelDataSupportTest` 相关、`DatasetFetchServiceTest`（用本地 HTTP 假服务 + 临时 Excel 用 `rust_xlsxwriter` 生成 + 临时 SQLite 库，避免外网；MySQL/Postgres 用例 `#[ignore]`/gated 并记录）；`data.rs` 树/插入/CRUD 校验；`resolve_jpath` 全部子集；MAX_ROWS/超时/单语句校验；`sqlx` 编译验证。
 
-- [ ] **Step 1: 写失败测试**（Password/Calc/jpath/Excel/SQLite/HTTP 假服务/树与插入）。
-- [ ] **Step 2: 实现数据模型/密码/计算字段/取数与依赖**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add designer data sources calc fields and fetchers`。
+- [x] **Step 1: 写失败测试**（Password/Calc/jpath/Excel/SQLite/HTTP 假服务/树与插入）。
+- [x] **Step 2: 实现数据模型/密码/计算字段/取数与依赖**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add designer data sources calc fields and fetchers`。
 
 **审查门：** PasswordObfuscator 兼容向量；CalcField 规则；jpath 子集；SQL 注入/单语句/超时/行数上限/参数绑定；JSON_URL 协议限制与超时；EXCEL 缓存值；错误文案与校验；`sqlx` 仅 mysql/postgres；线程/阻塞边界；无 panic。
 
@@ -225,9 +225,9 @@
 - 主题/无障碍：Theme 令牌、控件焦点环/label；画布可聚焦 `accessible-role` 与说明。
 - 测试：视图模型纯函数单测（缩放/滚动→画布像素；页面图像尺寸=round(mm×96×zoom/25.4)；叠层几何（选中框/手柄/参考线/网格/标尺刻度））；Toolbox 默认项与源一致；Slint 全量编译；GUI 冒烟可设计一次拖拽/缩放（若可用，短时无残留）。
 
-- [ ] **Step 1: 写失败测试**（画布渲染尺寸/叠层几何/工具箱映射）。
-- [ ] **Step 2: 实现 Slint 布局/画布叠层与事件桥**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add designer slint canvas toolbox and overlays`。
+- [x] **Step 1: 写失败测试**（画布渲染尺寸/叠层几何/工具箱映射）。
+- [x] **Step 2: 实现 Slint 布局/画布叠层与事件桥**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add designer slint canvas toolbox and overlays`。
 
 **审查门：** 五区宽度/默认尺寸；19 控件齐全且新增默认正确；渲染与 mm↔px 缩放一致；叠层与画布对齐（滚动/缩放/旋转）；鼠标事件与快捷键边界；主题令牌/无障碍；UI 线程不做重渲染阻塞（图像在后台生成或缓存，按需刷新）；无残留进程。
 
@@ -252,9 +252,9 @@
 - 视图模型 `panes.rs`：把 `DataTreeItem`/`PropertyGroup`/图层行/对话框表单状态映射为 Slint 模型，接收动作回调调用对应纯逻辑并刷新；不把业务判定放 Slint。
 - 测试：树/行/属性行构建与动作（双击插入/眼睛/重命名/拖拽重排/批量属性写回/对话框表单校验）；Slint 编译；短 GUI 冒烟（若环境可用）。
 
-- [ ] **Step 1: 写失败测试**（panes 视图模型动作）。
-- [ ] **Step 2: 实现 Slint 面板/浮层/对话框与桥接**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add layer property data panes and data source dialogs`。
+- [x] **Step 1: 写失败测试**（panes 视图模型动作）。
+- [x] **Step 2: 实现 Slint 面板/浮层/对话框与桥接**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add layer property data panes and data source dialogs`。
 
 **审查门：** 行为/文案逐字对齐源；图层顺序与拖拽重排换算；属性三态/批量/fx 插入；数据面板插入规则与对话框校验/连接测试；无障碍/焦点/Esc/Enter；主题令牌；UI 线程不阻塞 I/O（连接测试/取数后台）。
 
@@ -282,9 +282,9 @@
 - 列表 OPTI_LABEL 行（新增/查看/编辑/复制）切换详情页（替换 P-157 占位；关闭 P-157 parity）；列表→详情隐藏列表/显示详情；详情返回/删除→showList 刷新（P3c Task 10 页面 `loaded` 守卫与源刷新语义在切换详情返回时显式 refresh）。
 - 测试：移植 `PrinterTplDetailViewToolbarTest`、`PrinterTplDetailViewMetaPrefillTest`、`PrinterTplDetailViewSaveStateTest`、`TplDesignerPaneValidateTest` 的核心状态转换；保存/回读一致（save→load→字段相等）；各确认/放弃/删除路径；工具栏禁用矩阵；从列表进入/返回；toast 文案。
 
-- [ ] **Step 1: 写失败测试**（状态机/工具栏/保存回读）。
-- [ ] **Step 2: 实现详情容器/状态机/接线**。
-- [ ] **Step 3: 全量检查后提交**：`feat(app): add printer template detail view and designer state machine`。
+- [x] **Step 1: 写失败测试**（状态机/工具栏/保存回读）。
+- [x] **Step 2: 实现详情容器/状态机/接线**。
+- [x] **Step 3: 全量检查后提交**：`feat(app): add printer template detail view and designer state machine`。
 
 **审查门：** 状态机/按钮禁用/确认文案逐字；保存校验与选中出错组件；保存后保持 EDIT；列表↔详情缓存与刷新；VIEW 只读/打印不落模板；关闭 P-157；无 UI 阻塞（保存/删除后台）。
 
@@ -309,9 +309,9 @@
 - VIEW 只读会话打印：不改模板/不落库；关闭弹窗恢复。
 - 测试：`build_datas` 合并向量（手动/数据集/冲突覆盖）；请求构造字段（tempDataByte、无 prtToolType、printDatas）；预览渲染尺寸（60×50mm@96dpi 与 `render_preview` 一致）与防抖调度（假时钟/定时器状态）；队列直调（假队列/假后端捕获 job：source=TEMPLATE、mode=VECTOR、contentToPdf=true、format=json、callback None、taskId 已提交；不经过 dispatcher）；VIEW/EDIT PrintAttribute 写回差异；失败文案；`enqueue_optilabel` 打印机不存在错误。
 
-- [ ] **Step 1: 写失败测试**。
-- [ ] **Step 2: 实现打印弹窗逻辑/Slint 与接线**。
-- [ ] **Step 3: 全量检查后提交**：`feat(designer): add print dialog preview and direct optilabel queue`。
+- [x] **Step 1: 写失败测试**。
+- [x] **Step 2: 实现打印弹窗逻辑/Slint 与接线**。
+- [x] **Step 3: 全量检查后提交**：`feat(designer): add print dialog preview and direct optilabel queue`。
 
 **审查门：** `buildDatas` 合并逐行；预览 DPI/防抖/尺寸/参数；请求构造不设 `prt_tool_type`、写 `tempDataByte`（不是 `jsonData`）；直调队列参数（TEMPLATE/VECTOR/true/"json"/createDefault/taskId/null）；VIEW 不写回；错误/进度/去重；系统参数（`currentPage/totalPage/Date/Time/Datetime`）处理与 parity；无 UI 阻塞。
 
@@ -334,9 +334,9 @@
 - 文档：P4 新增/已关闭 parity（如 Slint 画布与 JavaFX 渲染/事件差异、HTML/字体、sqlx 与 JDBC、H2 不支持、DB 驱动 gated、Canvas 渲染方式、源 PrintDialog sysParams 等）；规格 03 §11/02 §B 实测修订；build-notes 追加 P4 节。
 - 命令：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；源项目 `git status --porcelain` 前后一致；`%TEMP%` 清理。
 
-- [ ] **Step 1: 编写验收测试并跑通**。
-- [ ] **Step 2: 全量验证并记录输出/耗时/跳过原因**。
-- [ ] **Step 3: 更新 parity/build-notes/规格并提交**：`test(designer): add p4 acceptance coverage` / `docs(designer): record p4 parity and verification`。
+- [x] **Step 1: 编写验收测试并跑通**。
+- [x] **Step 2: 全量验证并记录输出/耗时/跳过原因**。
+- [x] **Step 3: 更新 parity/build-notes/规格并提交**：`test(designer): add p4 acceptance coverage` / `docs(designer): record p4 parity and verification`。
 
 **审查门：** 全阶段终审；无 Must-Fix；验收证据真实；parity 无漏记且编号连续；规格/文档与实现一致；源只读；无 `unwrap/expect/panic`；无 `Co-Authored-By`。
 
