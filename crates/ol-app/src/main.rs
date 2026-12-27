@@ -5,6 +5,7 @@
 mod about;
 mod app;
 mod close_handler;
+mod com;
 mod combo;
 mod context;
 mod context_menu;

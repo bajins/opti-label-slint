@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod callback;
+pub mod com;
 pub mod dispatcher;
 pub mod error;
 pub mod names;
@@ -26,6 +27,13 @@ pub use backend::PrinterCatalog;
 pub use backend::UNAVAILABLE_HTML_MESSAGE;
 pub use backend::UnavailableHtmlRenderer;
 pub use callback::PrintCallbackExecutor;
+pub use com::ComBackend;
+pub use com::ComCall;
+pub use com::ComDeadline;
+pub use com::ComError;
+pub use com::ComObject;
+pub use com::ComValue;
+pub use com::DEFAULT_COM_TIMEOUT;
 pub use dispatcher::PrintDispatcher;
 pub use error::CODE_PARAM_REQUIRED;
 pub use error::CODE_UNKNOWN;
