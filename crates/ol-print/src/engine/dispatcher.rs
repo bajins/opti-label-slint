@@ -79,6 +79,15 @@ impl PrintDispatcher {
         env.names.lookup_print_services()
     }
 
+    /// 停机钩子：释放各提供者持有的进程级外部资源（BarTender 自动化单例等）。
+    ///
+    /// 可重复调用；提供者实现应保证幂等。
+    pub fn shutdown(&self) {
+        for provider in self.providers.values() {
+            provider.shutdown();
+        }
+    }
+
     /// 校验工具类型并查找提供者。
     ///
     /// 形参 `request`：打印请求（读取 `prtToolType`）。
@@ -165,6 +174,7 @@ mod tests {
         BitmapPrinterBackend, DocPrinterBackend, HtmlRenderer, PrinterCatalog,
     };
     use crate::engine::callback::PrintCallbackExecutor;
+    use crate::engine::com::NoopComBackend;
     use crate::engine::error::PrintError;
     use crate::engine::names::PrinterNameCache;
     use crate::engine::provider::PrintProvider;
@@ -255,6 +265,7 @@ mod tests {
             callback,
             html,
             pdfium_dir: None,
+            com: Arc::new(NoopComBackend),
         }
     }
 

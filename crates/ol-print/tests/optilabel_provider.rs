@@ -23,10 +23,10 @@ use ol_core::model::PrtToolType;
 use ol_core::print::data::PrintData;
 use ol_core::print::dispatch::RawPrinterBackend;
 use ol_print::engine::{
-    BitmapPrinterBackend, ContentValue, DocPrinterBackend, HtmlRenderer, OptiLabelPrintProvider,
-    PrintCallbackExecutor, PrintError, PrintPage, PrintProvider, PrintQueueService, PrintRequest,
-    PrintRuntime, PrintSettings, PrintTaskManager, PrintTaskResult, PrintTaskStatus,
-    PrinterCatalog, PrinterNameCache, RenderBackends,
+    BitmapPrinterBackend, ContentValue, DocPrinterBackend, HtmlRenderer, NoopComBackend,
+    OptiLabelPrintProvider, PrintCallbackExecutor, PrintError, PrintPage, PrintProvider,
+    PrintQueueService, PrintRequest, PrintRuntime, PrintSettings, PrintTaskManager,
+    PrintTaskResult, PrintTaskStatus, PrinterCatalog, PrinterNameCache, RenderBackends,
 };
 use ol_print::fonts::{FontConfig, FontRegistry};
 use serde_json::{Value, json};
@@ -307,6 +307,7 @@ fn build_env(
         callback,
         html,
         pdfium_dir: None,
+        com: Arc::new(NoopComBackend),
     };
     TestEnv {
         runtime,

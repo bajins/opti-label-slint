@@ -11,7 +11,7 @@ use ol_core::print::data::PrintData;
 use ol_core::print::dispatch::RawPrinterBackend;
 use ol_print::engine::{
     BitmapPrinterBackend, DocPrinterBackend, HtmlRenderer, InstructionPrintProvider,
-    PrintCallbackExecutor, PrintDispatcher, PrintError, PrintPage, PrintProvider,
+    NoopComBackend, PrintCallbackExecutor, PrintDispatcher, PrintError, PrintPage, PrintProvider,
     PrintQueueService, PrintRequest, PrintRuntime, PrintSettings, PrintTaskManager, PrinterCatalog,
     PrinterNameCache, RenderBackends, UnavailableHtmlRenderer,
 };
@@ -277,6 +277,7 @@ fn build_env(catalog: Arc<MutableCatalog>, clock: Arc<Clock>, raw: Arc<Recording
         callback,
         html,
         pdfium_dir: None,
+        com: Arc::new(NoopComBackend),
     };
     TestEnv { runtime, raw }
 }

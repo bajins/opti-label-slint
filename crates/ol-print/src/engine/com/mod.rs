@@ -14,10 +14,19 @@
 //!   CodeSoft 60s），避免多次调用总耗时超出源行为。
 
 use std::fmt;
+use std::thread;
 use std::time::{Duration, Instant};
+
+pub mod excel;
 
 /// 默认单次 COM 调用超时（源 Bartender 打印整体超时 30 秒）。
 pub const DEFAULT_COM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 源 COM 打印瞬时故障重试次数（含首次，对齐 `RetryUtil` 的 3 次尝试）。
+pub const COM_RETRY_ATTEMPTS: usize = 3;
+
+/// 源 COM 打印重试退避基数（对齐 `RetryUtil` 的 200ms，指数增长 200/400）。
+pub const COM_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 
 /// COM 自动化对象句柄：后端分配的数值 ID 与诊断标签。
 ///
@@ -311,11 +320,209 @@ pub trait ComBackend: Send + Sync {
     fn release_object(&self, object: &ComObject);
 }
 
+/// 无 COM 自动化环境的占位后端：所有创建与调用明确报连接失败。
+///
+/// 测试与未装配 COM 的宿主使用本实现构造 [`crate::engine::provider::PrintRuntime`]；
+/// 调用方（Bartender/CodeSoft Provider）按源错误矩阵映射为「连接失败」文案。
+pub struct NoopComBackend;
+
+impl ComBackend for NoopComBackend {
+    /// 恒返回 `false`（无自动化服务可探测）。
+    ///
+    /// 形参 `_prog_id`：COM 组件 ProgID（未使用）。
+    fn is_available(&self, _prog_id: &str) -> bool {
+        false
+    }
+
+    /// 恒返回连接失败。
+    ///
+    /// 形参 `_prog_id`：COM 组件 ProgID（未使用）；
+    /// 形参 `_timeout`：本次调用最长等待时间（未使用）。
+    fn create_object(&self, _prog_id: &str, _timeout: Duration) -> Result<ComObject, ComError> {
+        Err(NoopComBackend::unavailable())
+    }
+
+    /// 恒返回连接失败。
+    ///
+    /// 形参 `_object`：目标对象句柄（未使用）；
+    /// 形参 `_name`：属性名（未使用）；
+    /// 形参 `_timeout`：本次调用最长等待时间（未使用）。
+    fn get(
+        &self,
+        _object: &ComObject,
+        _name: &str,
+        _timeout: Duration,
+    ) -> Result<ComValue, ComError> {
+        Err(NoopComBackend::unavailable())
+    }
+
+    /// 恒返回连接失败。
+    ///
+    /// 形参 `_object`：目标对象句柄（未使用）；
+    /// 形参 `_name`：属性名（未使用）；
+    /// 形参 `_value`：写入值（未使用）；
+    /// 形参 `_timeout`：本次调用最长等待时间（未使用）。
+    fn put(
+        &self,
+        _object: &ComObject,
+        _name: &str,
+        _value: ComValue,
+        _timeout: Duration,
+    ) -> Result<(), ComError> {
+        Err(NoopComBackend::unavailable())
+    }
+
+    /// 恒返回连接失败。
+    ///
+    /// 形参 `_object`：目标对象句柄（未使用）；
+    /// 形参 `_name`：方法名（未使用）；
+    /// 形参 `_args`：调用参数（未使用）；
+    /// 形参 `_timeout`：本次调用最长等待时间（未使用）。
+    fn call(
+        &self,
+        _object: &ComObject,
+        _name: &str,
+        _args: Vec<ComValue>,
+        _timeout: Duration,
+    ) -> Result<ComValue, ComError> {
+        Err(NoopComBackend::unavailable())
+    }
+
+    /// 无对象可释放。
+    ///
+    /// 形参 `_object`：待释放的对象句柄（未使用）。
+    fn release_object(&self, _object: &ComObject) {}
+}
+
+impl NoopComBackend {
+    /// 统一的未装配错误。
+    fn unavailable() -> ComError {
+        ComError::ConnectionFailed("当前环境未装配 COM 自动化后端".to_owned())
+    }
+}
+
+/// COM 瞬时故障重试策略（对齐源 `RetryUtil.retryOnly`/`retryOnNull` 的 3 次尝试与
+/// 200/400ms 指数退避）。
+///
+/// 仅 [`ComError::Invoke`] 视为可重试的瞬时故障；未注册、连接失败与超时直接终止
+/// （超时表示整体期限已耗尽，重试只会继续失败）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComRetryPolicy {
+    /// 最大尝试次数（含首次）。
+    pub attempts: usize,
+    /// 首次退避基数；第 n 次失败后等待 `initial_backoff * 2^(n-1)`。
+    pub initial_backoff: Duration,
+}
+
+impl ComRetryPolicy {
+    /// 源默认策略：3 次尝试、200ms 首次退避。
+    pub const fn source() -> Self {
+        Self {
+            attempts: COM_RETRY_ATTEMPTS,
+            initial_backoff: COM_RETRY_BACKOFF,
+        }
+    }
+
+    /// 返回第 `failed_attempts` 次失败后的退避时长（1 基，200/400/800...）。
+    ///
+    /// 形参 `failed_attempts`：已失败次数（从 1 开始）；0 按首次退避计算。
+    fn backoff(&self, failed_attempts: usize) -> Duration {
+        let shift = failed_attempts.saturating_sub(1).min(31) as u32;
+        self.initial_backoff.saturating_mul(1u32 << shift)
+    }
+
+    /// 返回第 `attempt` 次尝试前是否还需要等待，以及等待时长。
+    ///
+    /// 形参 `attempt`：即将开始尝试的序号（1 基）。
+    fn pre_attempt_delay(&self, attempt: usize) -> Option<Duration> {
+        (attempt > 1).then(|| self.backoff(attempt - 1))
+    }
+}
+
+/// 仅重试不处理空值：瞬时故障按策略退避重试，其余错误立即返回。
+///
+/// 对齐源 `RetryUtil.retryOnly` 的可重试分类与指数退避；重试耗尽返回最后一次错误。
+///
+/// 形参 `policy`：重试策略；
+/// 形参 `action`：单次调用逻辑。
+pub fn retry_invoke<T>(
+    policy: ComRetryPolicy,
+    mut action: impl FnMut() -> Result<T, ComError>,
+) -> Result<T, ComError> {
+    let attempts = policy.attempts.max(1);
+    let mut last_error = None;
+    for attempt in 1..=attempts {
+        if let Some(delay) = policy.pre_attempt_delay(attempt) {
+            thread::sleep(delay);
+        }
+        match action() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if !is_retryable_com_error(&error) {
+                    return Err(error);
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| ComError::Invoke("重试未执行任何调用".to_owned())))
+}
+
+/// 对「返回空值表示失败」的调用做有限重试（对齐源 `RetryUtil.retryOnNull`）。
+///
+/// 返回 `Ok(Some(value))` 表示某次调用返回非空值；重试耗尽且最后一次返回空值时返回
+/// `Ok(None)`（由调用方判定失败）；重试耗尽且最后一次抛出可重试错误时返回该错误。
+/// 非瞬时故障（未注册/连接失败/超时）立即返回。
+///
+/// 空值仅指 [`ComValue::Null`]（VT_NULL）：源判断的是 Variant 引用为 null，而无返回值
+/// 的自动化方法返回**空 Variant**（[`ComValue::Empty`]）同样属于成功调用。
+///
+/// 形参 `policy`：重试策略；
+/// 形参 `action`：单次调用逻辑。
+pub fn retry_on_null(
+    policy: ComRetryPolicy,
+    mut action: impl FnMut() -> Result<ComValue, ComError>,
+) -> Result<Option<ComValue>, ComError> {
+    let attempts = policy.attempts.max(1);
+    let mut last_error = None;
+    for attempt in 1..=attempts {
+        if let Some(delay) = policy.pre_attempt_delay(attempt) {
+            thread::sleep(delay);
+        }
+        match action() {
+            Ok(value) => match value {
+                ComValue::Null => last_error = None,
+                other => return Ok(Some(other)),
+            },
+            Err(error) => {
+                if !is_retryable_com_error(&error) {
+                    return Err(error);
+                }
+                last_error = Some(error);
+            }
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
+
+/// 判断 COM 错误是否属于可重试的瞬时故障。
+///
+/// 形参 `error`：待判定的错误。
+fn is_retryable_com_error(error: &ComError) -> bool {
+    matches!(error, ComError::Invoke(_))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use super::{ComDeadline, ComError, ComObject, ComValue};
+    use super::{
+        ComBackend, ComDeadline, ComError, ComObject, ComRetryPolicy, ComValue, NoopComBackend,
+        retry_invoke, retry_on_null,
+    };
 
     #[test]
     fn should_construct_scalar_values_from_rust_types() {
@@ -395,5 +602,146 @@ mod tests {
             .expect("30 秒期限应未到期");
         assert!(remaining <= Duration::from_secs(30));
         assert!(!remaining.is_zero());
+    }
+
+    /// 构造零退避的源重试策略，测试不产生真实等待。
+    fn instant_policy() -> ComRetryPolicy {
+        ComRetryPolicy {
+            attempts: 3,
+            initial_backoff: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn should_retry_transient_invoke_errors_until_success() {
+        let policy = instant_policy();
+        let mut calls = 0;
+        let result = retry_invoke(policy, || {
+            calls += 1;
+            match calls {
+                1 => Err(ComError::Invoke("第一次失败".to_owned())),
+                2 => Err(ComError::Invoke("第二次失败".to_owned())),
+                _ => Ok(ComValue::Int(7)),
+            }
+        });
+        assert_eq!(result, Ok(ComValue::Int(7)));
+        assert_eq!(calls, 3);
+
+        // 重试耗尽返回最后一次错误。
+        let mut calls = 0;
+        let error = retry_invoke(policy, || {
+            calls += 1;
+            Err::<ComValue, _>(ComError::Invoke(format!("失败{calls}")))
+        })
+        .expect_err("重试耗尽应失败");
+        assert_eq!(calls, 3);
+        assert_eq!(error, ComError::Invoke("失败3".to_owned()));
+    }
+
+    #[test]
+    fn should_not_retry_terminal_com_errors() {
+        for error in [
+            ComError::Timeout,
+            ComError::NotRegistered("X".to_owned()),
+            ComError::ConnectionFailed("断开".to_owned()),
+        ] {
+            let mut calls = 0;
+            let returned = retry_invoke(instant_policy(), || {
+                calls += 1;
+                Err::<ComValue, _>(error.clone())
+            })
+            .expect_err("终止错误应直接返回");
+            assert_eq!(returned, error);
+            assert_eq!(calls, 1, "终止错误不应重试");
+        }
+    }
+
+    #[test]
+    fn should_treat_empty_variant_as_successful_non_null_result() {
+        // 无返回值的自动化方法返回空 Variant（VT_EMPTY），源 retryOnNull 视为成功。
+        let mut calls = 0;
+        let result = retry_on_null(instant_policy(), || {
+            calls += 1;
+            Ok(ComValue::Empty)
+        });
+        assert_eq!(result, Ok(Some(ComValue::Empty)));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn should_retry_on_null_until_non_empty_value() {
+        let mut calls = 0;
+        let result = retry_on_null(instant_policy(), || {
+            calls += 1;
+            match calls {
+                1 => Ok(ComValue::Null),
+                2 => Err(ComError::Invoke("瞬时失败".to_owned())),
+                _ => Ok(ComValue::String("ok".to_owned())),
+            }
+        });
+        assert_eq!(result, Ok(Some(ComValue::String("ok".to_owned()))));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn should_return_none_when_null_retries_are_exhausted() {
+        let mut calls = 0;
+        let result = retry_on_null(instant_policy(), || {
+            calls += 1;
+            Ok(ComValue::Null)
+        });
+        assert_eq!(result, Ok(None));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn should_prefer_last_attempt_error_over_earlier_null() {
+        // 最后一次为异常时按 lastError 抛出；此前返回空值会清空错误记录。
+        let mut calls = 0;
+        let result = retry_on_null(instant_policy(), || {
+            calls += 1;
+            match calls {
+                1 => Err(ComError::Invoke("先失败".to_owned())),
+                2 => Ok(ComValue::Null),
+                _ => Err(ComError::Invoke("最后失败".to_owned())),
+            }
+        });
+        assert_eq!(result, Err(ComError::Invoke("最后失败".to_owned())));
+        assert_eq!(calls, 3);
+
+        let mut calls = 0;
+        let result = retry_on_null(instant_policy(), || {
+            calls += 1;
+            match calls {
+                1 => Err(ComError::Invoke("先失败".to_owned())),
+                _ => Ok(ComValue::Null),
+            }
+        });
+        assert_eq!(result, Ok(None), "最后一次为空值时异常记录被清空");
+    }
+
+    #[test]
+    fn should_provide_noop_backend_with_connection_errors() {
+        let backend = NoopComBackend;
+        let object = ComObject::new(1, "Noop");
+        assert!(!backend.is_available("BarTender.Application"));
+        assert_eq!(
+            backend.create_object("BarTender.Application", Duration::from_secs(1)),
+            Err(ComError::ConnectionFailed(
+                "当前环境未装配 COM 自动化后端".to_owned()
+            ))
+        );
+        assert!(backend.get(&object, "Any", Duration::from_secs(1)).is_err());
+        assert!(
+            backend
+                .put(&object, "Any", ComValue::Int(1), Duration::from_secs(1))
+                .is_err()
+        );
+        assert!(
+            backend
+                .call(&object, "Any", Vec::new(), Duration::from_secs(1))
+                .is_err()
+        );
+        backend.release_object(&object);
     }
 }

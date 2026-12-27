@@ -2,8 +2,9 @@
 //!
 //! 核心逻辑：把源 Spring 容器中的打印单例按依赖顺序手工装配——打印设置与字体注册表由
 //! `PrintConfig` 派生；[`PrintQueueService`] 与 [`PrintRuntime`] 共享同一份字体注册表与
-//! pdfium 目录（避免自绘台账与队列渲染各自持有不同字体快照）；调度器注册 OPTI_LABEL 与
-//! 四类指令 Provider；[`PrintApiState`] 以窄端口适配调度器、任务表与识别日志回写，供
+//! pdfium 目录（避免自绘台账与队列渲染各自持有不同字体快照）；调度器注册 OPTI_LABEL、
+//! BarTender、CodeSoft 与四类指令 Provider，COM 类 Provider 经 Windows STA 后端驱动外部
+//! 自动化程序；[`PrintApiState`] 以窄端口适配调度器、任务表与识别日志回写，供
 //! REST/WebSocket 复用；[`RealPrintPort`] 把识别中心页面组装的打印数据翻译为
 //! [`PrintRequest`] 并同步调用调度器。
 //!
@@ -26,10 +27,11 @@ use ol_core::print::data::PrintData;
 use ol_core::print::dispatch::RawPrinterBackend;
 use ol_core::service::ocr_log::OcrLogService;
 use ol_print::engine::{
-    BitmapPrinterBackend, ContentValue, DocPrinterBackend, HtmlRenderer, InstructionPrintProvider,
-    OptiLabelPrintProvider, PrintCallbackExecutor, PrintDispatcher, PrintError, PrintProvider,
-    PrintQueueService, PrintRequest, PrintRuntime, PrintSettings, PrintTaskManager,
-    PrintTaskResult, PrinterCatalog, PrinterNameCache, RenderBackends, UnavailableHtmlRenderer,
+    BartenderPrintProvider, BitmapPrinterBackend, CodeSoftPrintProvider, ContentValue,
+    DocPrinterBackend, HtmlRenderer, InstructionPrintProvider, OptiLabelPrintProvider,
+    PrintCallbackExecutor, PrintDispatcher, PrintError, PrintProvider, PrintQueueService,
+    PrintRequest, PrintRuntime, PrintSettings, PrintTaskManager, PrintTaskResult, PrinterCatalog,
+    PrinterNameCache, RenderBackends, UnavailableHtmlRenderer,
 };
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_server::{PrintApiState, PrintExecutor, PrintTaskPort, PrintedMarker};
@@ -37,6 +39,7 @@ use serde_json::Value;
 use tokio::sync::broadcast::Receiver;
 use tracing::info;
 
+use crate::com::WindowsComBackend;
 use crate::context::AppContext;
 use crate::pages::ocr_match::PrintPort;
 use crate::winspool::{
@@ -178,6 +181,7 @@ impl PrintServices {
             callback: Arc::clone(&callback),
             html,
             pdfium_dir,
+            com: Arc::new(WindowsComBackend::new()),
         };
         let dispatcher = Arc::new(build_dispatcher()?);
         let api_state = Arc::new(PrintApiState::new(
@@ -203,18 +207,23 @@ impl PrintServices {
         }))
     }
 
-    /// 停止打印队列并等待在途任务（最多 [`PRINT_SHUTDOWN_TIMEOUT`]）；可重复调用。
+    /// 停止打印队列并等待在途任务（最多 [`PRINT_SHUTDOWN_TIMEOUT`]），随后释放
+    /// Provider 持有的进程级外部资源（如 BarTender 自动化单例）；可重复调用。
     pub fn shutdown(&self) {
         self.queue.shutdown(PRINT_SHUTDOWN_TIMEOUT);
+        self.dispatcher.shutdown();
     }
 }
 
-/// 构造调度器并注册五类 Provider：OPTI_LABEL 与 ZPL/TSPL/EPL/ESC-POS。
+/// 构造调度器并注册七类 Provider：OPTI_LABEL、BarTender、CodeSoft 与
+/// ZPL/TSPL/EPL/ESC-POS。
 ///
-/// Bartender/CodeSoft 在 P3c 未注册 Provider，对应请求由调度器返回 2461（差异登记 parity）。
+/// BarTender/CodeSoft 经 `PrintRuntime.com`（Windows STA 后端）驱动外部自动化程序。
 fn build_dispatcher() -> Result<PrintDispatcher, AppError> {
     let providers: Vec<Arc<dyn PrintProvider>> = vec![
         Arc::new(OptiLabelPrintProvider::new()),
+        Arc::new(BartenderPrintProvider::new()),
+        Arc::new(CodeSoftPrintProvider::new()),
         Arc::new(InstructionPrintProvider::zpl()),
         Arc::new(InstructionPrintProvider::tspl()),
         Arc::new(InstructionPrintProvider::epl()),
@@ -240,6 +249,11 @@ fn build_print_settings(config: &PrintConfig, data_dir: &Path, user_dir: &Path) 
         // 原样保存配置值；实际解析在字体装配处完成（与源 new File(fontsDirPath) 分离）。
         fonts_dir_path: config.fonts_dir_path.clone(),
         pdfium_dir: resolve_pdfium_dir(data_dir, user_dir),
+        multicolumn_print: config.multicolumn_print,
+        datas_path: config.datas_path.clone(),
+        // 源 `datasFileName` 可空；配置层以空串表示未配置。
+        datas_file_name: (!config.datas_file_name.is_empty())
+            .then(|| config.datas_file_name.clone()),
     }
 }
 
@@ -636,6 +650,9 @@ mod tests {
         print_config.fonts_default = "SimHei".to_owned();
         print_config.fonts_optional = "a.ttf, b.ttf".to_owned();
         print_config.fonts_dir_path = "data/fonts".to_owned();
+        print_config.multicolumn_print = true;
+        print_config.datas_path = "datas-out".to_owned();
+        print_config.datas_file_name = "data.xls".to_owned();
 
         let settings = build_print_settings(&print_config, &dir, &dir);
         assert_eq!(settings.print_dpi, 600);
@@ -647,6 +664,14 @@ mod tests {
         assert_eq!(settings.user_dir, dir);
         assert_eq!(settings.fonts_dir_path, "data/fonts");
         assert_eq!(settings.pdfium_dir, None);
+        assert!(settings.multicolumn_print);
+        assert_eq!(settings.datas_path, "datas-out");
+        assert_eq!(settings.datas_file_name.as_deref(), Some("data.xls"));
+
+        // 配置层以空串表示未配置文件名的多列数据源；运行期映射为 None（源 null 语义）。
+        print_config.datas_file_name = String::new();
+        let empty_name = build_print_settings(&print_config, &dir, &dir);
+        assert_eq!(empty_name.datas_file_name, None);
 
         // data/ 前缀相对路径在数据目录存在时解析到数据目录。
         let font_config = build_font_config(&print_config, &dir, Path::new("C:/cwd"));
@@ -715,8 +740,8 @@ mod tests {
         let services = PrintServices::build_with_ports(&context, &print_config, ports).unwrap();
         assert_eq!(services.settings.print_dpi, 400);
 
-        // 五类 Provider 已注册：1/4/5/6/7 不返回 2461，2/3（Bartender/CodeSoft）返回 2461。
-        for code in [1, 4, 5, 6, 7] {
+        // 七类 Provider 已注册：1..=7 均不返回 2461（空请求在各自参数校验处失败）。
+        for code in [1, 2, 3, 4, 5, 6, 7] {
             let mut request = PrintRequest {
                 prt_tool_type: Some(code),
                 ..PrintRequest::default()
@@ -726,21 +751,6 @@ mod tests {
                 .print(&mut request, &services.runtime)
                 .expect_err("空请求在注册类型上应失败但不应是 2461");
             assert_ne!(error.code(), 2461, "类型 {code} 应已注册提供者: {error}");
-        }
-        for code in [2, 3] {
-            let mut request = PrintRequest {
-                prt_tool_type: Some(code),
-                ..PrintRequest::default()
-            };
-            let error = services
-                .dispatcher
-                .print(&mut request, &services.runtime)
-                .expect_err("未注册类型应路由失败");
-            assert_eq!(error.code(), 2461, "类型 {code} 应未注册提供者");
-            assert_eq!(
-                error.message(),
-                format!("打印工具类型[{code}]未找到对应的打印提供者")
-            );
         }
 
         // HTTP 适配器：打印机列表取目录快照，任务表初始为空，时间戳为毫秒 ISO-8601。

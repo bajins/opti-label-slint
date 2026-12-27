@@ -95,6 +95,8 @@ oneocr-rs = { path = "vendor/oneocr-rs" }
 notify = "=9.0.0"
 axum = { version = "0.8", features = ["ws"] }
 calamine = "=0.38.0"
+# 多列打印数据源 `.xls` 写入：用复合文档（OLE2/CFB）承载自构造的最小 BIFF8 Workbook 流。
+cfb = "=0.17.0"
 # 设计器取数：MySQL/PostgreSQL 动态 SQL（无 sqlite feature，避免与 rusqlite/SQLCipher 冲突）。
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "mysql", "postgres"] }
 rust_xlsxwriter = "=0.79.4"

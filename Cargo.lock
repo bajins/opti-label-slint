@@ -1139,6 +1139,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e248fafff4fe4ec504973c4f6789f29f1b5d5131f2999949abba8e661275d197"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "cfg-expr"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5309,6 +5320,8 @@ version = "1.0.0"
 dependencies = [
  "barcoders",
  "base64 0.23.1",
+ "calamine",
+ "cfb",
  "chrono",
  "cosmic-text",
  "fontdb 0.23.0",
@@ -5320,6 +5333,7 @@ dependencies = [
  "rand 0.10.5",
  "reqwest",
  "resvg 0.51.0",
+ "rust_xlsxwriter",
  "rxing",
  "serde",
  "serde_json",

@@ -14,7 +14,6 @@
 //! FFI 边界：所有 Win32/COM 不安全调用集中在本模块，每个 `unsafe` 块注明安全依据。
 
 #![allow(unsafe_code)]
-#![allow(dead_code)] // BarTender/CodeSoft Provider 装配前暂无生产调用方，测试已覆盖。
 
 /// Windows 平台实现。
 #[cfg(windows)]
@@ -1461,5 +1460,4 @@ mod platform {
     }
 }
 
-#[allow(unused_imports)] // BarTender/CodeSoft Provider 装配后由 print_services 导入。
 pub use platform::WindowsComBackend;

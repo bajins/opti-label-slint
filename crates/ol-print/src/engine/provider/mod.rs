@@ -3,20 +3,23 @@
 //! 核心逻辑：对齐源 `PrintProvider`、`AbstractPrintProvider`、`PrintCheckHelper` 与
 //! `InstructionPrintUtil.readTemplate`：
 //! - [`PrintRuntime`] 汇聚一次打印所需的全部端口与运行期资源，由装配层构造后按引用传入；
-//! - [`PrintProvider`] 声明工具类型与打印入口，`PrintDispatcher` 按其建立路由索引；
+//! - [`PrintProvider`] 声明工具类型、打印入口与停机钩子，`PrintDispatcher` 按其建立路由索引；
 //! - 参数校验与物理打印机名解析沿用源错误码/文案（4001 参数缺失、5000 未知）；
 //! - [`read_template`] 复刻 `tempDataByte` 优先、`tempPath` 文件 `readLine` 逐行拼接、
 //!   统一 UTF-8 损失性解码的取值顺序；
 //! - [`resolve_target_service`] 复刻指令类打印的打印机解析：逻辑名→物理名映射后，对系统
 //!   服务名做忽略大小写包含匹配，返回系统服务名。
 //!
-//! 设计意图：把四类指令 Provider 与（后续）OPTI_LABEL Provider 共用的纯逻辑集中在此，
-//! 既不依赖平台 API，也不吞掉业务异常。
+//! 设计意图：把四类指令 Provider、OPTI_LABEL 与 COM 类 Provider（BarTender/CodeSoft）
+//! 共用的纯逻辑集中在此，既不依赖平台 API，也不吞掉业务异常。
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ol_core::model::PrtToolType;
 use ol_core::print::dispatch::RawPrinterBackend;
@@ -26,6 +29,7 @@ use crate::engine::backend::BitmapPrinterBackend;
 use crate::engine::backend::DocPrinterBackend;
 use crate::engine::backend::HtmlRenderer;
 use crate::engine::callback::PrintCallbackExecutor;
+use crate::engine::com::ComBackend;
 use crate::engine::error::{CODE_PARAM_REQUIRED, CODE_UNKNOWN, PrintError};
 use crate::engine::names::PrinterNameCache;
 use crate::engine::queue::PrintQueueService;
@@ -34,9 +38,13 @@ use crate::engine::settings::PrintSettings;
 use crate::engine::task::PrintTaskManager;
 use crate::fonts::FontRegistry;
 
+pub mod bartender;
+pub mod codesoft;
 pub mod instruction;
 pub mod optilabel;
 
+pub use bartender::BartenderPrintProvider;
+pub use codesoft::CodeSoftPrintProvider;
 pub use instruction::InstructionPrintProvider;
 pub use optilabel::OptiLabelPrintProvider;
 
@@ -68,6 +76,8 @@ pub struct PrintRuntime {
     pub html: Arc<dyn HtmlRenderer>,
     /// pdfium 动态库目录；`None` 按平台默认库名从系统搜索路径加载。
     pub pdfium_dir: Option<PathBuf>,
+    /// COM 自动化后端（BarTender/CodeSoft Provider 使用；测试注入假后端）。
+    pub com: Arc<dyn ComBackend>,
 }
 
 /// 打印提供者：由工具类型声明路由键，`print` 执行实际打印。
@@ -83,10 +93,14 @@ pub trait PrintProvider: Send + Sync {
     /// 成功返回结果消息（同步模式为 `打印成功`，异步/回调模式为任务 ID）；业务错误与
     /// 系统错误分别以 [`PrintError`] 变体透传。
     fn print(&self, request: &mut PrintRequest, env: &PrintRuntime) -> Result<String, PrintError>;
+
+    /// 停机钩子：释放进程级外部资源（如 BarTender 自动化单例）。
+    ///
+    /// 默认空实现；由 `PrintDispatcher::shutdown` 在应用停机时调用，幂等。
+    fn shutdown(&self) {}
 }
 
 /// 校验路由必填参数：`prtToolType` 与 `printServiceName`（对齐源 `checkRouteParams`）。
-///
 /// `printServiceName` 按源 `isEmpty` 判定：仅缺失或空串算空，纯空白串合法。
 ///
 /// 形参 `request`：待校验的打印请求。
@@ -285,6 +299,49 @@ fn resolve_target_service_with(
     Err(PrintError::business(
         CODE_UNKNOWN,
         format!("未找到{tool_name}打印机"),
+    ))
+}
+
+/// 在指定目录创建唯一临时文件并写入字节（对齐源 `Files.createTempFile` + `Files.write`）。
+///
+/// 文件名形如 `{prefix}{pid}-{seq}.{extension}`；使用 `create_new` 避免覆盖既有文件，
+/// 命名冲突时递增序号重试。写入失败时尽力删除半成品文件。
+///
+/// 形参 `dir`：临时文件目录；
+/// 形参 `prefix`：文件名前缀；
+/// 形参 `extension`：扩展名（不含点）；
+/// 形参 `bytes`：写入内容。
+pub(crate) fn create_provider_temp_file(
+    dir: &Path,
+    prefix: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    /// 进程内临时文件序号，保证同一进程内文件名唯一。
+    static TEMP_FILE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..100 {
+        let sequence = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{prefix}{}-{sequence}.{extension}", process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "无法创建唯一临时模板文件",
     ))
 }
 

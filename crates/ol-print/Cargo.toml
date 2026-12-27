@@ -24,6 +24,11 @@ base64 = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
+# 多列打印数据源：`.xlsx` 写入与 `.xls` 的 OLE2 复合文档承载。
+rust_xlsxwriter = { workspace = true }
+cfb = { workspace = true }
+# 多列数据源文件存在时读取首表名（复用 POI 打开既有工作簿的语义）。
+calamine = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }

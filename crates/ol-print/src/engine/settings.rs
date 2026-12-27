@@ -1,10 +1,11 @@
 //! 打印引擎设置：由配置层构造的运行期打印参数。
 //!
 //! 核心逻辑：集中承载打印 Provider 与队列服务读取的运行期设置——打印 DPI、默认渲染
-//! 模式/转 PDF/模板格式、文字转轮廓与子集嵌入默认值、PDF 输出根目录、字体目录与
-//! pdfium 目录。字段与源 `PrintConfig` 的打印分组一一对应，`Default` 与内置配置默认值
-//! 保持一致（300 DPI、vector、TEMPLATE/HTML 默认转 PDF、json 模板格式），便于测试与
-//! 尚未注入配置的装配路径使用。
+//! 模式/转 PDF/模板格式、文字转轮廓与子集嵌入默认值、PDF 输出根目录、字体目录、
+//! pdfium 目录，以及 BarTender 多列打印的数据源开关/目录/文件名。字段与源
+//! `PrintConfig` 的打印分组一一对应，`Default` 与内置配置默认值保持一致（300 DPI、
+//! vector、TEMPLATE/HTML 默认转 PDF、json 模板格式、多列关闭、`datas` 数据目录），
+//! 便于测试与尚未注入配置的装配路径使用。
 //!
 //! 设计意图：本类型只是不可变数据载体，不读取外部配置、不做路径解析；相对路径语义
 //! 由装配层（`ol-app::print_services`）决定。
@@ -33,6 +34,12 @@ pub struct PrintSettings {
     pub fonts_dir_path: String,
     /// pdfium 动态库目录；`None` 按平台默认库名从系统搜索路径加载。
     pub pdfium_dir: Option<PathBuf>,
+    /// 是否启用 BarTender 多列打印（数据写入 Excel 数据源后由模板读取）。
+    pub multicolumn_print: bool,
+    /// BarTender 多列打印数据源目录（源 `datasPath`，相对路径按工作目录解析）。
+    pub datas_path: String,
+    /// BarTender 多列打印数据源文件名；空串配置映射为 `None`。
+    pub datas_file_name: Option<String>,
 }
 
 impl Default for PrintSettings {
@@ -48,6 +55,9 @@ impl Default for PrintSettings {
             user_dir: env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             fonts_dir_path: "data/fonts".to_owned(),
             pdfium_dir: None,
+            multicolumn_print: false,
+            datas_path: "datas".to_owned(),
+            datas_file_name: None,
         }
     }
 }
@@ -73,5 +83,8 @@ mod tests {
         );
         assert_eq!(settings.fonts_dir_path, "data/fonts");
         assert_eq!(settings.pdfium_dir, None);
+        assert!(!settings.multicolumn_print);
+        assert_eq!(settings.datas_path, "datas");
+        assert_eq!(settings.datas_file_name, None);
     }
 }
