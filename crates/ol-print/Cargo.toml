@@ -20,9 +20,14 @@ pdfium-render = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true }
+# 设备发现：UDP 组播套接字选项、网卡枚举与客户端 ID 生成。
+socket2 = { workspace = true }
+network-interface = { workspace = true }
+uuid = { workspace = true }
 reqwest = { workspace = true }
 # 多列打印数据源：`.xlsx` 写入与 `.xls` 的 OLE2 复合文档承载。
 rust_xlsxwriter = { workspace = true }

@@ -45,6 +45,8 @@ windows = "0.62"
 tray-icon = "0.28"
 wmi = "0.18"
 network-interface = "2.0.5"
+# 发现模块组播套接字选项（SO_REUSEADDR 等多实例共享组播端口）与 UDP 广播。
+socket2 = "0.6"
 rand = "0.10"
 rfd = "0.18"
 # 打印任务结果回调使用阻塞 HTTP 客户端（连接超时 5s、请求超时 10s）：

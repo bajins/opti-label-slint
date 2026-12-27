@@ -6,6 +6,9 @@
 //! （`raster`）、printpdf 文档后端（`pdf`）、pdfium/resvg 光源（`source`）与预览
 //! （`preview`）。
 //!
+//! P5 追加设备发现核心（`discovery`）：对端模型与注册表、UDP 组播报文编解码与心跳、
+//! Gossip/SWIM 纯状态机与 TCP/UDP Provider；mDNS 与服务编排由后续任务装配。
+//!
 //! 依赖边界：只允许依赖 `ol-core`（错误类型、Java 兼容语义、打印指令域模型）与渲染所需
 //! 第三方库，不依赖 Slint 与 Windows UI。
 //! 字体/图片/PDF 解析失败以 `Result`/`Option` 返回并记录警告，不得中断整份模板渲染。
@@ -16,6 +19,7 @@
 //! pdfium 动态绑定 PDF 光栅化与预览（两种坐标模式 + 首页光栅）。
 
 pub mod barcode;
+pub mod discovery;
 pub mod engine;
 pub mod expression;
 pub mod fonts;
