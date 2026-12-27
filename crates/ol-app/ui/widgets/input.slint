@@ -17,8 +17,12 @@ export component Input inherits Rectangle {
     in-out property <bool> show-password: false;
     // 只读态：仍可聚焦与选择文本，但禁止编辑并隐藏密码显示切换按钮。
     in property <bool> read-only: false;
+    // 是否吞掉 Esc（设计器面板内编辑文本时避免冒泡清除画布选中）。
+    in property <bool> swallow-escape: false;
     // 当前键盘焦点是否位于输入框（供弹窗焦点循环按实际焦点计算下一项）。
     out property <bool> has-focus: input.has-focus;
+    // 光标字节位置（供 fx 浮层在光标处插入字段引用）。
+    out property <int> cursor-position: input.cursor-position-byte-offset;
 
     // 按下 Enter 键确认输入。
     callback accepted();
@@ -26,11 +30,14 @@ export component Input inherits Rectangle {
     callback edited(string);
     // 输入框失去键盘焦点时触发，供失焦自动保存场景使用。
     callback blurred();
+    // 键盘焦点变化（true 获得、false 失去），供设计器暂停快捷键。
+    callback focus-changed(bool);
 
     // 焦点镜像：仅在输入框由聚焦转为失焦时通知外部。
     property <bool> focused: input.has-focus;
 
     changed focused => {
+        root.focus-changed(root.focused);
         if (!root.focused) {
             root.blurred();
         }
@@ -68,6 +75,14 @@ export component Input inherits Rectangle {
         // 仅由用户编辑触发 edited，程序化修改 root.text 不会进入这里。
         edited => {
             root.edited(root.text);
+        }
+
+        // 设计器面板内吞掉 Esc，避免冒泡到设计器根节点清除选中。
+        key-pressed(event) => {
+            if (root.swallow-escape && event.text == Key.Escape) {
+                return accept;
+            }
+            return reject;
         }
     }
 

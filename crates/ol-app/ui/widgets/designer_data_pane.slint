@@ -1,0 +1,556 @@
+// 设计器数据面板：五分组树（数据源/数据集/查询参数/自定义变量/系统变量）。
+// 分组头点击折叠/展开（展开状态由 Rust 持有，行模型只含可见行）；数据源/数据集/查询参数/
+// 自定义变量行提供与源一致的行内动作（编辑/删除/上移/下移/新增），字段与变量/系统变量行
+// 双击向焦点内容型组件插入 `$P{id}`。所有动作只回发种类与下标，校验、撤销事务与对话框
+// 由 Rust 控制器执行；VIEW 模式禁用动作。
+
+import { Theme } from "../theme.slint";
+
+// 数据分组头行。
+export struct DesignerDataGroupRow {
+    // 分组标题。
+    title: string,
+    // 分组条目数。
+    count: int,
+    // 是否展开。
+    expanded: bool,
+}
+
+// 数据行（扁平模型，group 为分组下标）。
+export struct DesignerDataRow {
+    // 所属分组下标。
+    group: int,
+    // 行种类：0 数据源、1 数据源标题、2 数据集、3 字段、4 字段新增、5 查询参数、
+    // 6 自定义变量、7 系统变量、8 空态、9 新增数据源、10 新增数据集、11 新增查询参数、
+    // 12 新增变量、13 批量导入。
+    kind: int,
+    // 数据源下标（无关为 -1）。
+    source: int,
+    // 数据集下标（无关为 -1）。
+    dataset: int,
+    // 字段/参数/变量下标（无关为 -1）。
+    index: int,
+    // 是否计算字段。
+    calc: bool,
+    // 标识。
+    id: string,
+    // 显示名。
+    name: string,
+    // 类型徽标/计数。
+    badge: string,
+    // 查询参数是否首位。
+    first: bool,
+    // 查询参数是否末位。
+    last: bool,
+    // 是否可双击插入 `$P{id}`。
+    insertable: bool,
+}
+
+// 数据面板共享状态与动作回调。
+export global DesignerDataState {
+    // 五分组头行。
+    in-out property <[DesignerDataGroupRow]> groups;
+    // 可见数据行。
+    in-out property <[DesignerDataRow]> rows;
+    // VIEW 只读禁用动作。
+    in-out property <bool> view-mode: false;
+
+    // 折叠/展开分组（分组下标）。
+    callback toggle-group(int);
+    // 行内动作：kind、source、dataset、index、动作编码
+    // （1 打开/编辑、2 删除、3 上移、4 下移、5 新增、6 插入、7 导入）。
+    callback row-action(int, int, int, int, int);
+    // 双击插入：kind、source、dataset、index、calc。
+    callback row-activated(int, int, int, int, bool);
+}
+
+// 行内图标按钮（源图标按钮不参与 Tab 焦点，读屏仍可激活）。
+component DesignerDataIconButton inherits Rectangle {
+    // 图标字符。
+    in property <string> glyph;
+    // 读屏与悬浮含义。
+    in property <string> label;
+    // 是否可用。
+    in property <bool> enabled: true;
+    // 是否危险动作（删除）。
+    in property <bool> danger: false;
+
+    // 点击。
+    callback clicked();
+
+    width: 18px;
+    height: 18px;
+    border-radius: Theme.designer-radius-sm;
+    background: touch.has-hover && root.enabled ? Theme.bg : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.glyph;
+        color: !root.enabled ? Theme.muted.with-alpha(0.4) : (root.danger ? Theme.danger : Theme.muted);
+        font-size: Theme.font-size-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 新增/导入链接行。
+component DesignerDataLink inherits Rectangle {
+    // 链接文字。
+    in property <string> text;
+    // 是否可用。
+    in property <bool> enabled: true;
+
+    // 点击。
+    callback clicked();
+
+    height: 24px;
+    background: link-touch.has-hover && root.enabled ? Theme.surface : transparent;
+    border-radius: Theme.designer-radius-sm;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Text {
+        x: 20px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        color: root.enabled ? Theme.primary : Theme.muted;
+        font-size: Theme.font-size-sm;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    link-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 数据行：按种类渲染行内动作与双击插入。
+component DesignerDataRowView inherits Rectangle {
+    // 行模型。
+    in property <DesignerDataRow> entry;
+    // 是否允许动作（VIEW 模式禁用）。
+    in property <bool> interactive: true;
+
+    // 行内动作。
+    callback action(int, int, int, int, int);
+    // 双击插入字段/变量引用。
+    callback activated(int, int, int, int, bool);
+
+    // 行读屏名称。
+    function accessible-name() -> string {
+        if (root.entry.kind == 3 || root.entry.kind == 5 || root.entry.kind == 6 || root.entry.kind == 7) {
+            return root.entry.id + " " + root.entry.name;
+        }
+        return root.entry.name;
+    }
+
+    // 链接行与空态行较矮。
+    property <bool> is-link: root.entry.kind == 4 || root.entry.kind == 9 || root.entry.kind == 10
+        || root.entry.kind == 11 || root.entry.kind == 12 || root.entry.kind == 13;
+
+    height: root.entry.kind == 8 ? 22px : (root.is-link ? 24px : 26px);
+    background: row-touch.has-hover && root.entry.kind != 8 ? Theme.surface : transparent;
+    border-radius: Theme.designer-radius-sm;
+    accessible-role: list-item;
+    accessible-label: root.accessible-name();
+    accessible-enabled: root.interactive;
+    accessible-action-default => {
+        if (root.interactive && root.entry.insertable) {
+            root.activated(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, root.entry.calc);
+        }
+    }
+
+    // 单击数据源行打开编辑；双击字段/变量/系统变量行插入引用；链接与按钮由其自身命中。
+    row-touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.entry.kind == 0 || root.entry.kind == 3 || root.entry.kind == 6 || root.entry.kind == 7 ? pointer : default;
+        clicked => {
+            if (root.interactive && root.entry.kind == 0) {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 1);
+            }
+        }
+        double-clicked => {
+            if (root.interactive && root.entry.insertable) {
+                root.activated(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, root.entry.calc);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: 2px;
+        y: 0;
+        width: parent.width - 4px;
+        height: 100%;
+        spacing: 4px;
+        cross-axis-alignment: center;
+
+        // 空态。
+        if root.entry.kind == 8 : Text {
+            width: parent.width - 24px;
+            text: root.entry.name;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 数据源 / 数据集：图标 + 名称 + 徽标 + 编辑/删除。
+        if root.entry.kind == 0 || root.entry.kind == 2 : Text {
+            width: 16px;
+            text: root.entry.kind == 0 ? "▤" : "≡";
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        // 数据源标题：折叠箭头 + 名称 + 新增数据集。
+        if root.entry.kind == 1 : Text {
+            width: 14px;
+            text: "▸";
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        // 字段类型标记（○ 普通 / ƒ 计算）。
+        if root.entry.kind == 3 : Text {
+            width: 14px;
+            text: root.entry.badge;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        // 查询参数 / 变量类型徽标。
+        if root.entry.kind == 5 || root.entry.kind == 6 : Text {
+            width: 30px;
+            text: root.entry.badge;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 查询参数标识（:id）。
+        if root.entry.kind == 5 : Text {
+            text: root.entry.id;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 变量标识。
+        if root.entry.kind == 6 : Text {
+            text: root.entry.id;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 数据源/数据集/查询参数/变量名称与标识。
+        if (root.entry.kind == 0 || root.entry.kind == 1 || root.entry.kind == 2 || root.entry.kind == 5 || root.entry.kind == 6) : Text {
+            horizontal-stretch: 1;
+            text: root.entry.name;
+            color: Theme.text;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 字段/系统变量：标识 + 名称。
+        if root.entry.kind == 3 || root.entry.kind == 7 : HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            Text {
+                text: root.entry.id;
+                color: Theme.text;
+                font-size: Theme.font-size-sm;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.entry.name;
+                color: Theme.muted;
+                font-size: Theme.font-size-sm;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+
+        // 数据源/数据集徽标。
+        if root.entry.kind == 0 || root.entry.kind == 2 : Text {
+            text: root.entry.badge;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 数据源/数据集行内按钮。
+        if root.entry.kind == 0 || root.entry.kind == 2 : DesignerDataIconButton {
+            glyph: "✎";
+            label: root.entry.kind == 0 ? "编辑数据源" : "编辑数据集";
+            enabled: root.interactive;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 1);
+            }
+        }
+
+        if root.entry.kind == 0 || root.entry.kind == 2 : DesignerDataIconButton {
+            glyph: "✕";
+            label: root.entry.kind == 0 ? "删除数据源" : "删除数据集";
+            enabled: root.interactive;
+            danger: true;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 2);
+            }
+        }
+
+        // 数据源标题行：新增数据集。
+        if root.entry.kind == 1 : DesignerDataIconButton {
+            glyph: "＋";
+            label: "新增数据集";
+            enabled: root.interactive;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 5);
+            }
+        }
+
+        // 查询参数：上移 / 下移 / 删除。
+        if root.entry.kind == 5 : DesignerDataIconButton {
+            glyph: "↑";
+            label: "上移";
+            enabled: root.interactive && !root.entry.first;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 3);
+            }
+        }
+
+        if root.entry.kind == 5 : DesignerDataIconButton {
+            glyph: "↓";
+            label: "下移";
+            enabled: root.interactive && !root.entry.last;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 4);
+            }
+        }
+
+        if root.entry.kind == 5 : DesignerDataIconButton {
+            glyph: "✕";
+            label: "删除查询参数";
+            enabled: root.interactive;
+            danger: true;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 2);
+            }
+        }
+
+        // 自定义变量：编辑 / 删除。
+        if root.entry.kind == 6 : DesignerDataIconButton {
+            glyph: "✎";
+            label: "编辑变量";
+            enabled: root.interactive;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 1);
+            }
+        }
+
+        if root.entry.kind == 6 : DesignerDataIconButton {
+            glyph: "✕";
+            label: "删除变量";
+            enabled: root.interactive;
+            danger: true;
+            clicked => {
+                root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 2);
+            }
+        }
+
+        // 新增/导入链接行。
+        if root.is-link : DesignerDataLink {
+            horizontal-stretch: 1;
+            text: root.entry.name;
+            enabled: root.interactive;
+            clicked => {
+                root.action(
+                    root.entry.kind,
+                    root.entry.source,
+                    root.entry.dataset,
+                    root.entry.index,
+                    root.entry.kind == 13 ? 7 : 5,
+                );
+            }
+        }
+    }
+}
+
+// 数据面板。
+export component DesignerDataPane inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+    accessible-role: list;
+    accessible-label: "数据";
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: Math.max(group-stack.preferred-height, self.height);
+
+        group-stack := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            padding: 6px;
+            spacing: 2px;
+
+            for group[group-index] in DesignerDataState.groups : VerticalLayout {
+                width: 100%;
+                spacing: 1px;
+
+                // 分组头：折叠箭头 + 标题 + 计数。
+                group-header := Rectangle {
+                    height: 26px;
+                    border-radius: Theme.designer-radius-sm;
+                    background: header-touch.has-hover ? Theme.surface : transparent;
+                    border-width: header-scope.has-focus ? 2px : 0px;
+                    border-color: Theme.primary;
+                    accessible-role: list-item;
+                    accessible-label: group.title + " " + group.count + " 项";
+                    accessible-expanded: group.expanded;
+                    accessible-action-default => {
+                        DesignerDataState.toggle-group(group-index);
+                    }
+                    forward-focus: header-scope;
+
+                    header-scope := FocusScope {
+                        width: 0;
+                        height: 0;
+                        key-pressed(ev) => {
+                            if (ev.text == Key.Return || ev.text == Key.Space) {
+                                DesignerDataState.toggle-group(group-index);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    Text {
+                        x: 4px;
+                        width: 14px;
+                        height: parent.height;
+                        text: group.expanded ? "▾" : "▸";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        x: 20px;
+                        width: parent.width - 56px;
+                        height: parent.height;
+                        text: group.title;
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        x: parent.width - 34px;
+                        width: 28px;
+                        height: parent.height;
+                        text: "\{group.count}";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    header-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            header-scope.focus();
+                            DesignerDataState.toggle-group(group-index);
+                        }
+                    }
+                }
+
+                // 可见数据行：按分组过滤（折叠分组不产生行）。
+                if group.expanded : VerticalLayout {
+                    width: 100%;
+                    spacing: 1px;
+
+                    for row in DesignerDataState.rows : DesignerDataRowView {
+                        visible: row.group == group-index;
+                        entry: row;
+                        interactive: !DesignerDataState.view-mode;
+
+                        action(kind, source, dataset, index, action-code) => {
+                            DesignerDataState.row-action(kind, source, dataset, index, action-code);
+                        }
+                        activated(kind, source, dataset, index, calc) => {
+                            DesignerDataState.row-activated(kind, source, dataset, index, calc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,486 @@
+// 设计器图层面板：固定纸张头行（折叠/展开、纸张不可经图层树选中）与组件倒序行（顶层在上）。
+// 行结构 [类型图标][名称(类型名)][眼睛][编辑]：单击行选中组件、双击或编辑按钮进入行内改名
+// （Enter/失焦提交、Esc 取消），眼睛按钮按 needPrint 现状切换（空值语义为 Y）。
+// 拖拽重排使用指针事件按固定行高换算倒序视图位次，拖动时绘制 2px 插入线；释放后由 Rust
+// 换算正序索引并在一次撤销事务内落位，选中集随组件同步。
+// 视图只渲染 DesignerLayerState 行模型并回发动作；业务判定、文本回退与撤销事务在 Rust。
+
+import { Theme } from "../theme.slint";
+import { Input } from "input.slint";
+import { DesignerPaneState } from "designer_state.slint";
+
+// 图层组件行：纸张头行之外的组件行模型。
+export struct DesignerLayerItem {
+    // 组件在文档 models 中的下标。
+    index: int,
+    // 行显示名（标题 → 类型名 → 「组件」）。
+    label: string,
+    // 中文类型名。
+    kind: string,
+    // 类型图标（单字符）。
+    glyph: string,
+    // 是否参与打印。
+    printable: bool,
+    // 是否选中。
+    selected: bool,
+    // 是否选中焦点。
+    focused: bool,
+}
+
+// 图层面板共享状态与动作回调。
+export global DesignerLayerState {
+    // 纸张头标题：纸张 W×Hmm · N 个组件。
+    in-out property <string> paper-title;
+    // 组件行是否折叠。
+    in-out property <bool> collapsed: false;
+    // 组件行（倒序，顶层在上）。
+    in-out property <[DesignerLayerItem]> items;
+
+    // 纸张头行点击（折叠/展开）。
+    callback toggle-collapsed();
+    // 点击组件行选中（组件下标）。
+    callback layer-selected(int);
+    // 眼睛按钮切换可打印（组件下标）。
+    callback layer-eye-toggled(int);
+    // 行内改名提交（组件下标、新标题）。
+    callback layer-renamed(int, string);
+    // 拖拽重排落位（源倒序位次、目标倒序位次、是否落在目标下沿）。
+    callback layer-reordered(int, int, bool);
+}
+
+// 图层组件行：选中/眼睛/行内改名/拖拽重排。
+component DesignerLayerRowView inherits Rectangle {
+    // 行模型。
+    in property <DesignerLayerItem> entry;
+    // 行在倒序列表中的位次（0=最顶层）。
+    in property <int> position;
+    // 当前是否允许交互（VIEW 模式禁用）。
+    in property <bool> interactive: true;
+
+    // 点击行选中组件（组件下标）。
+    callback selected(int);
+    // 点击眼睛切换打印（组件下标）。
+    callback eye-toggled(int);
+    // 改名提交（组件下标、新标题）。
+    callback renamed(int, string);
+    // 拖拽移动（源位次、内容坐标 y、是否已越过拖动阈值）。
+    callback drag-moved(int, length, bool);
+    // 拖拽释放（源位次、内容坐标 y）。
+    callback drag-released(int, length);
+    // 拖拽取消。
+    callback drag-cancelled();
+
+    // 是否处于行内改名。
+    property <bool> editing: false;
+    // 改名草稿文本。
+    property <string> draft: root.entry.label;
+    // 拖拽源位次（-1 空闲）。
+    property <int> drag-source: -1;
+    // 按下时的内容坐标 y。
+    property <length> drag-start-y: 0px;
+    // 是否已越过拖动阈值。
+    property <bool> dragging: false;
+    // 行高等距：28px 行 + 1px 间距。
+    property <length> pitch: 29px;
+
+    changed entry => {
+        if (!root.editing) {
+            root.draft = root.entry.label;
+        }
+    }
+
+    // 进入行内改名（同一时间仅允许一行编辑，输入框创建后立即取得焦点）。
+    function begin-edit() {
+        if (root.interactive && !root.editing) {
+            root.draft = root.entry.label;
+            root.editing = true;
+        }
+    }
+
+    // 提交改名：写回当前草稿（空标题由 Rust 回退类型名）。
+    function commit-rename() {
+        if (root.editing) {
+            root.editing = false;
+            root.renamed(root.entry.index, root.draft);
+        }
+    }
+
+    // 取消改名：丢弃草稿并恢复原显示名。
+    function cancel-rename() {
+        root.editing = false;
+        root.draft = root.entry.label;
+    }
+
+    height: 28px;
+    background: root.entry.selected ? Theme.primary.with-alpha(0.12) : (row-touch.has-hover && root.interactive ? Theme.surface : transparent);
+    border-radius: Theme.designer-radius-md;
+    forward-focus: row-focus;
+    accessible-role: list-item;
+    accessible-label: root.entry.kind == "" ? root.entry.label : root.entry.label + " " + root.entry.kind;
+    accessible-enabled: root.interactive;
+    accessible-item-selected: root.entry.selected;
+    accessible-action-default => {
+        if (root.interactive && !root.editing) {
+            root.selected(root.entry.index);
+        }
+    }
+
+    // 整行指针：单击选中、双击改名、拖拽重排。声明在内容之前，眼睛/编辑按钮优先命中。
+    row-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        enabled: root.interactive && !root.editing;
+        mouse-cursor: pointer;
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.drag-source = root.position;
+                root.drag-start-y = (root.position * 29) * 1px + row-touch.mouse-y;
+                root.dragging = false;
+            } else if (ev.kind == PointerEventKind.move && root.drag-source == root.position) {
+                let y = (root.position * 29) * 1px + row-touch.mouse-y;
+                if (y > root.drag-start-y + 4px || y < root.drag-start-y - 4px) {
+                    root.dragging = true;
+                }
+                if (root.dragging) {
+                    root.drag-moved(root.position, y, true);
+                }
+            } else if (ev.kind == PointerEventKind.up) {
+                if (root.dragging) {
+                    root.drag-released(root.position, (root.position * 29) * 1px + row-touch.mouse-y);
+                } else if (root.interactive) {
+                    row-focus.focus();
+                    root.selected(root.entry.index);
+                }
+                root.drag-source = -1;
+                root.dragging = false;
+            } else if (ev.kind == PointerEventKind.cancel) {
+                root.drag-source = -1;
+                root.dragging = false;
+                root.drag-cancelled();
+            }
+        }
+
+        double-clicked => {
+            root.begin-edit();
+        }
+    }
+
+    // 行焦点停靠点：点击/眼睛操作时将焦点从改名输入移出（触发失焦提交）。
+    row-focus := FocusScope {
+        width: 0;
+        height: 0;
+    }
+
+    HorizontalLayout {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: parent.height - 2px;
+        padding-left: 6px;
+        padding-right: 4px;
+        spacing: 4px;
+        cross-axis-alignment: center;
+
+        // 类型图标。
+        Text {
+            width: 16px;
+            text: root.entry.glyph;
+            color: Theme.muted;
+            font-size: Theme.font-size-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        // 行内改名输入（Enter/失焦提交，Esc 取消）。
+        if root.editing : Rectangle {
+            horizontal-stretch: 1;
+            height: 24px;
+
+            init => {
+                edit-input.take-focus();
+            }
+
+            edit-scope := FocusScope {
+                width: 100%;
+                height: 100%;
+
+                capture-key-pressed(ev) => {
+                    if (ev.text == Key.Escape) {
+                        root.cancel-rename();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                edit-input := Input {
+                    width: 100%;
+                    text <=> root.draft;
+                    label: "组件名称";
+                    focus-changed(focused) => {
+                        DesignerPaneState.text-focus-changed(focused);
+                    }
+                    accepted => {
+                        root.commit-rename();
+                    }
+                    blurred => {
+                        root.commit-rename();
+                    }
+                }
+            }
+        }
+
+        // 显示名 + 类型名。
+        if !root.editing : HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            cross-axis-alignment: center;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.entry.label;
+                color: Theme.text;
+                font-size: Theme.font-size-sm;
+                font-weight: root.entry.focused ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.entry.kind == "" ? "" : "(" + root.entry.kind + ")";
+                color: Theme.muted;
+                font-size: Theme.font-size-sm;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+
+        // 眼睛：切换 needPrint（源图标按钮不参与 Tab 焦点）。
+        eye-button := Rectangle {
+            width: 20px;
+            height: 22px;
+            border-radius: Theme.designer-radius-sm;
+            background: eye-touch.has-hover && root.interactive ? Theme.bg : transparent;
+            accessible-role: button;
+            accessible-label: root.entry.printable ? "点击设为不打印" : "点击设为打印";
+            accessible-enabled: root.interactive;
+            accessible-action-default => {
+                if (root.interactive) {
+                    root.eye-toggled(root.entry.index);
+                }
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.entry.printable ? "◉" : "○";
+                color: root.entry.printable ? Theme.primary : Theme.muted;
+                font-size: Theme.font-size-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            eye-touch := TouchArea {
+                enabled: root.interactive;
+                mouse-cursor: pointer;
+                clicked => {
+                    row-focus.focus();
+                    root.eye-toggled(root.entry.index);
+                }
+            }
+        }
+
+        // 编辑：进入行内改名。
+        edit-button := Rectangle {
+            width: 20px;
+            height: 22px;
+            border-radius: Theme.designer-radius-sm;
+            background: edit-touch.has-hover && root.interactive ? Theme.bg : transparent;
+            accessible-role: button;
+            accessible-label: "重命名";
+            accessible-enabled: root.interactive;
+            accessible-action-default => {
+                root.begin-edit();
+            }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "✎";
+                color: Theme.muted;
+                font-size: Theme.font-size-sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            edit-touch := TouchArea {
+                enabled: root.interactive;
+                mouse-cursor: pointer;
+                clicked => {
+                    row-focus.focus();
+                    root.begin-edit();
+                }
+            }
+        }
+    }
+}
+
+// 图层面板。
+export component DesignerLayerPane inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+    accessible-role: list;
+    accessible-label: "图层";
+
+    // 拖拽插入线是否可见。
+    property <bool> insert-visible: false;
+    // 插入线 y（含纸张头行高度）。
+    property <length> insert-y: 0px;
+    // 目标倒序位次（-1 无）。
+    property <int> drop-target: -1;
+    // 是否落在目标行下沿。
+    property <bool> drop-below: false;
+    // 行等距：28px 行 + 1px 间距。
+    property <length> pitch: 29px;
+    // 纸张头行高度。
+    property <length> header-height: 28px;
+
+    // 按拖动内容坐标计算目标行与插入线位置。
+    function update-drag(source: int, y: length, dragging: bool) {
+        if (!dragging || DesignerLayerState.items.length == 0) {
+            root.insert-visible = false;
+            return;
+        }
+        let raw = Math.floor((y / 1px) / 29);
+        let target = Math.min(Math.max(raw, 0), DesignerLayerState.items.length - 1);
+        root.drop-target = target;
+        root.drop-below = y - target * root.pitch > 14px;
+        root.insert-visible = true;
+        root.insert-y = root.header-height + target * root.pitch + (root.drop-below ? root.pitch : 0px) - 1px;
+    }
+
+    // 释放拖动：目标有效时回发重排动作并清除插入线。
+    function finish-drag(source: int, y: length) {
+        if (root.drop-target >= 0) {
+            DesignerLayerState.layer-reordered(source, root.drop-target, root.drop-below);
+        }
+        root.reset-drag();
+    }
+
+    // 清除拖拽状态。
+    function reset-drag() {
+        root.insert-visible = false;
+        root.drop-target = -1;
+        root.drop-below = false;
+    }
+
+    VerticalLayout {
+        spacing: 0;
+
+        // 纸张头行：点击折叠/展开，不参与选中（对齐源图层树）。
+        paper-header := Rectangle {
+            height: root.header-height;
+            background: paper-touch.has-hover ? Theme.surface : transparent;
+            accessible-role: button;
+            accessible-label: DesignerLayerState.paper-title;
+            accessible-action-default => {
+                DesignerLayerState.toggle-collapsed();
+            }
+
+            Text {
+                x: 6px;
+                y: 0;
+                width: 14px;
+                height: parent.height;
+                text: DesignerLayerState.collapsed ? "▸" : "▾";
+                color: Theme.muted;
+                font-size: Theme.font-size-sm;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Text {
+                x: 22px;
+                y: 0;
+                width: parent.width - 28px;
+                height: parent.height;
+                text: DesignerLayerState.paper-title;
+                color: Theme.text;
+                font-size: Theme.font-size-sm;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            paper-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => {
+                    paper-focus.focus();
+                    DesignerLayerState.toggle-collapsed();
+                }
+            }
+
+            paper-focus := FocusScope {
+                width: 0;
+                height: 0;
+            }
+        }
+
+        if !DesignerLayerState.collapsed : Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: Math.max(row-stack.preferred-height, self.height);
+
+            row-stack := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                spacing: 1px;
+
+                for entry[position] in DesignerLayerState.items : DesignerLayerRowView {
+                    entry: entry;
+                    position: position;
+                    interactive: DesignerPaneState.editable;
+
+                    selected(index) => {
+                        DesignerLayerState.layer-selected(index);
+                    }
+                    eye-toggled(index) => {
+                        DesignerLayerState.layer-eye-toggled(index);
+                    }
+                    renamed(index, text) => {
+                        DesignerLayerState.layer-renamed(index, text);
+                    }
+                    drag-moved(source, y, dragging) => {
+                        root.update-drag(source, y, dragging);
+                    }
+                    drag-released(source, y) => {
+                        root.finish-drag(source, y);
+                    }
+                    drag-cancelled => {
+                        root.reset-drag();
+                    }
+                }
+            }
+        }
+    }
+
+    // 2px 主题色插入线（拖拽落点提示）。
+    if root.insert-visible : Rectangle {
+        x: 4px;
+        y: root.insert-y;
+        width: parent.width - 8px;
+        height: 2px;
+        background: Theme.primary;
+        accessible-role: none;
+    }
+}

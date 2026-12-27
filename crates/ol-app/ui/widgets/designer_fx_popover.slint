@@ -1,0 +1,194 @@
+// fx 字段浮层：搜索框（实时过滤标识/显示名）+ 分组字段列表。
+// 分组顺序固定为普通字段 → 计算字段 → 自定义变量 → 系统变量；行点击回发标识，
+// 由 Rust 在属性编辑器光标处插入 `$P{id}` 并立即写回模型。
+// 浮层覆盖设计器页面并吞掉遮罩点击；Esc 或「关闭」按钮收起，搜索框打开即取得焦点。
+
+import { Theme } from "../theme.slint";
+import { Input } from "input.slint";
+import { DesignerPaneState } from "designer_state.slint";
+import { Button } from "button.slint";
+
+// fx 浮层字段行。
+export struct DesignerFxRow {
+    // 分组下标。
+    group: int,
+    // `$P{id}` 标识。
+    id: string,
+    // 显示名。
+    name: string,
+}
+
+// fx 浮层共享状态与回调。
+export global DesignerFxState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 搜索关键字（实时过滤）。
+    in-out property <string> search;
+    // 分组标题（固定四组）。
+    in-out property <[string]> groups;
+    // 过滤后的字段行。
+    in-out property <[DesignerFxRow]> rows;
+
+    // 搜索关键字变化。
+    callback search-changed(string);
+    // 选中字段（标识）。
+    callback picked(string);
+    // 关闭浮层。
+    callback closed();
+}
+
+// fx 字段浮层。
+export component DesignerFxPopover inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.25);
+
+    // 模态遮罩：点击空白处关闭。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            DesignerFxState.closed();
+        }
+    }
+
+    overlay-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                DesignerFxState.closed();
+                return accept;
+            }
+            return reject;
+        }
+
+        card := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 300px;
+            height: 380px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            // 吞掉卡片空白处的点击。
+            TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            VerticalLayout {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                height: parent.height - 24px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "插入字段/变量";
+                        color: Theme.text;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Button {
+                        text: "关闭";
+                        variant: 2;
+                        small: true;
+                        clicked => {
+                            DesignerFxState.closed();
+                        }
+                    }
+                }
+
+                search := Input {
+                    width: 100%;
+                    height: 30px;
+                    text <=> DesignerFxState.search;
+                    placeholder: "搜索字段/变量…";
+                    label: "搜索字段或变量";
+
+                    init => {
+                        search.take-focus();
+                    }
+
+                    focus-changed(focused) => {
+                        DesignerPaneState.text-focus-changed(focused);
+                    }
+
+                    edited(text) => {
+                        DesignerFxState.search-changed(text);
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: Math.max(fx-stack.preferred-height, self.height);
+
+                    fx-stack := VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        spacing: 1px;
+
+                        for group-title[group-index] in DesignerFxState.groups : VerticalLayout {
+                            width: 100%;
+                            spacing: 1px;
+
+                            Text {
+                                height: 22px;
+                                text: group-title;
+                                color: Theme.muted;
+                                font-size: Theme.font-size-sm;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
+
+                            for row in DesignerFxState.rows : Rectangle {
+                                visible: row.group == group-index;
+                                height: 26px;
+                                border-radius: Theme.designer-radius-sm;
+                                background: row-touch.has-hover ? Theme.surface : transparent;
+                                accessible-role: button;
+                                accessible-label: row.id + " " + row.name;
+                                accessible-action-default => {
+                                    DesignerFxState.picked(row.id);
+                                }
+
+                                Text {
+                                    x: 6px;
+                                    width: parent.width - 12px;
+                                    height: parent.height;
+                                    text: row.id + "  " + row.name;
+                                    color: Theme.text;
+                                    font-size: Theme.font-size-sm;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    accessible-role: none;
+                                }
+
+                                row-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        DesignerFxState.picked(row.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

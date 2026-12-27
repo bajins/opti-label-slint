@@ -79,7 +79,7 @@ pub const UNNAMED_DATASET: &str = "未命名数据集";
 pub const DATA_CONTENT_CLASSIFIES: [&str; 5] = ["text", "varText", "barcode", "qrcode", "image"];
 
 /// 数据页分组。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataGroup {
     /// 数据源。
     Sources,

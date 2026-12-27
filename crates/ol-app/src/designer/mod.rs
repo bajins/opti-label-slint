@@ -15,6 +15,7 @@ pub mod datasource;
 pub mod geometry;
 pub mod history;
 pub mod model;
+pub mod panes;
 pub mod password;
 pub mod print_model_util;
 pub mod property;

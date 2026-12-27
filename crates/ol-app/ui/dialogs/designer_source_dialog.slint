@@ -1,0 +1,443 @@
+// 数据源编辑弹窗：数据库 / Excel / JSON URL 三类数据源的新增与编辑。
+// 类型下拉切换字段组；密码以明文回填、提交时由 Rust 混淆落库；「测试连接」在后台执行，
+// 测试期间禁用按钮并展示「测试中…」，结果（成功/业务失败/10s 超时）由 Rust 回填。
+// 表单使用 FormDialogFrame；Tab 在输入控件与框架按钮间循环，Esc=取消、Enter=确认。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { Button } from "../widgets/button.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 数据源弹窗共享状态与回调。
+export global DesignerSourceDialogState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 标题（新增/编辑数据源）。
+    in-out property <string> title;
+    // 名称。
+    in-out property <string> name;
+    // 类型下标：0 数据库、1 Excel、2 JSON URL。
+    in-out property <int> type-index: 0;
+    // JDBC URL（数据库）。
+    in-out property <string> jdbc-url;
+    // 数据库用户名。
+    in-out property <string> username;
+    // 数据库密码（明文回填，提交时混淆）。
+    in-out property <string> password;
+    // Excel 文件绝对路径。
+    in-out property <string> excel-path;
+    // JSON URL。
+    in-out property <string> json-url;
+    // 连接测试状态：0 空闲、1 测试中、2 成功、3 失败。
+    in-out property <int> test-state: 0;
+    // 连接测试结果文本。
+    in-out property <string> test-text;
+    // 是否正在测试连接。
+    in-out property <bool> testing: false;
+    // 校验错误文本。
+    in-out property <string> error-text;
+
+    // 浏览 Excel 文件。
+    callback browse-excel();
+    // 测试连接。
+    callback test-connection();
+    // 提交。
+    callback submit();
+    // 取消。
+    callback cancel();
+}
+
+// 数据源编辑弹窗。
+export component DesignerSourceDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // 类型下拉选项（DTO 常量原样显示，对齐源）。
+    property <[ComboItem]> type-items: [
+        { value: "DATABASE", label: "DATABASE" },
+        { value: "EXCEL", label: "EXCEL" },
+        { value: "JSON_URL", label: "JSON_URL" },
+    ];
+
+    // Tab 焦点循环下标。
+    property <int> focus-index: 0;
+
+    // 按当前类型返回可聚焦控件数量（名称/类型 + 类型字段 + 测试 + 框架按钮）。
+    function focus-count() -> int {
+        if (DesignerSourceDialogState.type-index == 1) {
+            return 7;
+        }
+        if (DesignerSourceDialogState.type-index == 2) {
+            return 6;
+        }
+        return 8;
+    }
+
+    // 把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if (index == 0) {
+            name-input.take-focus();
+            return;
+        }
+        if (index == 1) {
+            type-combo.take-focus();
+            return;
+        }
+        if (DesignerSourceDialogState.type-index == 1) {
+            if (index == 2) {
+                excel-path-input.take-focus();
+                return;
+            }
+            if (index == 3) {
+                browse-button.take-focus();
+                return;
+            }
+            if (index == 4) {
+                test-button.take-focus();
+                return;
+            }
+            if (index == 5) {
+                frame.focus-item(0);
+                return;
+            }
+            if (index == 6) {
+                frame.focus-item(1);
+                return;
+            }
+            return;
+        }
+        if (DesignerSourceDialogState.type-index == 2) {
+            if (index == 2) {
+                json-url-input.take-focus();
+                return;
+            }
+            if (index == 3) {
+                test-button.take-focus();
+                return;
+            }
+            if (index == 4) {
+                frame.focus-item(0);
+                return;
+            }
+            if (index == 5) {
+                frame.focus-item(1);
+                return;
+            }
+            return;
+        }
+        if (index == 2) {
+            jdbc-url-input.take-focus();
+            return;
+        }
+        if (index == 3) {
+            username-input.take-focus();
+            return;
+        }
+        if (index == 4) {
+            password-input.take-focus();
+            return;
+        }
+        if (index == 5) {
+            test-button.take-focus();
+            return;
+        }
+        if (index == 6) {
+            frame.focus-item(0);
+            return;
+        }
+        if (index == 7) {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际焦点返回控件下标；焦点不在循环控件时为 -1。
+    function focused-item() -> int {
+        if (name-input.has-focus) { return 0; }
+        if (type-combo.has-focus) { return 1; }
+        if (DesignerSourceDialogState.type-index == 1) {
+            if (excel-path-input.has-focus) { return 2; }
+            if (browse-button.has-focus) { return 3; }
+            if (test-button.has-focus) { return 4; }
+        } else if (DesignerSourceDialogState.type-index == 2) {
+            if (json-url-input.has-focus) { return 2; }
+            if (test-button.has-focus) { return 3; }
+        } else {
+            if (jdbc-url-input.has-focus) { return 2; }
+            if (username-input.has-focus) { return 3; }
+            if (password-input.has-focus) { return 4; }
+            if (test-button.has-focus) { return 5; }
+        }
+        if (frame.primary-has-focus) {
+            return root.focus-count() - 2;
+        }
+        if (frame.secondary-has-focus) {
+            return root.focus-count() - 1;
+        }
+        return -1;
+    }
+
+    // Tab/Shift+Tab 首尾循环（点击聚焦后同样以实际焦点为基准）。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let detected = root.focused-item();
+        let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards) {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    init => {
+        frame.take-focus();
+    }
+
+    // 模态遮罩：吞掉点击。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DesignerSourceDialogState.title;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 560px;
+            title: DesignerSourceDialogState.title;
+            error-text: DesignerSourceDialogState.error-text;
+            primary-enabled: !DesignerSourceDialogState.testing;
+
+            confirm => {
+                DesignerSourceDialogState.submit();
+            }
+            cancel => {
+                DesignerSourceDialogState.cancel();
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "名称";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    name-input := Input {
+                        width: 100%;
+                        text <=> DesignerSourceDialogState.name;
+                        placeholder: "如：生产物料库";
+                        label: "数据源名称";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "类型";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    type-combo := ComboBox {
+                        width: 100%;
+                        items: root.type-items;
+                        selected-index <=> DesignerSourceDialogState.type-index;
+                        placeholder: "选择数据源类型";
+                        label: "数据源类型";
+                    }
+                }
+
+                // 数据库字段组（始终实例化，按类型显隐，保证焦点循环可访问控件 id）。
+                VerticalLayout {
+                    visible: DesignerSourceDialogState.type-index == 0;
+                    width: 100%;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "JDBC URL";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        jdbc-url-input := Input {
+                            width: 100%;
+                            text <=> DesignerSourceDialogState.jdbc-url;
+                            placeholder: "jdbc:mysql://host:3306/db";
+                            label: "JDBC URL";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "用户名";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        username-input := Input {
+                            width: 100%;
+                            text <=> DesignerSourceDialogState.username;
+                            placeholder: "数据库用户名";
+                            label: "数据库用户名";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        Text {
+                            text: "密码";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                        }
+
+                        password-input := Input {
+                            width: 100%;
+                            text <=> DesignerSourceDialogState.password;
+                            password: true;
+                            placeholder: "数据库密码";
+                            label: "数据库密码";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+                    }
+                }
+
+                // Excel 字段组：路径 + 浏览。
+                VerticalLayout {
+                    visible: DesignerSourceDialogState.type-index == 1;
+                    width: 100%;
+                    spacing: 4px;
+
+                    Text {
+                        text: "Excel 文件";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        excel-path-input := Input {
+                            horizontal-stretch: 1;
+                            text <=> DesignerSourceDialogState.excel-path;
+                            placeholder: "Excel 文件绝对路径";
+                            label: "Excel 文件路径";
+                            accepted => {
+                                frame.default-action();
+                            }
+                        }
+
+                        browse-button := Button {
+                            text: "浏览";
+                            variant: 2;
+                            clicked => {
+                                DesignerSourceDialogState.browse-excel();
+                            }
+                        }
+                    }
+                }
+
+                // JSON URL 字段组。
+                VerticalLayout {
+                    visible: DesignerSourceDialogState.type-index == 2;
+                    spacing: 4px;
+
+                    Text {
+                        text: "JSON URL";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    json-url-input := Input {
+                        width: 100%;
+                        text <=> DesignerSourceDialogState.json-url;
+                        placeholder: "https://example.com/data.json";
+                        label: "JSON URL";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                // 连接测试：按钮 + 内联结果。
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "连接测试";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        test-button := Button {
+                            text: "测试连接";
+                            variant: 2;
+                            small: true;
+                            enabled: !DesignerSourceDialogState.testing;
+                            clicked => {
+                                DesignerSourceDialogState.test-connection();
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: DesignerSourceDialogState.test-text;
+                            color: DesignerSourceDialogState.test-state == 2
+                                ? Theme.success
+                                : (DesignerSourceDialogState.test-state == 3 ? Theme.danger : Theme.muted);
+                            font-size: Theme.font-size-sm;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

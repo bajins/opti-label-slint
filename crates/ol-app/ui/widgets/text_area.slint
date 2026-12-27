@@ -11,15 +11,33 @@ export component TextArea inherits Rectangle {
     in property <bool> enabled: true;
     // 只读态：仍可聚焦与选择文本，但禁止编辑。
     in property <bool> read-only: false;
+    // 是否吞掉 Esc（设计器面板内编辑文本时避免冒泡清除画布选中）。
+    in property <bool> swallow-escape: false;
     // 可见行数，用于估算控件高度。
     in property <int> rows: 2;
     // 回车提交语义：为 true 时 Enter 触发 accepted 并阻止插入换行；默认 false 保持换行。
     in property <bool> submit-on-enter: false;
     // 当前键盘焦点是否位于多行输入框（供弹窗焦点循环按实际焦点计算下一项）。
     out property <bool> has-focus: input.has-focus;
+    // 光标字节位置（供 fx 浮层在光标处插入字段引用）。
+    out property <int> cursor-position: input.cursor-position-byte-offset;
 
     // 回车提交（仅在 submit-on-enter 为 true 时触发）。
     callback accepted();
+    // 输入框失去键盘焦点时触发，供属性多行编辑器失焦提交使用。
+    callback blurred();
+    // 键盘焦点变化（true 获得、false 失去），供设计器暂停快捷键。
+    callback focus-changed(bool);
+
+    // 焦点镜像：仅在输入框由聚焦转为失焦时通知外部。
+    property <bool> focused: input.has-focus;
+
+    changed focused => {
+        root.focus-changed(root.focused);
+        if (!root.focused) {
+            root.blurred();
+        }
+    }
 
     // 把键盘焦点移动到内部多行输入框。
     public function take-focus() {
@@ -60,6 +78,9 @@ export component TextArea inherits Rectangle {
             key-pressed(event) => {
                 if root.submit-on-enter && event.text == Key.Return {
                     root.accepted();
+                    return accept;
+                }
+                if (root.swallow-escape && event.text == Key.Escape) {
                     return accept;
                 }
                 return reject;

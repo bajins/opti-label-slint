@@ -158,6 +158,8 @@ export global DesignerPaneState {
     callback canvas-resized(length, length);
     // 键盘事件：按键编码（0 未映射）、Ctrl、Shift、Alt、文本输入是否聚焦；返回是否消费。
     callback canvas-key(int, bool, bool, bool, bool) -> bool;
+    // 设计器内文本输入焦点计数变化（Rust 维护计数并写入 text-input-focused）。
+    callback text-focus-changed(bool);
     // 状态栏缩放按钮。
     callback zoom-in-clicked();
     callback zoom-out-clicked();

@@ -1,0 +1,343 @@
+// 数据集编辑弹窗：基础信息（名称/查询）+ 字段与计算字段草稿管理。
+// 字段在弹窗内以草稿列表增删改（不直接改文档），提交时由 Rust 校验并整体写回数据集；
+// 字段编辑复用字段弹窗，重名校验排除正在编辑的字段自身。查询字段标签按数据源类型切换
+// （SQL 语句/工作表/JSON 路径）。Esc=取消、Enter=确认，Tab 在输入与按钮间循环。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { TextArea } from "../widgets/text_area.slint";
+import { Button } from "../widgets/button.slint";
+
+// 数据集弹窗字段草稿行。
+export struct DesignerDraftFieldRow {
+    // 字段在对应列表中的下标。
+    index: int,
+    // 是否计算字段。
+    calc: bool,
+    // 字段标识。
+    id: string,
+    // 显示名称。
+    name: string,
+}
+
+// 数据集弹窗共享状态与回调。
+export global DesignerDatasetDialogState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 标题（新增/编辑数据集）。
+    in-out property <string> title;
+    // 数据集名称。
+    in-out property <string> name;
+    // 查询语句/工作表/JSON 路径。
+    in-out property <string> query;
+    // 查询字段标签。
+    in-out property <string> query-label;
+    // 查询输入提示。
+    in-out property <string> query-prompt;
+    // 字段草稿行（普通字段在前、计算字段在后）。
+    in-out property <[DesignerDraftFieldRow]> rows;
+    // 校验错误文本。
+    in-out property <string> error-text;
+
+    // 新增字段（calc 为是否计算字段）。
+    callback add-field(bool);
+    // 编辑草稿字段（下标、calc）。
+    callback edit-field(int, bool);
+    // 删除草稿字段（下标、calc）。
+    callback delete-field(int, bool);
+    // 提交。
+    callback submit();
+    // 取消。
+    callback cancel();
+}
+
+// 草稿字段行内图标按钮。
+component DesignerDraftIconButton inherits Rectangle {
+    // 图标字符。
+    in property <string> glyph;
+    // 读屏含义。
+    in property <string> label;
+    // 是否危险动作。
+    in property <bool> danger: false;
+
+    // 点击。
+    callback clicked();
+
+    width: 18px;
+    height: 18px;
+    border-radius: Theme.designer-radius-sm;
+    background: touch.has-hover ? Theme.bg : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.glyph;
+        color: root.danger ? Theme.danger : Theme.muted;
+        font-size: Theme.font-size-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 数据集编辑弹窗。
+export component DesignerDatasetDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // Tab 焦点循环下标。
+    property <int> focus-index: 0;
+
+    // 可聚焦控件：名称/查询/新增字段/新增计算字段 + 框架按钮。
+    function focus-count() -> int {
+        return 6;
+    }
+
+    // 把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if (index == 0) {
+            name-input.take-focus();
+            return;
+        }
+        if (index == 1) {
+            query-input.take-focus();
+            return;
+        }
+        if (index == 2) {
+            add-field-button.take-focus();
+            return;
+        }
+        if (index == 3) {
+            add-calc-button.take-focus();
+            return;
+        }
+        if (index == 4) {
+            frame.focus-item(0);
+            return;
+        }
+        if (index == 5) {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际焦点返回控件下标。
+    function focused-item() -> int {
+        if (name-input.has-focus) { return 0; }
+        if (query-input.has-focus) { return 1; }
+        if (add-field-button.has-focus) { return 2; }
+        if (add-calc-button.has-focus) { return 3; }
+        if (frame.primary-has-focus) { return 4; }
+        if (frame.secondary-has-focus) { return 5; }
+        return -1;
+    }
+
+    // Tab/Shift+Tab 首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let detected = root.focused-item();
+        let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards) {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    init => {
+        frame.take-focus();
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DesignerDatasetDialogState.title;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 620px;
+            title: DesignerDatasetDialogState.title;
+            error-text: DesignerDatasetDialogState.error-text;
+
+            confirm => {
+                DesignerDatasetDialogState.submit();
+            }
+            cancel => {
+                DesignerDatasetDialogState.cancel();
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "名称";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    name-input := Input {
+                        width: 100%;
+                        text <=> DesignerDatasetDialogState.name;
+                        placeholder: "如：物料表";
+                        label: "数据集名称";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: DesignerDatasetDialogState.query-label;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    query-input := TextArea {
+                        width: 100%;
+                        rows: 4;
+                        text <=> DesignerDatasetDialogState.query;
+                        placeholder: DesignerDatasetDialogState.query-prompt;
+                        label: DesignerDatasetDialogState.query-label;
+                    }
+                }
+
+                // 字段与计算字段管理。
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "字段与计算字段";
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    add-field-button := Button {
+                        text: "＋ 字段";
+                        variant: 2;
+                        small: true;
+                        clicked => {
+                            DesignerDatasetDialogState.add-field(false);
+                        }
+                    }
+
+                    add-calc-button := Button {
+                        text: "＋ 计算字段";
+                        variant: 2;
+                        small: true;
+                        clicked => {
+                            DesignerDatasetDialogState.add-field(true);
+                        }
+                    }
+                }
+
+                if DesignerDatasetDialogState.rows.length == 0 : Text {
+                    text: "暂无字段，点击上方按钮添加";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    accessible-role: text;
+                }
+
+                // 草稿字段行：○/ƒ + 标识 + 名称 + 编辑/删除（图标按钮不参与 Tab，对齐源）。
+                for field in DesignerDatasetDialogState.rows : Rectangle {
+                    height: 24px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            width: 14px;
+                            text: field.calc ? "ƒ" : "○";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            text: field.id;
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: field.name;
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        DesignerDraftIconButton {
+                            glyph: "✎";
+                            label: "编辑字段";
+                            clicked => {
+                                DesignerDatasetDialogState.edit-field(field.index, field.calc);
+                            }
+                        }
+
+                        DesignerDraftIconButton {
+                            glyph: "✕";
+                            label: "删除字段";
+                            danger: true;
+                            clicked => {
+                                DesignerDatasetDialogState.delete-field(field.index, field.calc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,231 @@
+// 查询参数编辑弹窗：取数语句中 :param 占位符的取值定义。
+// 标识必须非空且符合字符规则、不与既有参数重名；类型下拉以中文展示六种类型，
+// 提交值仍为英文常量。Esc=取消、Enter=确认。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 查询参数弹窗共享状态与回调。
+export global DesignerQueryParamDialogState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 标题（新增/编辑查询参数）。
+    in-out property <string> title;
+    // 参数标识。
+    in-out property <string> param-id;
+    // 显示名称。
+    in-out property <string> name;
+    // 类型下标（text/number/date/datetime/boolean/dropdown）。
+    in-out property <int> type-index: 0;
+    // 默认值。
+    in-out property <string> default-value;
+    // 校验错误文本。
+    in-out property <string> error-text;
+
+    // 提交。
+    callback submit();
+    // 取消。
+    callback cancel();
+}
+
+// 查询参数编辑弹窗。
+export component DesignerQueryParamDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // 类型下拉选项（值存英文常量，显示中文标签）。
+    property <[ComboItem]> type-items: [
+        { value: "text", label: "文本" },
+        { value: "number", label: "数字" },
+        { value: "date", label: "日期" },
+        { value: "datetime", label: "日期时间" },
+        { value: "boolean", label: "布尔" },
+        { value: "dropdown", label: "下拉框" },
+    ];
+
+    // Tab 焦点循环下标。
+    property <int> focus-index: 0;
+
+    // 可聚焦控件：标识/名称/类型/默认值 + 框架按钮。
+    function focus-count() -> int {
+        return 6;
+    }
+
+    // 把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if (index == 0) {
+            id-input.take-focus();
+            return;
+        }
+        if (index == 1) {
+            name-input.take-focus();
+            return;
+        }
+        if (index == 2) {
+            type-combo.take-focus();
+            return;
+        }
+        if (index == 3) {
+            default-input.take-focus();
+            return;
+        }
+        if (index == 4) {
+            frame.focus-item(0);
+            return;
+        }
+        if (index == 5) {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际焦点返回控件下标。
+    function focused-item() -> int {
+        if (id-input.has-focus) { return 0; }
+        if (name-input.has-focus) { return 1; }
+        if (type-combo.has-focus) { return 2; }
+        if (default-input.has-focus) { return 3; }
+        if (frame.primary-has-focus) { return 4; }
+        if (frame.secondary-has-focus) { return 5; }
+        return -1;
+    }
+
+    // Tab/Shift+Tab 首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let detected = root.focused-item();
+        let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards) {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    init => {
+        frame.take-focus();
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DesignerQueryParamDialogState.title;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 480px;
+            title: DesignerQueryParamDialogState.title;
+            error-text: DesignerQueryParamDialogState.error-text;
+
+            confirm => {
+                DesignerQueryParamDialogState.submit();
+            }
+            cancel => {
+                DesignerQueryParamDialogState.cancel();
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "标识";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    id-input := Input {
+                        width: 100%;
+                        text <=> DesignerQueryParamDialogState.param-id;
+                        placeholder: "字母/数字/下划线/短横线，如 mtrl_code";
+                        label: "参数标识";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "显示名称";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    name-input := Input {
+                        width: 100%;
+                        text <=> DesignerQueryParamDialogState.name;
+                        placeholder: "显示名称，如 物料编码";
+                        label: "参数显示名称";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "类型";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    type-combo := ComboBox {
+                        width: 100%;
+                        items: root.type-items;
+                        selected-index <=> DesignerQueryParamDialogState.type-index;
+                        placeholder: "选择参数类型";
+                        label: "参数类型";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "默认值";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                    }
+
+                    default-input := Input {
+                        width: 100%;
+                        text <=> DesignerQueryParamDialogState.default-value;
+                        placeholder: "可留空";
+                        label: "参数默认值";
+                        accepted => {
+                            frame.default-action();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

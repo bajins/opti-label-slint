@@ -1,0 +1,731 @@
+// 设计器属性面板：搜索框 + 分类折叠（同一时间展开一组）+ 属性行编辑器。
+// 三态（纸张/单选/多选批量）由 Rust `items_for` 派生为行模型；本组件只渲染编辑器形态：
+// 文本/数值输入、下拉（封闭选项弹层、开放词表可编辑）、布尔复选、颜色输入 + 色块、
+// 多行文本、扩展属性 JSON、批量动作执行与图片选择；表达式行附「fx」按钮打开字段浮层，
+// 提交时携带 TextInput 光标字节位置供 Rust 在光标处插入 `$P{id}`。
+// 提交时机为回车或失焦（多行行另提供「应用」按钮）；校验失败由 Rust toast 并回填原值。
+// VIEW 模式整体禁用编辑器并弱化显示。
+
+import { Theme } from "../theme.slint";
+import { Input } from "input.slint";
+import { TextArea } from "text_area.slint";
+import { CheckBox } from "checkbox.slint";
+import { Button } from "button.slint";
+import { DesignerPaneState } from "designer_state.slint";
+
+// 属性分类头行。
+export struct DesignerPropertyGroup {
+    // 分类显示名。
+    title: string,
+    // 可见属性行数。
+    count: int,
+    // 是否展开。
+    expanded: bool,
+}
+
+// 属性下拉选项（扁平行号索引）。
+export struct DesignerPropertyOption {
+    // 所属属性行下标。
+    row: int,
+    // 序列化值。
+    value: string,
+    // 中文显示名。
+    label: string,
+}
+
+// 属性行。
+export struct DesignerPropertyRow {
+    // 分类显示名。
+    group: string,
+    // 稳定属性键。
+    key: string,
+    // 属性显示名。
+    label: string,
+    // 编辑器编码：0 文本、1 数值、2 下拉、3 布尔、4 颜色、5 多行、6 扩展 JSON、7 动作、8 图片。
+    editor: int,
+    // 文本显示值。
+    value: string,
+    // 布尔显示值。
+    checked: bool,
+    // 下拉当前选中项下标（-1 未命中）。
+    selected: int,
+    // 是否可编辑。
+    editable: bool,
+    // 消费说明。
+    description: string,
+    // 是否表达式属性（带 fx 按钮）。
+    expression: bool,
+    // 是否图片文件选择行。
+    image-file: bool,
+    // 颜色色块（非颜色行透明）。
+    swatch: color,
+}
+
+// 属性面板共享状态与动作回调。
+export global DesignerPropertyState {
+    // 分类头行。
+    in-out property <[DesignerPropertyGroup]> groups;
+    // 属性行。
+    in-out property <[DesignerPropertyRow]> rows;
+    // 扁平下拉选项。
+    in-out property <[DesignerPropertyOption]> options;
+    // 搜索关键字（回车/失焦提交过滤）。
+    in-out property <string> search;
+    // VIEW 只读整体禁用。
+    in-out property <bool> view-mode: false;
+
+    // 切换分类展开（分类显示名）。
+    callback toggle-group(string);
+    // 搜索关键字变化（回车/失焦）。
+    callback search-changed(string);
+    // 文本值提交（属性键、输入文本）。
+    callback commit-text(string, string);
+    // 布尔值提交（属性键、勾选状态）。
+    callback commit-bool(string, bool);
+    // 下拉选项提交（属性键、序列化值）。
+    callback commit-combo(string, string);
+    // 打开 fx 浮层（属性键、光标字节位置）。
+    callback open-fx(string, int);
+    // 选择图片（属性键）。
+    callback pick-image(string);
+    // 执行批量动作（属性键）。
+    callback run-action(string);
+}
+
+// 属性行：标签 + 按编辑器形态渲染的控件。
+component DesignerPropertyRowView inherits Rectangle {
+    // 行模型。
+    in property <DesignerPropertyRow> entry;
+    // 行在全局 rows 中的下标（过滤下拉选项）。
+    in property <int> row-index;
+    // 控件是否可用（VIEW 或只读行为 false）。
+    in property <bool> enabled-editor: true;
+
+    // 文本值提交。
+    callback commit-text(string, string);
+    // 布尔值提交。
+    callback commit-bool(string, bool);
+    // 下拉值提交。
+    callback commit-combo(string, string);
+    // 打开 fx 浮层。
+    callback open-fx(string, int);
+    // 选择图片。
+    callback pick-image(string);
+    // 执行批量动作。
+    callback run-action(string);
+
+    // 文本草稿。
+    property <string> draft: root.entry.value;
+    // 布尔草稿。
+    property <bool> bool-draft: root.entry.checked;
+
+    changed entry => {
+        root.draft = root.entry.value;
+        root.bool-draft = root.entry.checked;
+    }
+
+    // 提交文本草稿。
+    function commit-draft() {
+        root.commit-text(root.entry.key, root.draft);
+    }
+
+    // 当前行是否多行编辑器（标签在上、控件在下）。
+    property <bool> multiline: root.entry.editor == 5 || root.entry.editor == 6;
+
+    height: root.entry.editor == 6 ? 112px : (root.entry.editor == 5 ? 86px : 36px);
+    background: transparent;
+
+    // 单行布局：标签 + 编辑器。
+    if !root.multiline : HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        spacing: 4px;
+        cross-axis-alignment: center;
+
+        Text {
+            width: 78px;
+            text: root.entry.label;
+            color: root.enabled-editor ? Theme.text : Theme.muted;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        // 文本/数值/颜色/保留的输入。
+        if root.entry.editor == 0 || root.entry.editor == 1 || root.entry.editor == 4 : Rectangle {
+            horizontal-stretch: 1;
+            height: 32px;
+
+            line-input := Input {
+                width: parent.width - (root.entry.editor == 4 ? 24px : (root.entry.expression ? 30px : 0px));
+                text <=> root.draft;
+                enabled: root.enabled-editor;
+                label: root.entry.label;
+                swallow-escape: true;
+                focus-changed(focused) => {
+                    DesignerPaneState.text-focus-changed(focused);
+                }
+                accepted => {
+                    root.commit-draft();
+                }
+                blurred => {
+                    root.commit-draft();
+                }
+            }
+
+            // 颜色色块。
+            if root.entry.editor == 4 : Rectangle {
+                x: parent.width - 22px;
+                y: (parent.height - 20px) / 2;
+                width: 20px;
+                height: 20px;
+                border-radius: Theme.designer-radius-sm;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: root.entry.swatch;
+                accessible-role: none;
+            }
+
+            // fx 按钮：在光标处插入字段引用并立即写回。
+            if root.entry.expression : Rectangle {
+                x: parent.width - 28px;
+                y: 4px;
+                width: 26px;
+                height: 24px;
+                border-radius: Theme.designer-radius-sm;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: fx-touch.has-hover ? Theme.surface : Theme.bg;
+                accessible-role: button;
+                accessible-label: "插入字段或变量";
+                accessible-enabled: root.enabled-editor;
+                accessible-action-default => {
+                    if (root.enabled-editor) {
+                        root.open-fx(root.entry.key, line-input.cursor-position);
+                    }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "fx";
+                    color: Theme.primary;
+                    font-size: Theme.font-size-sm;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                fx-touch := TouchArea {
+                    enabled: root.enabled-editor;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.open-fx(root.entry.key, line-input.cursor-position);
+                    }
+                }
+            }
+        }
+
+        // 下拉：开放词表用可编辑输入 + 下拉按钮；封闭词表用只读显示 + 弹层。
+        if root.entry.editor == 2 : Rectangle {
+            horizontal-stretch: 1;
+            height: 32px;
+
+            if root.entry.editable : Rectangle {
+                width: 100%;
+                height: 100%;
+
+                combo-input := Input {
+                    width: parent.width - 28px;
+                    text <=> root.draft;
+                    enabled: root.enabled-editor;
+                    label: root.entry.label;
+                    swallow-escape: true;
+                    focus-changed(focused) => {
+                        DesignerPaneState.text-focus-changed(focused);
+                    }
+                    accepted => {
+                        root.commit-draft();
+                    }
+                    blurred => {
+                        root.commit-draft();
+                    }
+                }
+
+                Rectangle {
+                    x: parent.width - 26px;
+                    y: 4px;
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.designer-radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: combo-arrow-touch.has-hover ? Theme.surface : Theme.bg;
+                    accessible-role: button;
+                    accessible-label: "展开候选";
+                    accessible-enabled: root.enabled-editor;
+                    accessible-action-default => {
+                        if (combo-popup.is-open) {
+                            combo-popup.close();
+                        } else {
+                            combo-popup.show();
+                        }
+                    }
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "▾";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    combo-arrow-touch := TouchArea {
+                        enabled: root.enabled-editor;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (combo-popup.is-open) {
+                                combo-popup.close();
+                            } else {
+                                combo-popup.show();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !root.entry.editable : Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Theme.radius-md;
+                border-width: combo-scope.has-focus ? 2px : 1px;
+                border-color: combo-scope.has-focus ? Theme.primary : Theme.border;
+                background: Theme.bg;
+                opacity: root.enabled-editor ? 1 : 0.55;
+                accessible-role: combobox;
+                accessible-label: root.entry.label;
+                accessible-value: root.entry.value;
+                accessible-enabled: root.enabled-editor;
+                accessible-expanded: combo-popup.is-open;
+                accessible-action-expand => {
+                    if (root.enabled-editor) {
+                        if (combo-popup.is-open) {
+                            combo-popup.close();
+                        } else {
+                            combo-popup.show();
+                        }
+                    }
+                }
+
+                Text {
+                    x: 8px;
+                    width: parent.width - 28px;
+                    height: parent.height;
+                    text: root.entry.value;
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+
+                Text {
+                    x: parent.width - 20px;
+                    width: 16px;
+                    height: parent.height;
+                    text: "▾";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                combo-touch := TouchArea {
+                    enabled: root.enabled-editor;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        combo-scope.focus();
+                        if (combo-popup.is-open) {
+                            combo-popup.close();
+                        } else {
+                            combo-popup.show();
+                        }
+                    }
+                }
+
+                combo-scope := FocusScope {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled-editor;
+                    key-pressed(ev) => {
+                        if (ev.text == Key.Return || ev.text == Key.Space) {
+                            if (combo-popup.is-open) {
+                                combo-popup.close();
+                            } else {
+                                combo-popup.show();
+                            }
+                            return accept;
+                        }
+                        if (ev.text == Key.Escape && combo-popup.is-open) {
+                            combo-popup.close();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+
+        // 布尔。
+        if root.entry.editor == 3 : CheckBox {
+            horizontal-stretch: 1;
+            checked: root.bool-draft;
+            enabled: root.enabled-editor;
+            label: root.entry.label;
+            toggled(checked) => {
+                root.bool-draft = checked;
+                root.commit-bool(root.entry.key, checked);
+            }
+        }
+
+        // 批量动作执行。
+        if root.entry.editor == 7 : Button {
+            text: "执行";
+            small: true;
+            enabled: !DesignerPropertyState.view-mode;
+            clicked => {
+                root.run-action(root.entry.key);
+            }
+        }
+
+        // 图片文件选择。
+        if root.entry.editor == 8 : Button {
+            text: "选择图片";
+            small: true;
+            enabled: root.enabled-editor;
+            clicked => {
+                root.pick-image(root.entry.key);
+            }
+        }
+    }
+
+    // 多行布局：标签在上，编辑区在下（失焦或「应用」按钮提交）。
+    if root.multiline : VerticalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        spacing: 2px;
+
+        Text {
+            height: 16px;
+            text: root.entry.label;
+            color: root.enabled-editor ? Theme.text : Theme.muted;
+            font-size: Theme.font-size-sm;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+
+            area-input := TextArea {
+                horizontal-stretch: 1;
+                rows: root.entry.editor == 6 ? 3 : 2;
+                text <=> root.draft;
+                enabled: root.enabled-editor;
+                label: root.entry.label;
+                swallow-escape: true;
+                focus-changed(focused) => {
+                    DesignerPaneState.text-focus-changed(focused);
+                }
+                blurred => {
+                    root.commit-draft();
+                }
+            }
+
+            Button {
+                text: "应用";
+                small: true;
+                tab-focus: true;
+                enabled: root.enabled-editor;
+                clicked => {
+                    root.commit-draft();
+                }
+            }
+        }
+    }
+
+    // 下拉候选弹层：扁平选项按行下标过滤。
+    combo-popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: root.width - 82px;
+        height: 200px;
+        close-policy: close-on-click-outside;
+        forward-focus: popup-scope;
+
+        popup-scope := FocusScope {
+            width: 100%;
+            height: 100%;
+
+            key-pressed(ev) => {
+                if (ev.text == Key.Escape) {
+                    combo-popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: Theme.border;
+                border-radius: Theme.radius-md;
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                Flickable {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    content-width: self.width;
+                    content-height: Math.max(option-stack.preferred-height, self.height);
+
+                    option-stack := VerticalLayout {
+                        width: parent.width;
+                        spacing: 0px;
+
+                        for option[option-index] in DesignerPropertyState.options : Rectangle {
+                            visible: option.row == root.row-index;
+                            height: 28px;
+                            border-radius: Theme.designer-radius-sm;
+                            background: option.value == root.entry.value ? Theme.primary.with-alpha(0.14) : (option-touch.has-hover ? Theme.surface : transparent);
+                            border-width: option-scope.has-focus ? 2px : 0px;
+                            border-color: Theme.primary;
+                            accessible-role: button;
+                            accessible-label: option.label;
+                            accessible-action-default => {
+                                root.commit-combo(root.entry.key, option.value);
+                                combo-popup.close();
+                            }
+                            forward-focus: option-scope;
+
+                            option-scope := FocusScope {
+                                width: 0;
+                                height: 0;
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Return || ev.text == Key.Space) {
+                                        root.commit-combo(root.entry.key, option.value);
+                                        combo-popup.close();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text: option.label;
+                                color: Theme.text;
+                                font-size: Theme.font-size-sm;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+
+                            option-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.commit-combo(root.entry.key, option.value);
+                                    combo-popup.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 属性面板。
+export component DesignerPropertyPane inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Theme.bg;
+    accessible-role: list;
+    accessible-label: "属性";
+
+    // 搜索框：回车/失焦提交关键字（源 400ms 防抖的等价收敛点）。
+    search-input := Input {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: 30px;
+        text <=> DesignerPropertyState.search;
+        placeholder: "搜索属性…";
+        label: "搜索属性";
+        swallow-escape: true;
+        enabled: !DesignerPropertyState.view-mode;
+        accepted => {
+            DesignerPropertyState.search-changed(search-input.text);
+        }
+        blurred => {
+            DesignerPropertyState.search-changed(search-input.text);
+        }
+    }
+
+    // 无匹配行提示。
+    if DesignerPropertyState.rows.length == 0 : Text {
+        x: 8px;
+        y: 44px;
+        width: parent.width - 16px;
+        text: "无匹配属性";
+        color: Theme.muted;
+        font-size: Theme.font-size-sm;
+        horizontal-alignment: center;
+        accessible-role: text;
+    }
+
+    Flickable {
+        x: 0;
+        y: 42px;
+        width: 100%;
+        height: parent.height - 42px;
+        content-width: self.width;
+        content-height: Math.max(group-stack.preferred-height, self.height);
+
+        group-stack := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            padding: 6px;
+            spacing: 4px;
+
+            for group[index] in DesignerPropertyState.groups : VerticalLayout {
+                width: 100%;
+                spacing: 2px;
+
+                // 分类头：折叠/展开（源 Accordion 同时只展开一组）。
+                group-header := Rectangle {
+                    height: 26px;
+                    border-radius: Theme.designer-radius-sm;
+                    background: header-touch.has-hover ? Theme.surface : transparent;
+                    border-width: header-scope.has-focus ? 2px : 0px;
+                    border-color: Theme.primary;
+                    accessible-role: button;
+                    accessible-label: group.title;
+                    accessible-action-default => {
+                        DesignerPropertyState.toggle-group(group.title);
+                    }
+                    forward-focus: header-scope;
+
+                    header-scope := FocusScope {
+                        width: 0;
+                        height: 0;
+                        key-pressed(ev) => {
+                            if (ev.text == Key.Return || ev.text == Key.Space) {
+                                DesignerPropertyState.toggle-group(group.title);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    Text {
+                        x: 4px;
+                        width: 14px;
+                        height: parent.height;
+                        text: group.expanded ? "▾" : "▸";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        x: 20px;
+                        width: parent.width - 52px;
+                        height: parent.height;
+                        text: group.title;
+                        color: Theme.text;
+                        font-size: Theme.font-size-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    Text {
+                        x: parent.width - 30px;
+                        width: 24px;
+                        height: parent.height;
+                        text: "\{group.count}";
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    header-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            header-scope.focus();
+                            DesignerPropertyState.toggle-group(group.title);
+                        }
+                    }
+                }
+
+                // 属性行：按分类过滤（折叠分组不实例化）。
+                if group.expanded : VerticalLayout {
+                    width: 100%;
+                    spacing: 2px;
+
+                    for row[row-index] in DesignerPropertyState.rows : DesignerPropertyRowView {
+                        visible: row.group == group.title;
+                        entry: row;
+                        row-index: row-index;
+                        enabled-editor: !DesignerPropertyState.view-mode && row.editable;
+
+                        commit-text(key, text) => {
+                            DesignerPropertyState.commit-text(key, text);
+                        }
+                        commit-bool(key, checked) => {
+                            DesignerPropertyState.commit-bool(key, checked);
+                        }
+                        commit-combo(key, value) => {
+                            DesignerPropertyState.commit-combo(key, value);
+                        }
+                        open-fx(key, caret) => {
+                            DesignerPropertyState.open-fx(key, caret);
+                        }
+                        pick-image(key) => {
+                            DesignerPropertyState.pick-image(key);
+                        }
+                        run-action(key) => {
+                            DesignerPropertyState.run-action(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

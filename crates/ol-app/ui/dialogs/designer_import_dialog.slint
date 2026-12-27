@@ -1,0 +1,136 @@
+// 批量导入自定义变量弹窗：每行 `标识[,显示名称]`。
+// 非法标识与重名行由 Rust 跳过并在提交后提示导入/拒绝数量；空输入不关闭弹窗。
+// Esc=取消、Enter 在文本区内换行（Ctrl+Enter 不绑定），确认用「确认」按钮或 Tab 聚焦后回车。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { TextArea } from "../widgets/text_area.slint";
+
+// 批量导入弹窗共享状态与回调。
+export global DesignerImportDialogState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 标题。
+    in-out property <string> title: "批量导入变量";
+    // 多行变量文本。
+    in-out property <string> text;
+    // 校验错误文本。
+    in-out property <string> error-text;
+
+    // 提交。
+    callback submit();
+    // 取消。
+    callback cancel();
+}
+
+// 批量导入变量弹窗。
+export component DesignerImportDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // Tab 焦点循环下标：0 文本区、1/2 框架按钮。
+    property <int> focus-index: 0;
+
+    // 可聚焦控件数量。
+    function focus-count() -> int {
+        return 3;
+    }
+
+    // 把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if (index == 0) {
+            text-input.take-focus();
+            return;
+        }
+        if (index == 1) {
+            frame.focus-item(0);
+            return;
+        }
+        if (index == 2) {
+            frame.focus-item(1);
+            return;
+        }
+    }
+
+    // 按实际焦点返回控件下标。
+    function focused-item() -> int {
+        if (text-input.has-focus) { return 0; }
+        if (frame.primary-has-focus) { return 1; }
+        if (frame.secondary-has-focus) { return 2; }
+        return -1;
+    }
+
+    // Tab/Shift+Tab 首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let detected = root.focused-item();
+        let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards) {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    init => {
+        text-input.take-focus();
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DesignerImportDialogState.title;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px;
+            title: DesignerImportDialogState.title;
+            error-text: DesignerImportDialogState.error-text;
+
+            confirm => {
+                DesignerImportDialogState.submit();
+            }
+            cancel => {
+                DesignerImportDialogState.cancel();
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 6px;
+
+                Text {
+                    text: "每行一个：标识[,显示名称]；非法标识与重名行将被拒绝";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+
+                text-input := TextArea {
+                    width: 100%;
+                    rows: 6;
+                    text <=> DesignerImportDialogState.text;
+                    placeholder: "每行一个：标识[,显示名称]，如 batch_no,批次号";
+                    label: "变量导入文本";
+                }
+            }
+        }
+    }
+}

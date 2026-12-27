@@ -14,6 +14,7 @@
 //! 避免把设计器生命周期绑死在独立页面。
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,29 +23,41 @@ use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
 use ol_core::print::context::PdfPrintContext;
-use ol_core::print::model::PrintModel;
+use ol_core::print::model::{PanelDataset, PrintModel};
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::render_preview_with_background;
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
+    Color, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
     VecModel,
 };
 use tracing::warn;
 
 use crate::app::{
-    AppWindow, DesignerFrame, DesignerHandle, DesignerLayerRow, DesignerLine, DesignerPaneState,
-    DesignerTick, DesignerToolItem,
+    AppWindow, DesignerDataGroupRow, DesignerDataRow, DesignerDataState,
+    DesignerDatasetDialogState, DesignerDraftFieldRow, DesignerFieldDialogState, DesignerFrame,
+    DesignerFxRow, DesignerFxState, DesignerHandle, DesignerImportDialogState, DesignerLayerItem,
+    DesignerLayerState, DesignerLine, DesignerPaneState, DesignerPropertyGroup,
+    DesignerPropertyOption, DesignerPropertyRow, DesignerPropertyState,
+    DesignerQueryParamDialogState, DesignerSourceDialogState, DesignerTick, DesignerToolItem,
+    DesignerVariableDialogState,
 };
 use crate::designer::canvas::{
     CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, HANDLE_MARGIN_PX,
     Modifiers,
 };
 use crate::designer::context::{DesignerContext, DesignerMode};
+use crate::designer::data::{self, DataGroup, ImportResult};
+use crate::designer::datasource::{
+    self, DataSourceForm, DatasetForm, FieldForm, QueryParamForm, VariableForm,
+};
 use crate::designer::geometry::RulerTickType;
 use crate::designer::model::{self, DesignerDoc};
+use crate::designer::panes;
+use crate::designer::property::{self, BatchAction};
 use crate::designer::shortcuts::{KeyEvent, ShortcutAction, ShortcutKey, map_shortcut};
 use crate::designer::status;
 use crate::designer::view::{self, CanvasLayout};
+use crate::dialog::MessageSpec;
 use crate::pages::StartupController;
 use crate::toast::ToastKind;
 
@@ -83,6 +96,83 @@ struct PanGesture {
     scroll: (f32, f32),
 }
 
+/// 数据源弹窗会话：编辑目标、数据集草稿与连接测试令牌/看门狗截止时刻。
+struct SourceSession {
+    /// 既有数据源下标（`None` 表示新增）。
+    target: Option<usize>,
+    /// 既有数据源 ID（新增时为 `None`，提交时由表单生成）。
+    id: Option<String>,
+    /// 数据集草稿（弹窗不编辑，原样带回）。
+    datasets: Vec<PanelDataset>,
+    /// 连接测试结果令牌：超时后自增使迟到结果失效。
+    test_token: u64,
+    /// 连接测试看门狗截止时刻。
+    test_deadline: Option<Instant>,
+}
+
+/// 数据集弹窗会话：所属数据源、编辑目标与字段草稿。
+struct DatasetSession {
+    /// 所属数据源下标。
+    source: usize,
+    /// 既有数据集下标（`None` 表示新增）。
+    target: Option<usize>,
+    /// 表单草稿（名称/查询/字段在提交或字段动作前与界面同步）。
+    draft: DatasetForm,
+}
+
+/// 字段弹窗应用目标。
+enum FieldTarget {
+    /// 数据集弹窗内的草稿列表。
+    Draft {
+        /// 是否计算字段。
+        calc: bool,
+        /// 既有草稿字段下标（`None` 表示新增）。
+        index: Option<usize>,
+    },
+    /// 文档内数据集（数据面板「＋ 字段」直达）。
+    Document {
+        /// 数据源下标。
+        source: usize,
+        /// 数据集下标。
+        dataset: usize,
+        /// 是否计算字段。
+        calc: bool,
+        /// 既有字段下标（`None` 表示新增）。
+        index: Option<usize>,
+    },
+}
+
+/// 字段弹窗会话。
+struct FieldSession {
+    /// 应用目标。
+    target: FieldTarget,
+}
+
+/// 设计器对话框会话集合。
+#[derive(Default)]
+struct DialogSessions {
+    /// 数据源弹窗。
+    source: Option<SourceSession>,
+    /// 数据集弹窗。
+    dataset: Option<DatasetSession>,
+    /// 字段弹窗。
+    field: Option<FieldSession>,
+    /// 查询参数弹窗编辑目标（外层 `None` 表示未打开）。
+    query_param: Option<Option<usize>>,
+    /// 自定义变量弹窗编辑目标（外层 `None` 表示未打开）。
+    variable: Option<Option<usize>>,
+    /// 批量导入弹窗。
+    import: bool,
+}
+
+/// fx 浮层插入目标：属性键与光标字节位置。
+struct FxTarget {
+    /// 属性键。
+    key: String,
+    /// 光标字节位置。
+    caret: usize,
+}
+
 /// 设计器控制器：单一设计器实例的 UI 桥与后台渲染调度。
 #[allow(dead_code, reason = "保存/放弃/模式切换状态机在打印模板详情任务调用")]
 pub struct DesignerController {
@@ -96,6 +186,30 @@ pub struct DesignerController {
     layout: Cell<CanvasLayout>,
     /// 空白首击拖动平移手势。
     pan: RefCell<Option<PanGesture>>,
+    /// 图层面板折叠状态。
+    layer_collapsed: Cell<bool>,
+    /// 图层面板行模型缓存：选中变化时原位更新，保留行组件以支持双击改名与拖拽。
+    layer_model: RefCell<Option<Rc<VecModel<DesignerLayerItem>>>>,
+    /// 属性搜索关键字。
+    property_search: RefCell<String>,
+    /// 属性展开分类（空串表示全部收起）。
+    property_expanded: RefCell<Option<String>>,
+    /// 属性分类模型缓存（值提交时原位更新，保留行组件与输入焦点）。
+    property_groups_model: RefCell<Option<Rc<VecModel<DesignerPropertyGroup>>>>,
+    /// 属性行模型缓存。
+    property_rows_model: RefCell<Option<Rc<VecModel<DesignerPropertyRow>>>>,
+    /// 属性下拉选项模型缓存。
+    property_options_model: RefCell<Option<Rc<VecModel<DesignerPropertyOption>>>>,
+    /// 已折叠的数据分组。
+    collapsed_groups: RefCell<HashSet<DataGroup>>,
+    /// fx 浮层插入目标。
+    fx_target: RefCell<Option<FxTarget>>,
+    /// 对话框会话集合。
+    dialogs: RefCell<DialogSessions>,
+    /// 对话框异步结果令牌发号器。
+    dialog_token: Cell<u64>,
+    /// 设计器内获得焦点的文本输入计数（>0 时快捷键整体让位）。
+    text_focus_count: Cell<i32>,
     /// 最近一次指针位置（视口像素），用于布局变化后刷新坐标文本。
     last_pointer: Cell<Option<(f32, f32)>>,
     /// 设计器是否处于打开（详情可见）状态；关闭后忽略事件与迟到渲染。
@@ -130,6 +244,18 @@ impl DesignerController {
             interaction: RefCell::new(CanvasInteraction::new()),
             layout: Cell::new(CanvasLayout::default()),
             pan: RefCell::new(None),
+            layer_collapsed: Cell::new(false),
+            layer_model: RefCell::new(None),
+            property_search: RefCell::new(String::new()),
+            property_expanded: RefCell::new(None),
+            property_groups_model: RefCell::new(None),
+            property_rows_model: RefCell::new(None),
+            property_options_model: RefCell::new(None),
+            collapsed_groups: RefCell::new(HashSet::new()),
+            fx_target: RefCell::new(None),
+            dialogs: RefCell::new(DialogSessions::default()),
+            dialog_token: Cell::new(0),
+            text_focus_count: Cell::new(0),
             last_pointer: Cell::new(None),
             open: Cell::new(false),
             render_token: Cell::new(0),
@@ -152,6 +278,8 @@ impl DesignerController {
             });
         let weak = Rc::downgrade(&controller);
         controller.with_global(|global| bind_global(global, weak));
+        let weak = Rc::downgrade(&controller);
+        controller.with_window(|window| bind_pane_globals(window, weak));
         controller
     }
 
@@ -172,6 +300,18 @@ impl DesignerController {
         self.interaction.borrow_mut().cancel();
         *self.pan.borrow_mut() = None;
         self.last_pointer.set(None);
+        self.layer_collapsed.set(false);
+        *self.layer_model.borrow_mut() = None;
+        self.property_search.borrow_mut().clear();
+        *self.property_expanded.borrow_mut() = None;
+        *self.property_groups_model.borrow_mut() = None;
+        *self.property_rows_model.borrow_mut() = None;
+        *self.property_options_model.borrow_mut() = None;
+        self.collapsed_groups.borrow_mut().clear();
+        *self.fx_target.borrow_mut() = None;
+        *self.dialogs.borrow_mut() = DialogSessions::default();
+        self.reset_text_focus();
+        self.hide_overlays();
         let viewport = (self.layout.get().viewport_w, self.layout.get().viewport_h);
         self.layout.set(CanvasLayout::new(1.0, viewport));
         self.open.set(true);
@@ -198,6 +338,7 @@ impl DesignerController {
         self.interaction.borrow_mut().cancel();
         *self.pan.borrow_mut() = None;
         self.last_pointer.set(None);
+        self.hide_overlays();
         self.with_global(|global| global.set_canvas_image(Image::default()));
     }
 
@@ -226,6 +367,7 @@ impl DesignerController {
             global.set_editable(!readonly);
             self.sync_overlay(global);
         });
+        self.sync_panels();
     }
 
     /// 判断文档是否存在未保存改动。
@@ -278,6 +420,22 @@ impl DesignerController {
         }
     }
 
+    /// 文本输入焦点计数：获得 +1、失去 -1，>0 时设计器快捷键整体让位。
+    ///
+    /// 形参 `focused`：true 获得焦点、false 失去焦点。
+    fn note_text_focus(&self, focused: bool) {
+        let next = self.text_focus_count.get() + if focused { 1 } else { -1 };
+        let next = next.max(0);
+        self.text_focus_count.set(next);
+        self.with_global(|global| global.set_text_input_focused(next > 0));
+    }
+
+    /// 重置文本输入焦点计数（选中变化/文档切换后焦点已被重建的编辑器清理）。
+    fn reset_text_focus(&self) {
+        self.text_focus_count.set(0);
+        self.with_global(|global| global.set_text_input_focused(false));
+    }
+
     /// 在通知栏展示业务/内部错误。
     ///
     /// 形参 `error`：错误对象。
@@ -292,6 +450,7 @@ impl DesignerController {
         if !self.open.get() {
             return;
         }
+        self.check_connection_timeout();
         let now = self.now_ms();
         let effects = self.interaction.borrow_mut().tick(now);
         if !effects.is_empty() {
@@ -445,6 +604,8 @@ impl DesignerController {
             CanvasPhase::PaperDragging | CanvasPhase::PaperResizing
         ) {
             self.sync_layout_ui();
+            self.sync_layer_pane();
+            self.sync_property_pane();
         }
         self.apply_effects(&effects);
         self.update_pointer(Some((x, y)));
@@ -617,7 +778,7 @@ impl DesignerController {
         alt: bool,
         text_input_focused: bool,
     ) -> bool {
-        if !self.editable() {
+        if !self.editable() || self.dialogs_open() {
             return false;
         }
         let Some(code) = shortcut_key(code) else {
@@ -740,9 +901,11 @@ impl DesignerController {
             self.ctx.borrow_mut().select_model_only(index as usize)
         };
         if changed {
+            *self.property_expanded.borrow_mut() = None;
             self.sync_overlay_ui();
             self.sync_layers_ui();
             self.sync_status_ui();
+            self.sync_property_pane();
         }
     }
 
@@ -751,6 +914,1979 @@ impl DesignerController {
         self.with_global(|global| self.sync_all(global));
         self.request_render();
         self.notify_changed();
+    }
+
+    // ==================== 面板与对话框 ====================
+
+    /// 在窗口存活时访问任意 Slint 全局；窗口已释放时跳过。
+    ///
+    /// 形参 `f`：接收窗口引用的闭包（全局句柄借用窗口，不能跨帧保存）。
+    fn with_window<R>(&self, f: impl FnOnce(&AppWindow) -> R) -> Option<R> {
+        let host = self.host.upgrade()?;
+        let window: AppWindow = host.window.upgrade()?;
+        Some(f(&window))
+    }
+
+    /// 同步三个设计器面板（图层/属性/数据）。
+    fn sync_panels(&self) {
+        self.sync_layer_pane();
+        self.sync_property_pane();
+        self.sync_data_pane();
+    }
+
+    /// 同步图层面板行与纸张头文本。
+    ///
+    /// 行数与组件下标未变时原位更新行数据（保留 Slint 行组件），避免单击选中后重建
+    /// 打断双击改名；结构变化（增删/重排）时替换模型。
+    fn sync_layer_pane(&self) {
+        let (title, items) = {
+            let ctx = self.ctx.borrow();
+            (
+                panes::paper_title(ctx.doc()),
+                panes::layer_items(ctx.doc(), ctx.selection()),
+            )
+        };
+        let data: Vec<DesignerLayerItem> = items
+            .into_iter()
+            .map(|item| DesignerLayerItem {
+                index: item.index as i32,
+                label: item.label.into(),
+                kind: item.kind.into(),
+                glyph: item.glyph.into(),
+                printable: item.printable,
+                selected: item.selected,
+                focused: item.focused,
+            })
+            .collect();
+        self.with_window(|window| {
+            let state = window.global::<DesignerLayerState>();
+            state.set_paper_title(title.into());
+            state.set_collapsed(self.layer_collapsed.get());
+            let mut cache = self.layer_model.borrow_mut();
+            let reusable = cache.as_ref().is_some_and(|model| {
+                model.row_count() == data.len()
+                    && model
+                        .iter()
+                        .zip(data.iter())
+                        .all(|(old, next)| old.index == next.index)
+            });
+            if reusable {
+                if let Some(model) = cache.as_ref() {
+                    for (index, row) in data.into_iter().enumerate() {
+                        model.set_row_data(index, row);
+                    }
+                }
+            } else {
+                let model = Rc::new(VecModel::from(data));
+                state.set_items(ModelRc::new(model.clone()));
+                *cache = Some(model);
+            }
+        });
+    }
+
+    /// 同步属性面板行/分类/下拉选项。
+    fn sync_property_pane(&self) {
+        let keyword = self.property_search.borrow().clone();
+        let expanded = self.property_expanded.borrow().clone();
+        let model = {
+            let ctx = self.ctx.borrow();
+            let groups = property::items_for(ctx.doc(), ctx.selection());
+            panes::build_property_model(&groups, &keyword, expanded.as_deref())
+        };
+        // 记录解析后的展开分类，供下次重建按名恢复；显式全部收起（空串）不被 None 覆盖。
+        {
+            let mut stored = self.property_expanded.borrow_mut();
+            if model.groups.is_empty() {
+                *stored = None;
+            } else if let Some(resolved) = &model.expanded
+                && *stored != Some(resolved.clone())
+            {
+                *stored = Some(resolved.clone());
+            }
+        }
+        let readonly = !self.editable();
+        let keyword_state = keyword.clone();
+        let groups: Vec<DesignerPropertyGroup> = model
+            .groups
+            .iter()
+            .map(|group| DesignerPropertyGroup {
+                title: group.title.clone().into(),
+                count: group.count as i32,
+                expanded: group.expanded,
+            })
+            .collect();
+        let rows: Vec<DesignerPropertyRow> = model
+            .rows
+            .iter()
+            .map(|row| {
+                let [r, g, b, a] = panes::parse_swatch(row.swatch.as_deref());
+                DesignerPropertyRow {
+                    group: row.group.clone().into(),
+                    key: row.key.clone().into(),
+                    label: row.label.clone().into(),
+                    editor: row.editor.code(),
+                    value: row.value.clone().into(),
+                    checked: row.checked,
+                    selected: row.selected,
+                    editable: row.editable,
+                    description: row.description.clone().into(),
+                    expression: row.expression,
+                    image_file: row.image_file,
+                    swatch: Color::from_argb_u8(a, r, g, b),
+                }
+            })
+            .collect();
+        let options: Vec<DesignerPropertyOption> = model
+            .options
+            .iter()
+            .map(|option| DesignerPropertyOption {
+                row: option.row as i32,
+                value: option.value.clone().into(),
+                label: option.label.clone().into(),
+            })
+            .collect();
+        self.with_window(|window| {
+            let state = window.global::<DesignerPropertyState>();
+            state.set_view_mode(readonly);
+            state.set_search(keyword_state.into());
+            // 分类/行/选项结构未变时原位更新，保留编辑器组件与键盘焦点；
+            // 结构变化（选中集切换/搜索过滤）时替换模型。
+            sync_model_cache(
+                &state,
+                &self.property_groups_model,
+                groups,
+                |global, model| {
+                    global.set_groups(ModelRc::new(model));
+                },
+                |old, next| old.title == next.title,
+            );
+            sync_model_cache(
+                &state,
+                &self.property_rows_model,
+                rows,
+                |global, model| {
+                    global.set_rows(ModelRc::new(model));
+                },
+                |old, next| old.group == next.group && old.key == next.key,
+            );
+            sync_model_cache(
+                &state,
+                &self.property_options_model,
+                options,
+                |global, model| {
+                    global.set_options(ModelRc::new(model));
+                },
+                |old, next| old.row == next.row && old.value == next.value,
+            );
+        });
+    }
+
+    /// 属性面板分类展开/收起（同一时间最多一组展开；空串为全部收起）。
+    ///
+    /// 形参 `title`：被点击的分类显示名。
+    fn property_toggle_group(&self, title: &str) {
+        let current = self.property_expanded.borrow().clone();
+        let next = if current.as_deref() == Some(title) {
+            Some(String::new())
+        } else {
+            Some(title.to_owned())
+        };
+        *self.property_expanded.borrow_mut() = next;
+        self.sync_property_pane();
+    }
+
+    /// 属性搜索关键字变化后重建行模型。
+    ///
+    /// 形参 `keyword`：搜索关键字。
+    fn property_search_changed(&self, keyword: &str) {
+        *self.property_search.borrow_mut() = keyword.to_owned();
+        self.sync_property_pane();
+    }
+
+    /// 属性文本提交：成功且有变化时全量刷新；失败 toast 并回填原值。
+    ///
+    /// 形参 `key`：属性键；
+    /// 形参 `text`：输入文本。
+    fn property_commit_text(&self, key: &str, text: &str) {
+        self.commit_property(|ctx| panes::apply_text(ctx, key, text));
+    }
+
+    /// 属性布尔提交。
+    ///
+    /// 形参 `key`：属性键；
+    /// 形参 `checked`：勾选状态。
+    fn property_commit_bool(&self, key: &str, checked: bool) {
+        self.commit_property(|ctx| panes::apply_bool(ctx, key, checked));
+    }
+
+    /// 属性下拉提交（序列化值）。
+    ///
+    /// 形参 `key`：属性键；
+    /// 形参 `value`：序列化值。
+    fn property_commit_combo(&self, key: &str, value: &str) {
+        self.commit_property(|ctx| panes::apply_text(ctx, key, value));
+    }
+
+    /// 以一次属性事务提交并刷新面板。
+    ///
+    /// 形参 `action`：接收上下文并返回文档是否变化的动作。
+    fn commit_property<F>(&self, action: F)
+    where
+        F: FnOnce(&mut DesignerContext) -> Result<bool, AppError>,
+    {
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            action(&mut ctx)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => {
+                self.toast_error(error);
+                // 失败提交保持模型原值：重建行模型回填编辑器显示。
+                self.sync_panels();
+            }
+        }
+    }
+
+    /// 属性批量动作：对齐/等尺寸直接执行；批量删除经危险确认。
+    ///
+    /// 形参 `key`：动作属性键。
+    fn property_run_action(&self, key: &str) {
+        let action = {
+            let ctx = self.ctx.borrow();
+            let groups = property::items_for(ctx.doc(), ctx.selection());
+            panes::batch_action_for(&groups, key)
+        };
+        let Some(action) = action else {
+            return;
+        };
+        if action == BatchAction::DeleteSelected {
+            let count = self.ctx.borrow().selection().models().len();
+            self.confirm_danger(
+                MessageSpec::danger_confirm(
+                    "批量删除",
+                    format!("确定要删除选中的 {count} 个组件吗？"),
+                    "删除",
+                    "此操作不可恢复",
+                ),
+                |ctx| ctx.delete(),
+            );
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::apply_batch_action(&mut ctx, action)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 打开图片选择并在一次事务内写回 base64 与文件名。
+    ///
+    /// 形参 `key`：图片数据属性键。
+    fn property_pick_image(&self, _key: &str) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("选择图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "gif"])
+            .pick_file()
+        else {
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.toast_warning(format!("图片读取失败：{error}"));
+                return;
+            }
+        };
+        use base64::Engine;
+        let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            ctx.apply_image_pick(&base64, &file_name)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 打开 fx 字段浮层并记录插入目标。
+    ///
+    /// 形参 `key`：表达式属性键；
+    /// 形参 `caret`：编辑器光标字节位置。
+    fn open_fx(&self, key: &str, caret: i32) {
+        let keyword = String::new();
+        let rows = {
+            let ctx = self.ctx.borrow();
+            panes::fx_rows(ctx.doc(), &keyword)
+        };
+        let titles = {
+            let ctx = self.ctx.borrow();
+            panes::fx_group_titles(ctx.doc())
+        };
+        *self.fx_target.borrow_mut() = Some(FxTarget {
+            key: key.to_owned(),
+            caret: caret.max(0) as usize,
+        });
+        self.with_window(|window| {
+            let state = window.global::<DesignerFxState>();
+            state.set_visible(true);
+            state.set_search(String::new().into());
+            state.set_groups(ModelRc::new(VecModel::from(
+                titles
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<slint::SharedString>>(),
+            )));
+            state.set_rows(ModelRc::new(VecModel::from(
+                rows.into_iter()
+                    .map(|row| DesignerFxRow {
+                        group: row.group as i32,
+                        id: row.id.into(),
+                        name: row.name.into(),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        });
+    }
+
+    /// fx 浮层搜索：按关键字过滤字段行。
+    ///
+    /// 形参 `keyword`：搜索关键字。
+    fn fx_search_changed(&self, keyword: &str) {
+        let rows = {
+            let ctx = self.ctx.borrow();
+            panes::fx_rows(ctx.doc(), keyword)
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerFxState>();
+            state.set_search(keyword.into());
+            state.set_rows(ModelRc::new(VecModel::from(
+                rows.into_iter()
+                    .map(|row| DesignerFxRow {
+                        group: row.group as i32,
+                        id: row.id.into(),
+                        name: row.name.into(),
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        });
+    }
+
+    /// fx 浮层选中字段：在属性光标处插入并立即写回，关闭浮层。
+    ///
+    /// 形参 `id`：字段/变量标识。
+    fn fx_picked(&self, id: &str) {
+        let target = self.fx_target.borrow_mut().take();
+        self.close_fx();
+        self.reset_text_focus();
+        let Some(target) = target else {
+            return;
+        };
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::insert_fx_into_property(&mut ctx, &target.key, target.caret, id)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 关闭 fx 浮层。
+    fn close_fx(&self) {
+        self.with_window(|window| {
+            window.global::<DesignerFxState>().set_visible(false);
+        });
+    }
+
+    /// 危险确认后执行一次数据/文档动作。
+    ///
+    /// 形参 `spec`：确认弹窗规格；
+    /// 形参 `action`：确认后接收上下文并返回文档是否变化的动作。
+    fn confirm_danger<F>(&self, spec: MessageSpec, action: F)
+    where
+        F: FnOnce(&mut DesignerContext) -> Result<bool, AppError> + 'static,
+    {
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        crate::shell::open_message(
+            &host,
+            spec,
+            Some(Box::new(move |_controller| {
+                let Some(designer) = weak.upgrade() else {
+                    return;
+                };
+                let result = {
+                    let mut ctx = designer.ctx.borrow_mut();
+                    action(&mut ctx)
+                };
+                match result {
+                    Ok(true) => designer.after_document_change(),
+                    Ok(false) => designer.sync_panels(),
+                    Err(error) => designer.toast_error(error),
+                }
+            })),
+        );
+    }
+
+    /// 在通知栏展示警告（业务性拒绝优先使用警告样式）。
+    ///
+    /// 形参 `message`：提示文案。
+    fn toast_warning(&self, message: impl Into<String>) {
+        if let Some(host) = self.host.upgrade() {
+            host.toast(ToastKind::Warning, message);
+        }
+    }
+
+    /// 判断是否有设计器对话框或 fx 浮层打开（打开时快捷键整体让位）。
+    fn dialogs_open(&self) -> bool {
+        if self.fx_target.borrow().is_some() {
+            return true;
+        }
+        let dialogs = self.dialogs.borrow();
+        dialogs.source.is_some()
+            || dialogs.dataset.is_some()
+            || dialogs.field.is_some()
+            || dialogs.query_param.is_some()
+            || dialogs.variable.is_some()
+            || dialogs.import
+    }
+
+    /// 隐藏全部设计器浮层与对话框（不清理会话，供文档重置/关闭复用）。
+    fn hide_overlays(&self) {
+        self.with_window(|window| {
+            window.global::<DesignerFxState>().set_visible(false);
+            window
+                .global::<DesignerSourceDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerDatasetDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerFieldDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerQueryParamDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerVariableDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerImportDialogState>()
+                .set_visible(false);
+        });
+    }
+
+    // ==================== 数据面板 ====================
+
+    /// 同步数据面板分组头与可见行。
+    fn sync_data_pane(&self) {
+        let model = {
+            let ctx = self.ctx.borrow();
+            panes::build_data_model(ctx.doc(), &self.collapsed_groups.borrow())
+        };
+        let readonly = !self.editable();
+        self.with_window(|window| {
+            let state = window.global::<DesignerDataState>();
+            state.set_view_mode(readonly);
+            state.set_groups(ModelRc::new(VecModel::from(
+                model
+                    .groups
+                    .iter()
+                    .map(|group| DesignerDataGroupRow {
+                        title: group.title.clone().into(),
+                        count: group.count as i32,
+                        expanded: group.expanded,
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            state.set_rows(ModelRc::new(VecModel::from(
+                model
+                    .rows
+                    .iter()
+                    .map(|row| DesignerDataRow {
+                        group: row.group as i32,
+                        kind: row.kind.code(),
+                        source: row.source,
+                        dataset: row.dataset,
+                        index: row.index,
+                        calc: row.calc,
+                        id: row.id.clone().into(),
+                        name: row.name.clone().into(),
+                        badge: row.badge.clone().into(),
+                        first: row.first,
+                        last: row.last,
+                        insertable: row.insertable,
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+        });
+    }
+
+    /// 折叠/展开数据分组。
+    ///
+    /// 形参 `index`：分组下标（[`DataGroup::ORDER`] 序）。
+    fn data_group_toggled(&self, index: i32) {
+        let Some(group) = DataGroup::ORDER.get(index.max(0) as usize) else {
+            return;
+        };
+        let mut collapsed = self.collapsed_groups.borrow_mut();
+        if collapsed.contains(group) {
+            collapsed.remove(group);
+        } else {
+            collapsed.insert(*group);
+        }
+        drop(collapsed);
+        self.sync_data_pane();
+    }
+
+    /// 数据行内动作分派。
+    ///
+    /// 形参 `kind`：行种类编码；
+    /// 形参 `source`：数据源下标（无关为 -1）；
+    /// 形参 `dataset`：数据集下标（无关为 -1）；
+    /// 形参 `index`：字段/参数/变量下标（无关为 -1）；
+    /// 形参 `action`：动作编码（打开/删除/上移/下移/新增/插入/导入）。
+    fn data_row_action(&self, kind: i32, source: i32, dataset: i32, index: i32, action: i32) {
+        if !self.editable() {
+            return;
+        }
+        let kind = kind.max(0);
+        if action == panes::DATA_ACTION_OPEN {
+            match kind {
+                k if k == panes::DataRowKind::Source.code() => {
+                    self.open_source_dialog(Some(source.max(0) as usize));
+                }
+                k if k == panes::DataRowKind::Dataset.code() => {
+                    self.open_dataset_dialog(source.max(0) as usize, Some(dataset.max(0) as usize));
+                }
+                k if k == panes::DataRowKind::QueryParam.code() => {
+                    self.open_query_param_dialog(Some(index.max(0) as usize));
+                }
+                k if k == panes::DataRowKind::Variable.code() => {
+                    self.open_variable_dialog(Some(index.max(0) as usize));
+                }
+                _ => {}
+            }
+            return;
+        }
+        if action == panes::DATA_ACTION_DELETE {
+            match kind {
+                k if k == panes::DataRowKind::Source.code() => {
+                    self.confirm_delete_source(source.max(0) as usize);
+                }
+                k if k == panes::DataRowKind::Dataset.code() => {
+                    self.confirm_delete_dataset(source.max(0) as usize, dataset.max(0) as usize);
+                }
+                k if k == panes::DataRowKind::QueryParam.code() => {
+                    self.confirm_delete_query_param(index.max(0) as usize);
+                }
+                k if k == panes::DataRowKind::Variable.code() => {
+                    self.confirm_delete_variable(index.max(0) as usize);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if action == panes::DATA_ACTION_UP || action == panes::DATA_ACTION_DOWN {
+            let delta = if action == panes::DATA_ACTION_UP {
+                -1
+            } else {
+                1
+            };
+            let result = {
+                let mut ctx = self.ctx.borrow_mut();
+                panes::move_query_param_action(&mut ctx, index.max(0) as usize, delta)
+            };
+            match result {
+                Ok(true) => self.after_document_change(),
+                Ok(false) => self.sync_panels(),
+                Err(error) => self.toast_error(error),
+            }
+            return;
+        }
+        if action == panes::DATA_ACTION_ADD {
+            match kind {
+                k if k == panes::DataRowKind::SourceCaption.code()
+                    || k == panes::DataRowKind::AddDataset.code() =>
+                {
+                    self.open_dataset_dialog(source.max(0) as usize, None);
+                }
+                k if k == panes::DataRowKind::FieldAdd.code() => {
+                    self.open_field_dialog_document(
+                        source.max(0) as usize,
+                        dataset.max(0) as usize,
+                        index.max(0) == 1,
+                        None,
+                    );
+                }
+                k if k == panes::DataRowKind::AddSource.code() => {
+                    self.open_source_dialog(None);
+                }
+                k if k == panes::DataRowKind::AddQueryParam.code() => {
+                    self.open_query_param_dialog(None);
+                }
+                k if k == panes::DataRowKind::AddVariable.code() => {
+                    self.open_variable_dialog(None);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if action == panes::DATA_ACTION_IMPORT {
+            self.open_import_dialog();
+        }
+    }
+
+    /// 双击数据行插入字段引用。
+    ///
+    /// 形参 `kind`：行种类编码；
+    /// 形参 `source`：数据源下标；
+    /// 形参 `dataset`：数据集下标；
+    /// 形参 `index`：字段/参数/变量下标；
+    /// 形参 `calc`：是否计算字段。
+    fn data_row_activated(&self, kind: i32, source: i32, dataset: i32, index: i32, calc: bool) {
+        if !self.editable() {
+            return;
+        }
+        let id = {
+            let ctx = self.ctx.borrow();
+            match kind.max(0) {
+                k if k == panes::DataRowKind::Field.code() => ctx
+                    .doc()
+                    .panel
+                    .datasource_list
+                    .as_deref()
+                    .and_then(|sources| sources.get(source.max(0) as usize))
+                    .and_then(|source| source.datasets.get(dataset.max(0) as usize))
+                    .and_then(|dataset| {
+                        let list = if calc {
+                            &dataset.calc_fields
+                        } else {
+                            &dataset.fields
+                        };
+                        list.get(index.max(0) as usize)
+                    })
+                    .and_then(|field| field.id.clone()),
+                k if k == panes::DataRowKind::Variable.code() => ctx
+                    .doc()
+                    .panel
+                    .model_parameter_list
+                    .as_deref()
+                    .and_then(|variables| variables.get(index.max(0) as usize))
+                    .and_then(|variable| variable.id.clone()),
+                k if k == panes::DataRowKind::System.code() => data::SYSTEM_VARIABLES
+                    .get(index.max(0) as usize)
+                    .map(|(id, _)| (*id).to_owned()),
+                _ => None,
+            }
+        };
+        let Some(id) = id else {
+            return;
+        };
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::insert_field_reference_action(&mut ctx, &id)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => self.toast_warning(error.to_string()),
+        }
+    }
+
+    /// 删除数据源确认（其下数据集与字段一并删除）。
+    ///
+    /// 形参 `index`：数据源下标。
+    fn confirm_delete_source(&self, index: usize) {
+        let Some(name) = self
+            .ctx
+            .borrow()
+            .doc()
+            .panel
+            .datasource_list
+            .as_deref()
+            .and_then(|sources| sources.get(index))
+            .map(|source| {
+                if java_is_blank(source.name.as_deref().unwrap_or_default()) {
+                    data::UNNAMED_SOURCE.to_owned()
+                } else {
+                    source.name.clone().unwrap_or_default()
+                }
+            })
+        else {
+            return;
+        };
+        self.confirm_danger(
+            MessageSpec::danger_confirm(
+                "删除数据源",
+                format!("确定删除数据源「{name}」？其下数据集与字段将一并删除。"),
+                "删除",
+                "此操作不可恢复",
+            ),
+            move |ctx| panes::delete_source(ctx, index),
+        );
+    }
+
+    /// 删除数据集确认。
+    ///
+    /// 形参 `source`：数据源下标；
+    /// 形参 `dataset`：数据集下标。
+    fn confirm_delete_dataset(&self, source: usize, dataset: usize) {
+        let Some(name) = self
+            .ctx
+            .borrow()
+            .doc()
+            .panel
+            .datasource_list
+            .as_deref()
+            .and_then(|sources| sources.get(source))
+            .and_then(|source| source.datasets.get(dataset))
+            .map(|dataset| {
+                if java_is_blank(dataset.name.as_deref().unwrap_or_default()) {
+                    data::UNNAMED_DATASET.to_owned()
+                } else {
+                    dataset.name.clone().unwrap_or_default()
+                }
+            })
+        else {
+            return;
+        };
+        self.confirm_danger(
+            MessageSpec::danger_confirm(
+                "删除数据集",
+                format!("确定删除数据集「{name}」？其字段配置将一并删除。"),
+                "删除",
+                "此操作不可恢复",
+            ),
+            move |ctx| panes::delete_dataset(ctx, source, dataset),
+        );
+    }
+
+    /// 删除查询参数确认。
+    ///
+    /// 形参 `index`：参数下标。
+    fn confirm_delete_query_param(&self, index: usize) {
+        let Some(id) = self
+            .ctx
+            .borrow()
+            .doc()
+            .panel
+            .query_param_list
+            .as_deref()
+            .and_then(|params| params.get(index))
+            .and_then(|param| param.id.clone())
+        else {
+            return;
+        };
+        self.confirm_danger(
+            MessageSpec::danger_confirm(
+                "删除查询参数",
+                format!("确定删除查询参数「:{id}」？"),
+                "删除",
+                "此操作不可恢复",
+            ),
+            move |ctx| panes::delete_query_param(ctx, index),
+        );
+    }
+
+    /// 删除自定义变量确认。
+    ///
+    /// 形参 `index`：变量下标。
+    fn confirm_delete_variable(&self, index: usize) {
+        let Some(id) = self
+            .ctx
+            .borrow()
+            .doc()
+            .panel
+            .model_parameter_list
+            .as_deref()
+            .and_then(|variables| variables.get(index))
+            .and_then(|variable| variable.id.clone())
+        else {
+            return;
+        };
+        self.confirm_danger(
+            MessageSpec::danger_confirm(
+                "删除自定义变量",
+                format!("确定删除自定义变量「{id}」？"),
+                "删除",
+                "此操作不可恢复",
+            ),
+            move |ctx| panes::delete_variable(ctx, index),
+        );
+    }
+
+    // ==================== 对话框：数据源 ====================
+
+    /// 打开数据源弹窗（`None` 为新增，`Some` 为编辑回填）。
+    ///
+    /// 形参 `target`：既有数据源下标。
+    fn open_source_dialog(&self, target: Option<usize>) {
+        self.reset_text_focus();
+        let existing = {
+            let ctx = self.ctx.borrow();
+            target.and_then(|index| {
+                ctx.doc()
+                    .panel
+                    .datasource_list
+                    .as_deref()
+                    .and_then(|sources| sources.get(index))
+                    .cloned()
+            })
+        };
+        let form = existing
+            .as_ref()
+            .map(DataSourceForm::from_source)
+            .unwrap_or_default();
+        let type_index = form
+            .source_type
+            .as_deref()
+            .and_then(|current| {
+                datasource::DATASOURCE_TYPES
+                    .iter()
+                    .position(|candidate| *candidate == current)
+            })
+            .unwrap_or(0) as i32;
+        let title = if existing.is_some() {
+            "编辑数据源"
+        } else {
+            "新增数据源"
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerSourceDialogState>();
+            state.set_visible(true);
+            state.set_title(title.into());
+            state.set_name(form.name.clone().into());
+            state.set_type_index(type_index);
+            state.set_jdbc_url(form.jdbc_url.clone().into());
+            state.set_username(form.username.clone().into());
+            state.set_password(form.password.clone().into());
+            state.set_excel_path(form.excel_path.clone().into());
+            state.set_json_url(form.json_url.clone().into());
+            state.set_test_state(0);
+            state.set_test_text(String::new().into());
+            state.set_testing(false);
+            state.set_error_text(String::new().into());
+        });
+        self.dialogs.borrow_mut().source = Some(SourceSession {
+            target,
+            id: form.id,
+            datasets: form.datasets,
+            test_token: 0,
+            test_deadline: None,
+        });
+    }
+
+    /// 关闭数据源弹窗并清空会话。
+    fn close_source_dialog(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerSourceDialogState>()
+                .set_visible(false);
+        });
+        self.dialogs.borrow_mut().source = None;
+    }
+
+    /// 由当前会话与弹窗控件读出数据源表单。
+    fn current_source_form(&self) -> Option<DataSourceForm> {
+        let (id, datasets) = {
+            let dialogs = self.dialogs.borrow();
+            let session = dialogs.source.as_ref()?;
+            (session.id.clone(), session.datasets.clone())
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerSourceDialogState>();
+            let type_index = state.get_type_index().clamp(0, 2) as usize;
+            DataSourceForm {
+                id: id.clone(),
+                name: state.get_name().to_string(),
+                source_type: Some(datasource::DATASOURCE_TYPES[type_index].to_owned()),
+                jdbc_url: state.get_jdbc_url().to_string(),
+                username: state.get_username().to_string(),
+                password: state.get_password().to_string(),
+                excel_path: state.get_excel_path().to_string(),
+                json_url: state.get_json_url().to_string(),
+                datasets: datasets.clone(),
+            }
+        })
+    }
+
+    /// 设置数据源弹窗错误文本。
+    ///
+    /// 形参 `text`：错误文本。
+    fn set_source_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerSourceDialogState>()
+                .set_error_text(text.into());
+        });
+    }
+
+    /// 提交数据源表单：校验通过后新增/替换并关闭弹窗。
+    fn source_submit(&self) {
+        let Some(form) = self.current_source_form() else {
+            return;
+        };
+        let errors = form.validate();
+        if !errors.is_empty() {
+            self.set_source_error(&errors.join("；"));
+            return;
+        }
+        let target = self
+            .dialogs
+            .borrow()
+            .source
+            .as_ref()
+            .and_then(|session| session.target);
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::apply_source_form(&mut ctx, target, &form)
+        };
+        match result {
+            Ok(changed) => {
+                self.close_source_dialog();
+                if changed {
+                    self.after_document_change();
+                } else {
+                    self.sync_panels();
+                }
+            }
+            Err(error) => self.set_source_error(&error.to_string()),
+        }
+    }
+
+    /// 后台测试数据源连接（界面级 10s 看门狗，迟到结果丢弃）。
+    fn source_test_connection(&self) {
+        let Some(form) = self.current_source_form() else {
+            return;
+        };
+        let token = self.next_dialog_token();
+        {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.source.as_mut() else {
+                return;
+            };
+            session.test_token = token;
+            session.test_deadline = Some(Instant::now() + datasource::CONNECTION_TEST_TIMEOUT);
+        }
+        self.with_window(|window| {
+            let state = window.global::<DesignerSourceDialogState>();
+            state.set_testing(true);
+            state.set_test_state(1);
+            state.set_test_text("测试中…".into());
+        });
+        let Some(host) = self.host.upgrade() else {
+            return;
+        };
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        host.spawn_task(
+            move || Ok(form.test_connection()),
+            move |_controller, result| {
+                if let Some(designer) = weak.upgrade() {
+                    designer.finish_source_test(token, result);
+                }
+            },
+        );
+    }
+
+    /// 连接测试完成：令牌仍匹配时回填成功/失败文案。
+    ///
+    /// 形参 `token`：发起测试时的令牌；
+    /// 形参 `result`：后台测试结果（内层为业务成功/失败提示）。
+    fn finish_source_test(&self, token: u64, result: Result<Result<String, String>, AppError>) {
+        {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.source.as_mut() else {
+                return;
+            };
+            if session.test_token != token {
+                return;
+            }
+            session.test_deadline = None;
+        }
+        let (test_state, text) = match result {
+            Ok(Ok(message)) => (2, message),
+            Ok(Err(message)) => (3, message),
+            Err(error) => (3, format!("测试失败：{error}")),
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerSourceDialogState>();
+            state.set_testing(false);
+            state.set_test_state(test_state);
+            state.set_test_text(text.into());
+        });
+    }
+
+    /// 连接测试看门狗：超时后立即恢复按钮并提示，后台任务结果因令牌失效被丢弃。
+    fn check_connection_timeout(&self) {
+        let timed_out = {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.source.as_mut() else {
+                return;
+            };
+            let Some(deadline) = session.test_deadline else {
+                return;
+            };
+            if Instant::now() < deadline {
+                return;
+            }
+            session.test_deadline = None;
+            let token = self.dialog_token.get().wrapping_add(1);
+            self.dialog_token.set(token);
+            session.test_token = token;
+            true
+        };
+        if timed_out {
+            self.with_window(|window| {
+                let state = window.global::<DesignerSourceDialogState>();
+                state.set_testing(false);
+                state.set_test_state(3);
+                state.set_test_text(datasource::CONNECTION_TEST_TIMEOUT_MESSAGE.into());
+            });
+        }
+    }
+
+    /// 浏览并回填 Excel 文件绝对路径。
+    fn browse_excel(&self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("选择 Excel 文件")
+            .add_filter("Excel 文件", &["xlsx", "xls", "xlsm"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.with_window(|window| {
+            window
+                .global::<DesignerSourceDialogState>()
+                .set_excel_path(path.display().to_string().into());
+        });
+    }
+
+    // ==================== 对话框：数据集 ====================
+
+    /// 打开数据集弹窗（`target` 为既有数据集下标）。
+    ///
+    /// 形参 `source_index`：所属数据源下标；
+    /// 形参 `target`：既有数据集下标（`None` 为新增）。
+    fn open_dataset_dialog(&self, source_index: usize, target: Option<usize>) {
+        self.reset_text_focus();
+        let (draft, query_label, query_prompt) = {
+            let ctx = self.ctx.borrow();
+            let Some(source) = ctx
+                .doc()
+                .panel
+                .datasource_list
+                .as_deref()
+                .and_then(|sources| sources.get(source_index))
+            else {
+                return;
+            };
+            let draft =
+                DatasetForm::new(source, target.and_then(|index| source.datasets.get(index)));
+            (
+                draft,
+                datasource::query_field_label(source.r#type.as_deref()).to_owned(),
+                datasource::query_field_prompt(source.r#type.as_deref()).to_owned(),
+            )
+        };
+        let title = if target.is_some() {
+            "编辑数据集"
+        } else {
+            "新增数据集"
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerDatasetDialogState>();
+            state.set_visible(true);
+            state.set_title(title.into());
+            state.set_name(draft.name.clone().into());
+            state.set_query(draft.query.clone().into());
+            state.set_query_label(query_label.into());
+            state.set_query_prompt(query_prompt.into());
+            state.set_error_text(String::new().into());
+        });
+        let mut dialogs = self.dialogs.borrow_mut();
+        dialogs.dataset = Some(DatasetSession {
+            source: source_index,
+            target,
+            draft,
+        });
+        if let Some(session) = dialogs.dataset.as_ref() {
+            self.sync_dataset_dialog_rows(session);
+        }
+    }
+
+    /// 关闭数据集弹窗（同时关闭其上的字段弹窗）。
+    fn close_dataset_dialog(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerDatasetDialogState>()
+                .set_visible(false);
+            window
+                .global::<DesignerFieldDialogState>()
+                .set_visible(false);
+        });
+        let mut dialogs = self.dialogs.borrow_mut();
+        dialogs.dataset = None;
+        dialogs.field = None;
+    }
+
+    /// 把数据集草稿字段同步到弹窗行模型。
+    ///
+    /// 形参 `session`：数据集会话。
+    fn sync_dataset_dialog_rows(&self, session: &DatasetSession) {
+        let mut rows =
+            Vec::with_capacity(session.draft.fields.len() + session.draft.calc_fields.len());
+        for (index, field) in session.draft.fields.iter().enumerate() {
+            rows.push(DesignerDraftFieldRow {
+                index: index as i32,
+                calc: false,
+                id: field.id.clone().unwrap_or_default().into(),
+                name: field.name.clone().unwrap_or_default().into(),
+            });
+        }
+        for (index, field) in session.draft.calc_fields.iter().enumerate() {
+            rows.push(DesignerDraftFieldRow {
+                index: index as i32,
+                calc: true,
+                id: field.id.clone().unwrap_or_default().into(),
+                name: field.name.clone().unwrap_or_default().into(),
+            });
+        }
+        self.with_window(|window| {
+            window
+                .global::<DesignerDatasetDialogState>()
+                .set_rows(ModelRc::new(VecModel::from(rows)));
+        });
+    }
+
+    /// 从弹窗读回名称/查询，避免字段动作丢失未提交输入。
+    ///
+    /// 形参 `session`：数据集会话。
+    fn sync_dataset_draft_from_ui(&self, session: &mut DatasetSession) {
+        let Some((name, query)) = self.with_window(|window| {
+            let state = window.global::<DesignerDatasetDialogState>();
+            (state.get_name().to_string(), state.get_query().to_string())
+        }) else {
+            return;
+        };
+        session.draft.name = name;
+        session.draft.query = query;
+    }
+
+    /// 设置数据集弹窗错误文本。
+    ///
+    /// 形参 `text`：错误文本。
+    fn set_dataset_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerDatasetDialogState>()
+                .set_error_text(text.into());
+        });
+    }
+
+    /// 数据集弹窗新增字段：打开字段弹窗（草稿目标）。
+    ///
+    /// 形参 `calc`：是否计算字段。
+    fn dataset_add_field(&self, calc: bool) {
+        {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.dataset.as_mut() else {
+                return;
+            };
+            self.sync_dataset_draft_from_ui(session);
+        }
+        self.open_field_dialog_draft(calc, None);
+    }
+
+    /// 数据集弹窗编辑草稿字段。
+    ///
+    /// 形参 `index`：草稿字段下标；
+    /// 形参 `calc`：是否计算字段。
+    fn dataset_edit_field(&self, index: usize, calc: bool) {
+        {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.dataset.as_mut() else {
+                return;
+            };
+            self.sync_dataset_draft_from_ui(session);
+        }
+        self.open_field_dialog_draft(calc, Some(index));
+    }
+
+    /// 数据集弹窗删除草稿字段。
+    ///
+    /// 形参 `index`：草稿字段下标；
+    /// 形参 `calc`：是否计算字段。
+    fn dataset_delete_field(&self, index: usize, calc: bool) {
+        let mut dialogs = self.dialogs.borrow_mut();
+        let Some(session) = dialogs.dataset.as_mut() else {
+            return;
+        };
+        self.sync_dataset_draft_from_ui(session);
+        let list = if calc {
+            &mut session.draft.calc_fields
+        } else {
+            &mut session.draft.fields
+        };
+        if index < list.len() {
+            list.remove(index);
+        }
+        self.sync_dataset_dialog_rows(session);
+    }
+
+    /// 提交数据集表单：校验通过后新增/替换并关闭弹窗。
+    fn dataset_submit(&self) {
+        let (draft, source, target) = {
+            let mut dialogs = self.dialogs.borrow_mut();
+            let Some(session) = dialogs.dataset.as_mut() else {
+                return;
+            };
+            self.sync_dataset_draft_from_ui(session);
+            let errors = session.draft.validate();
+            if !errors.is_empty() {
+                let message = errors.join("；");
+                drop(dialogs);
+                self.set_dataset_error(&message);
+                return;
+            }
+            (session.draft.clone(), session.source, session.target)
+        };
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::apply_dataset_form(&mut ctx, source, target, &draft)
+        };
+        match result {
+            Ok(changed) => {
+                self.close_dataset_dialog();
+                if changed {
+                    self.after_document_change();
+                } else {
+                    self.sync_panels();
+                }
+            }
+            Err(error) => self.set_dataset_error(&error.to_string()),
+        }
+    }
+
+    // ==================== 对话框：字段 ====================
+
+    /// 打开数据集草稿字段弹窗。
+    ///
+    /// 形参 `calc`：是否计算字段；
+    /// 形参 `index`：既有草稿字段下标（`None` 为新增）。
+    fn open_field_dialog_draft(&self, calc: bool, index: Option<usize>) {
+        self.reset_text_focus();
+        let (form, title) = {
+            let dialogs = self.dialogs.borrow();
+            let Some(session) = dialogs.dataset.as_ref() else {
+                return;
+            };
+            let list = if calc {
+                &session.draft.calc_fields
+            } else {
+                &session.draft.fields
+            };
+            let existing = index.and_then(|index| list.get(index));
+            let form = existing
+                .map(|field| FieldForm::from_field(calc, field))
+                .unwrap_or_else(|| FieldForm::new(calc));
+            let title = format!(
+                "{}{}",
+                if index.is_some() { "编辑" } else { "新增" },
+                if calc { "计算字段" } else { "字段" }
+            );
+            (form, title)
+        };
+        self.dialogs.borrow_mut().field = Some(FieldSession {
+            target: FieldTarget::Draft { calc, index },
+        });
+        self.write_field_dialog(&form, &title);
+    }
+
+    /// 打开文档数据集字段弹窗（数据面板「＋ 字段」直达）。
+    ///
+    /// 形参 `source`：数据源下标；
+    /// 形参 `dataset`：数据集下标；
+    /// 形参 `calc`：是否计算字段；
+    /// 形参 `index`：既有字段下标（`None` 为新增）。
+    fn open_field_dialog_document(
+        &self,
+        source: usize,
+        dataset: usize,
+        calc: bool,
+        index: Option<usize>,
+    ) {
+        self.reset_text_focus();
+        let existing = {
+            let ctx = self.ctx.borrow();
+            ctx.doc()
+                .panel
+                .datasource_list
+                .as_deref()
+                .and_then(|sources| sources.get(source))
+                .and_then(|source| source.datasets.get(dataset))
+                .and_then(|dataset| {
+                    let list = if calc {
+                        &dataset.calc_fields
+                    } else {
+                        &dataset.fields
+                    };
+                    index.and_then(|index| list.get(index)).cloned()
+                })
+        };
+        if existing.is_none() && index.is_some() {
+            return;
+        }
+        let form = existing
+            .as_ref()
+            .map(|field| FieldForm::from_field(calc, field))
+            .unwrap_or_else(|| FieldForm::new(calc));
+        let title = format!(
+            "{}{}",
+            if index.is_some() { "编辑" } else { "新增" },
+            if calc { "计算字段" } else { "字段" }
+        );
+        self.dialogs.borrow_mut().field = Some(FieldSession {
+            target: FieldTarget::Document {
+                source,
+                dataset,
+                calc,
+                index,
+            },
+        });
+        self.write_field_dialog(&form, &title);
+    }
+
+    /// 由字段表单回填字段弹窗并显示。
+    ///
+    /// 形参 `form`：字段表单；
+    /// 形参 `title`：弹窗标题。
+    fn write_field_dialog(&self, form: &FieldForm, title: &str) {
+        let type_index = form
+            .field_type
+            .as_deref()
+            .and_then(|current| {
+                datasource::FIELD_TYPES
+                    .iter()
+                    .position(|candidate| *candidate == current)
+            })
+            .unwrap_or(0) as i32;
+        self.with_window(|window| {
+            let state = window.global::<DesignerFieldDialogState>();
+            state.set_visible(true);
+            state.set_title(title.into());
+            state.set_calc(form.calc);
+            state.set_field_id(form.id.clone().into());
+            state.set_name(form.name.clone().into());
+            state.set_type_index(type_index);
+            state.set_format(form.format.clone().into());
+            state.set_formula(form.formula.clone().into());
+            state.set_error_text(String::new().into());
+        });
+    }
+
+    /// 关闭字段弹窗。
+    fn close_field_dialog(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerFieldDialogState>()
+                .set_visible(false);
+        });
+        self.dialogs.borrow_mut().field = None;
+    }
+
+    /// 设置字段弹窗错误文本。
+    ///
+    /// 形参 `text`：错误文本。
+    fn set_field_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerFieldDialogState>()
+                .set_error_text(text.into());
+        });
+    }
+
+    /// 由弹窗读出字段表单。
+    fn read_field_form(&self) -> FieldForm {
+        self.with_window(|window| {
+            let state = window.global::<DesignerFieldDialogState>();
+            let type_index = state.get_type_index().clamp(0, 4) as usize;
+            FieldForm {
+                calc: state.get_calc(),
+                id: state.get_field_id().to_string(),
+                name: state.get_name().to_string(),
+                field_type: Some(datasource::FIELD_TYPES[type_index].to_owned()),
+                format: state.get_format().to_string(),
+                formula: state.get_formula().to_string(),
+            }
+        })
+        .unwrap_or_else(|| FieldForm::new(false))
+    }
+
+    /// 提交字段表单：按目标写入数据集草稿或文档。
+    fn field_submit(&self) {
+        let Some(session) = self.dialogs.borrow_mut().field.take() else {
+            return;
+        };
+        let form = self.read_field_form();
+        let existing = match &session.target {
+            FieldTarget::Draft { calc, index } => {
+                let dialogs = self.dialogs.borrow();
+                let Some(dataset) = dialogs.dataset.as_ref() else {
+                    return;
+                };
+                panes::collect_field_ids(
+                    &dataset.draft.fields,
+                    &dataset.draft.calc_fields,
+                    index.map(|index| (*calc, index)),
+                )
+            }
+            FieldTarget::Document {
+                source,
+                dataset,
+                calc,
+                index,
+            } => {
+                let ctx = self.ctx.borrow();
+                let Some(dataset) = ctx
+                    .doc()
+                    .panel
+                    .datasource_list
+                    .as_deref()
+                    .and_then(|sources| sources.get(*source))
+                    .and_then(|source| source.datasets.get(*dataset))
+                else {
+                    return;
+                };
+                panes::collect_field_ids(
+                    &dataset.fields,
+                    &dataset.calc_fields,
+                    index.map(|index| (*calc, index)),
+                )
+            }
+        };
+        let errors = form.validate(Some(&existing));
+        if !errors.is_empty() {
+            self.dialogs.borrow_mut().field = Some(session);
+            self.set_field_error(&errors.join("；"));
+            return;
+        }
+        let field = form.to_field();
+        match session.target {
+            FieldTarget::Draft { calc, index } => {
+                let mut dialogs = self.dialogs.borrow_mut();
+                if let Some(dataset) = dialogs.dataset.as_mut() {
+                    let list = if calc {
+                        &mut dataset.draft.calc_fields
+                    } else {
+                        &mut dataset.draft.fields
+                    };
+                    panes::upsert_field(list, index, field);
+                    self.sync_dataset_dialog_rows(dataset);
+                }
+                dialogs.field = None;
+                drop(dialogs);
+                self.close_field_dialog_visible();
+            }
+            FieldTarget::Document {
+                source,
+                dataset,
+                calc,
+                index,
+            } => {
+                self.close_field_dialog_visible();
+                let result = {
+                    let mut ctx = self.ctx.borrow_mut();
+                    panes::apply_field_form(&mut ctx, source, dataset, index, calc, field)
+                };
+                match result {
+                    Ok(true) => self.after_document_change(),
+                    Ok(false) => self.sync_panels(),
+                    Err(error) => self.toast_error(error),
+                }
+            }
+        }
+    }
+
+    /// 仅隐藏字段弹窗控件（保留已清理的会话）。
+    fn close_field_dialog_visible(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerFieldDialogState>()
+                .set_visible(false);
+        });
+    }
+
+    // ==================== 对话框：查询参数 ====================
+
+    /// 打开查询参数弹窗。
+    ///
+    /// 形参 `target`：既有参数下标（`None` 为新增）。
+    fn open_query_param_dialog(&self, target: Option<usize>) {
+        self.reset_text_focus();
+        let form = {
+            let ctx = self.ctx.borrow();
+            target
+                .and_then(|index| {
+                    ctx.doc()
+                        .panel
+                        .query_param_list
+                        .as_deref()
+                        .and_then(|params| params.get(index))
+                })
+                .map(QueryParamForm::from_param)
+                .unwrap_or_default()
+        };
+        let type_index = form
+            .param_type
+            .as_deref()
+            .and_then(|current| {
+                datasource::QUERY_PARAM_TYPES
+                    .iter()
+                    .position(|candidate| *candidate == current)
+            })
+            .unwrap_or(0) as i32;
+        let title = if target.is_some() {
+            "编辑查询参数"
+        } else {
+            "新增查询参数"
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerQueryParamDialogState>();
+            state.set_visible(true);
+            state.set_title(title.into());
+            state.set_param_id(form.id.clone().into());
+            state.set_name(form.name.clone().into());
+            state.set_type_index(type_index);
+            state.set_default_value(form.default_value.clone().into());
+            state.set_error_text(String::new().into());
+        });
+        self.dialogs.borrow_mut().query_param = Some(target);
+    }
+
+    /// 提交查询参数表单。
+    fn query_param_submit(&self) {
+        let Some(target) = self.dialogs.borrow_mut().query_param.take() else {
+            return;
+        };
+        let form = self
+            .with_window(|window| {
+                let state = window.global::<DesignerQueryParamDialogState>();
+                let type_index = state.get_type_index().clamp(0, 5) as usize;
+                QueryParamForm {
+                    id: state.get_param_id().to_string(),
+                    name: state.get_name().to_string(),
+                    param_type: Some(datasource::QUERY_PARAM_TYPES[type_index].to_owned()),
+                    default_value: state.get_default_value().to_string(),
+                }
+            })
+            .unwrap_or_default();
+        let existing: HashSet<String> = {
+            let ctx = self.ctx.borrow();
+            ctx.doc()
+                .panel
+                .query_param_list
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| Some(*index) != target)
+                .filter_map(|(_, param)| param.id.clone())
+                .collect()
+        };
+        let errors = form.validate(Some(&existing));
+        if !errors.is_empty() {
+            self.dialogs.borrow_mut().query_param = Some(target);
+            self.set_query_param_error(&errors.join("；"));
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::apply_query_param_form(&mut ctx, target, &form)
+        };
+        match result {
+            Ok(changed) => {
+                self.close_query_param_dialog_visible();
+                if changed {
+                    self.after_document_change();
+                } else {
+                    self.sync_panels();
+                }
+            }
+            Err(error) => {
+                self.dialogs.borrow_mut().query_param = Some(target);
+                self.set_query_param_error(&error.to_string());
+            }
+        }
+    }
+
+    /// 设置查询参数弹窗错误文本。
+    ///
+    /// 形参 `text`：错误文本。
+    fn set_query_param_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerQueryParamDialogState>()
+                .set_error_text(text.into());
+        });
+    }
+
+    /// 关闭查询参数弹窗。
+    fn close_query_param_dialog_visible(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerQueryParamDialogState>()
+                .set_visible(false);
+        });
+    }
+
+    // ==================== 对话框：自定义变量 ====================
+
+    /// 打开自定义变量弹窗。
+    ///
+    /// 形参 `target`：既有变量下标（`None` 为新增）。
+    fn open_variable_dialog(&self, target: Option<usize>) {
+        self.reset_text_focus();
+        let form = {
+            let ctx = self.ctx.borrow();
+            target
+                .and_then(|index| {
+                    ctx.doc()
+                        .panel
+                        .model_parameter_list
+                        .as_deref()
+                        .and_then(|variables| variables.get(index))
+                })
+                .map(VariableForm::from_parameter)
+                .unwrap_or_default()
+        };
+        let auto_add_index = form
+            .auto_add
+            .as_deref()
+            .and_then(|current| {
+                datasource::AUTO_ADD_VALUES
+                    .iter()
+                    .position(|candidate| *candidate == current)
+            })
+            .unwrap_or(1) as i32;
+        let auto_reset_index = form
+            .auto_reset
+            .as_deref()
+            .and_then(|current| {
+                datasource::AUTO_RESET_VALUES
+                    .iter()
+                    .position(|candidate| *candidate == current)
+            })
+            .unwrap_or(3) as i32;
+        let title = if target.is_some() {
+            "编辑自定义变量"
+        } else {
+            "新增自定义变量"
+        };
+        self.with_window(|window| {
+            let state = window.global::<DesignerVariableDialogState>();
+            state.set_visible(true);
+            state.set_title(title.into());
+            state.set_variable_id(form.id.clone().into());
+            state.set_name(form.name.clone().into());
+            state.set_value(form.value.clone().into());
+            state.set_pre_value(form.pre_value.clone().into());
+            state.set_icon(form.icon.clone().into());
+            state.set_parent_id(form.parent_id.clone().into());
+            state.set_auto_add_index(auto_add_index);
+            state.set_add_number(form.add_number.clone().into());
+            state.set_auto_reset_index(auto_reset_index);
+            state.set_reset_value(form.reset_value.clone().into());
+            state.set_reset_date(form.reset_date.clone().into());
+            state.set_time_format(form.time_format.clone().into());
+            state.set_fx(form.fx.clone().into());
+            state.set_layer(form.layer.clone().into());
+            state.set_error_text(String::new().into());
+        });
+        self.dialogs.borrow_mut().variable = Some(target);
+    }
+
+    /// 提交自定义变量表单。
+    fn variable_submit(&self) {
+        let Some(target) = self.dialogs.borrow_mut().variable.take() else {
+            return;
+        };
+        let form = self
+            .with_window(|window| {
+                let state = window.global::<DesignerVariableDialogState>();
+                let auto_add_index = state.get_auto_add_index().clamp(0, 1) as usize;
+                let auto_reset_index = state.get_auto_reset_index().clamp(0, 3) as usize;
+                VariableForm {
+                    id: state.get_variable_id().to_string(),
+                    name: state.get_name().to_string(),
+                    value: state.get_value().to_string(),
+                    pre_value: state.get_pre_value().to_string(),
+                    icon: state.get_icon().to_string(),
+                    parent_id: state.get_parent_id().to_string(),
+                    auto_add: Some(datasource::AUTO_ADD_VALUES[auto_add_index].to_owned()),
+                    add_number: state.get_add_number().to_string(),
+                    auto_reset: Some(datasource::AUTO_RESET_VALUES[auto_reset_index].to_owned()),
+                    reset_value: state.get_reset_value().to_string(),
+                    reset_date: state.get_reset_date().to_string(),
+                    time_format: state.get_time_format().to_string(),
+                    fx: state.get_fx().to_string(),
+                    layer: state.get_layer().to_string(),
+                }
+            })
+            .unwrap_or_default();
+        let existing: HashSet<String> = {
+            let ctx = self.ctx.borrow();
+            ctx.doc()
+                .panel
+                .model_parameter_list
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| Some(*index) != target)
+                .filter_map(|(_, variable)| variable.id.clone())
+                .collect()
+        };
+        let errors = form.validate(Some(&existing));
+        if !errors.is_empty() {
+            self.dialogs.borrow_mut().variable = Some(target);
+            self.set_variable_error(&errors.join("；"));
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::apply_variable_form(&mut ctx, target, &form)
+        };
+        match result {
+            Ok(changed) => {
+                self.close_variable_dialog_visible();
+                if changed {
+                    self.after_document_change();
+                } else {
+                    self.sync_panels();
+                }
+            }
+            Err(error) => {
+                self.dialogs.borrow_mut().variable = Some(target);
+                self.set_variable_error(&error.to_string());
+            }
+        }
+    }
+
+    /// 设置自定义变量弹窗错误文本。
+    ///
+    /// 形参 `text`：错误文本。
+    fn set_variable_error(&self, text: &str) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerVariableDialogState>()
+                .set_error_text(text.into());
+        });
+    }
+
+    /// 关闭自定义变量弹窗。
+    fn close_variable_dialog_visible(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerVariableDialogState>()
+                .set_visible(false);
+        });
+    }
+
+    // ==================== 对话框：批量导入 ====================
+
+    /// 打开批量导入变量弹窗。
+    fn open_import_dialog(&self) {
+        self.reset_text_focus();
+        self.with_window(|window| {
+            let state = window.global::<DesignerImportDialogState>();
+            state.set_visible(true);
+            state.set_title("批量导入变量".into());
+            state.set_text(String::new().into());
+            state.set_error_text(String::new().into());
+        });
+        self.dialogs.borrow_mut().import = true;
+    }
+
+    /// 提交批量导入：合法行一次入栈并按结果提示。
+    fn import_submit(&self) {
+        let Some(text) = self.with_window(|window| {
+            window
+                .global::<DesignerImportDialogState>()
+                .get_text()
+                .to_string()
+        }) else {
+            return;
+        };
+        if java_is_blank(&text) {
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::import_variables_action(&mut ctx, &text)
+        };
+        match result {
+            Ok(ImportResult { accepted, rejected }) => {
+                let mut message = format!("导入 {} 个变量", accepted.len());
+                if !rejected.is_empty() {
+                    message.push_str(&format!("，拒绝 {} 行（非法或重名）", rejected.len()));
+                }
+                if let Some(host) = self.host.upgrade() {
+                    host.toast(
+                        if rejected.is_empty() {
+                            ToastKind::Success
+                        } else {
+                            ToastKind::Warning
+                        },
+                        message,
+                    );
+                }
+                self.close_import_dialog_visible();
+                if accepted.is_empty() {
+                    self.sync_panels();
+                } else {
+                    self.after_document_change();
+                }
+            }
+            Err(error) => {
+                self.with_window(|window| {
+                    window
+                        .global::<DesignerImportDialogState>()
+                        .set_error_text(error.to_string().into());
+                });
+            }
+        }
+    }
+
+    /// 关闭批量导入弹窗。
+    fn close_import_dialog_visible(&self) {
+        self.with_window(|window| {
+            window
+                .global::<DesignerImportDialogState>()
+                .set_visible(false);
+        });
+        self.dialogs.borrow_mut().import = false;
+    }
+
+    /// 关闭查询参数弹窗并清空会话。
+    fn close_query_param_dialog(&self) {
+        self.close_query_param_dialog_visible();
+        self.dialogs.borrow_mut().query_param = None;
+    }
+
+    /// 关闭自定义变量弹窗并清空会话。
+    fn close_variable_dialog(&self) {
+        self.close_variable_dialog_visible();
+        self.dialogs.borrow_mut().variable = None;
+    }
+
+    /// 关闭批量导入弹窗并清空会话。
+    fn close_import_dialog(&self) {
+        self.close_import_dialog_visible();
+    }
+
+    /// 关闭字段弹窗（取消）：清空会话并隐藏控件。
+    fn field_cancel(&self) {
+        self.dialogs.borrow_mut().field = None;
+        self.close_field_dialog_visible();
+    }
+
+    /// 设计器级对话框令牌发号（连接测试超时使迟到结果失效）。
+    fn next_dialog_token(&self) -> u64 {
+        let token = self.dialog_token.get().wrapping_add(1);
+        self.dialog_token.set(token);
+        token
+    }
+
+    /// 图层面板纸张头折叠/展开。
+    fn layer_toggle_collapsed(&self) {
+        self.layer_collapsed.set(!self.layer_collapsed.get());
+        self.sync_layer_pane();
+    }
+
+    /// 图层眼睛切换 needPrint（一次切换 = 一个撤销项）。
+    ///
+    /// 形参 `index`：组件下标。
+    fn layer_eye_toggled(&self, index: i32) {
+        if !self.editable() || index < 0 {
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::toggle_print(&mut ctx, index as usize)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 图层行内改名提交（空标题由 Rust 回退类型名）。
+    ///
+    /// 形参 `index`：组件下标；
+    /// 形参 `text`：新标题。
+    fn layer_renamed(&self, index: i32, text: &str) {
+        if !self.editable() || index < 0 {
+            return;
+        }
+        self.reset_text_focus();
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::rename_item(&mut ctx, index as usize, text)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            // 同名/空名未变化时也重建行，恢复编辑器显示（回退类型名由模型同步）。
+            Ok(false) => {
+                self.sync_layer_pane();
+                self.sync_property_pane();
+            }
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 图层拖拽重排落位（一次拖拽 = 一个撤销项）。
+    ///
+    /// 形参 `source`：源倒序位次；
+    /// 形参 `target`：目标倒序位次；
+    /// 形参 `below`：是否落在目标行下沿。
+    fn layer_reordered(&self, source: i32, target: i32, below: bool) {
+        if !self.editable() || source < 0 || target < 0 {
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            panes::reorder_components(&mut ctx, source as usize, target as usize, below)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => {
+                self.sync_layer_pane();
+                self.sync_overlay_ui();
+            }
+            Err(error) => self.toast_error(error),
+        }
     }
 
     // ==================== 效果与应用 ====================
@@ -764,6 +2900,7 @@ impl DesignerController {
         let mut need_layers = false;
         let mut need_status = false;
         let mut need_render = false;
+        let mut selection_changed = false;
         for effect in effects {
             match effect {
                 CanvasEffect::Redraw | CanvasEffect::Guides(_) => need_overlay = true,
@@ -771,6 +2908,7 @@ impl DesignerController {
                     need_overlay = true;
                     need_layers = true;
                     need_status = true;
+                    selection_changed = true;
                 }
                 CanvasEffect::EditCommitted => {
                     need_layout = true;
@@ -787,6 +2925,10 @@ impl DesignerController {
         ) {
             need_layout = true;
         }
+        if selection_changed {
+            *self.property_expanded.borrow_mut() = None;
+            self.reset_text_focus();
+        }
         if need_layout {
             self.sync_layout_ui();
         }
@@ -795,6 +2937,8 @@ impl DesignerController {
         }
         if need_layers {
             self.sync_layers_ui();
+            self.sync_property_pane();
+            self.sync_data_pane();
         }
         if need_status {
             self.sync_status_ui();
@@ -832,6 +2976,7 @@ impl DesignerController {
         self.sync_layers(global);
         self.sync_status(global);
         global.set_editable(self.editable());
+        self.sync_panels();
     }
 
     /// 同步布局相关全局（纸张矩形、网格、四条标尺、纸张柄）。
@@ -1000,25 +3145,11 @@ impl DesignerController {
         }
     }
 
-    /// 图层行同步实现。
+    /// 图层行同步实现：委托图层视图模型（纸张头 + 组件倒序行）。
     ///
-    /// 形参 `global`：设计器 Slint 全局。
-    fn sync_layers(&self, global: &DesignerPaneState) {
-        let rows = {
-            let ctx = self.ctx.borrow();
-            view::layer_rows(ctx.doc(), ctx.selection())
-        };
-        global.set_layers(ModelRc::new(VecModel::from(
-            rows.into_iter()
-                .map(|row| DesignerLayerRow {
-                    index: row.index,
-                    label: row.label.into(),
-                    kind: row.kind.into(),
-                    selected: row.selected,
-                    focused: row.focused,
-                })
-                .collect::<Vec<_>>(),
-        )));
+    /// 形参 `_global`：设计器 Slint 全局（图层行经独立全局同步，保留签名便于调用点统一）。
+    fn sync_layers(&self, _global: &DesignerPaneState) {
+        self.sync_layer_pane();
     }
 
     /// 状态栏文本同步实现。
@@ -1261,6 +3392,14 @@ fn bind_global(global: &DesignerPaneState, weak: Weak<DesignerController>) {
     }
     {
         let weak = weak.clone();
+        global.on_text_focus_changed(move |focused| {
+            if let Some(controller) = weak.upgrade() {
+                controller.note_text_focus(focused);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
         global.on_zoom_in_clicked(move || {
             if let Some(controller) = weak.upgrade() {
                 controller.zoom_in_clicked();
@@ -1286,6 +3425,361 @@ fn bind_global(global: &DesignerPaneState, weak: Weak<DesignerController>) {
     // 未绑定行为：源画布无双击/右键动作，保留事件入口便于后续扩展。
     global.on_canvas_double_clicked(move |_x, _y| {});
     global.on_canvas_context_menu(move |_x, _y| {});
+}
+
+/// 绑定图层面板、属性面板、数据面板、fx 浮层与数据对话框的全局回调。
+///
+/// 各面板只回发动作参数；校验、撤销事务与模型改动由控制器执行。
+///
+/// 形参 `window`：应用窗口（提供全部设计器全局）；
+/// 形参 `weak`：控制器弱引用。
+fn bind_pane_globals(window: &AppWindow, weak: Weak<DesignerController>) {
+    let layer = window.global::<DesignerLayerState>();
+    {
+        let weak = weak.clone();
+        layer.on_toggle_collapsed(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.layer_toggle_collapsed();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        layer.on_layer_selected(move |index| {
+            if let Some(controller) = weak.upgrade() {
+                controller.layer_selected(index);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        layer.on_layer_eye_toggled(move |index| {
+            if let Some(controller) = weak.upgrade() {
+                controller.layer_eye_toggled(index);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        layer.on_layer_renamed(move |index, text| {
+            if let Some(controller) = weak.upgrade() {
+                controller.layer_renamed(index, text.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        layer.on_layer_reordered(move |source, target, below| {
+            if let Some(controller) = weak.upgrade() {
+                controller.layer_reordered(source, target, below);
+            }
+        });
+    }
+
+    let property = window.global::<DesignerPropertyState>();
+    {
+        let weak = weak.clone();
+        property.on_toggle_group(move |title| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_toggle_group(title.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_search_changed(move |keyword| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_search_changed(keyword.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_commit_text(move |key, text| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_commit_text(key.as_str(), text.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_commit_bool(move |key, checked| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_commit_bool(key.as_str(), checked);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_commit_combo(move |key, value| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_commit_combo(key.as_str(), value.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_open_fx(move |key, caret| {
+            if let Some(controller) = weak.upgrade() {
+                controller.open_fx(key.as_str(), caret);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_pick_image(move |key| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_pick_image(key.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_run_action(move |key| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_run_action(key.as_str());
+            }
+        });
+    }
+
+    let data_state = window.global::<DesignerDataState>();
+    {
+        let weak = weak.clone();
+        data_state.on_toggle_group(move |index| {
+            if let Some(controller) = weak.upgrade() {
+                controller.data_group_toggled(index);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        data_state.on_row_action(move |kind, source, dataset, index, action| {
+            if let Some(controller) = weak.upgrade() {
+                controller.data_row_action(kind, source, dataset, index, action);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        data_state.on_row_activated(move |kind, source, dataset, index, calc| {
+            if let Some(controller) = weak.upgrade() {
+                controller.data_row_activated(kind, source, dataset, index, calc);
+            }
+        });
+    }
+
+    let fx = window.global::<DesignerFxState>();
+    {
+        let weak = weak.clone();
+        fx.on_search_changed(move |keyword| {
+            if let Some(controller) = weak.upgrade() {
+                controller.fx_search_changed(keyword.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        fx.on_picked(move |id| {
+            if let Some(controller) = weak.upgrade() {
+                controller.fx_picked(id.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        fx.on_closed(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_fx();
+                *controller.fx_target.borrow_mut() = None;
+                controller.reset_text_focus();
+            }
+        });
+    }
+
+    let source = window.global::<DesignerSourceDialogState>();
+    {
+        let weak = weak.clone();
+        source.on_browse_excel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.browse_excel();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        source.on_test_connection(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.source_test_connection();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        source.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.source_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        source.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_source_dialog();
+            }
+        });
+    }
+
+    let dataset = window.global::<DesignerDatasetDialogState>();
+    {
+        let weak = weak.clone();
+        dataset.on_add_field(move |calc| {
+            if let Some(controller) = weak.upgrade() {
+                controller.dataset_add_field(calc);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        dataset.on_edit_field(move |index, calc| {
+            if let Some(controller) = weak.upgrade() {
+                controller.dataset_edit_field(index.max(0) as usize, calc);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        dataset.on_delete_field(move |index, calc| {
+            if let Some(controller) = weak.upgrade() {
+                controller.dataset_delete_field(index.max(0) as usize, calc);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        dataset.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.dataset_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        dataset.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_dataset_dialog();
+            }
+        });
+    }
+
+    let field = window.global::<DesignerFieldDialogState>();
+    {
+        let weak = weak.clone();
+        field.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.field_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        field.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.field_cancel();
+            }
+        });
+    }
+
+    let query = window.global::<DesignerQueryParamDialogState>();
+    {
+        let weak = weak.clone();
+        query.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.query_param_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        query.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_query_param_dialog();
+            }
+        });
+    }
+
+    let variable = window.global::<DesignerVariableDialogState>();
+    {
+        let weak = weak.clone();
+        variable.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.variable_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        variable.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_variable_dialog();
+            }
+        });
+    }
+
+    let import = window.global::<DesignerImportDialogState>();
+    {
+        let weak = weak.clone();
+        import.on_submit(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.import_submit();
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        import.on_cancel(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.close_import_dialog();
+            }
+        });
+    }
+}
+
+/// 同步 Slint 列表模型：结构未变时原位更新行数据，否则替换模型。
+///
+/// 形参 `state`：持有模型的 Slint 全局；
+/// 形参 `cache`：模型缓存；
+/// 形参 `data`：新行数据；
+/// 形参 `replace`：以新模型写回全局；
+/// 形参 `same_key`：判断新旧行是否为同一逻辑行（保持组件实例）。
+fn sync_model_cache<T, G>(
+    state: &G,
+    cache: &RefCell<Option<Rc<VecModel<T>>>>,
+    data: Vec<T>,
+    replace: impl FnOnce(&G, ModelRc<T>),
+    same_key: impl Fn(&T, &T) -> bool,
+) where
+    T: Clone + PartialEq + 'static,
+{
+    let mut cache = cache.borrow_mut();
+    let reusable = cache.as_ref().is_some_and(|model| {
+        model.row_count() == data.len()
+            && model
+                .iter()
+                .zip(data.iter())
+                .all(|(old, next)| same_key(&old, next))
+    });
+    if reusable {
+        if let Some(model) = cache.as_ref() {
+            for (index, row) in data.into_iter().enumerate() {
+                model.set_row_data(index, row);
+            }
+        }
+    } else {
+        let model = Rc::new(VecModel::from(data));
+        replace(state, ModelRc::new(model.clone()));
+        *cache = Some(model);
+    }
 }
 
 /// 工具箱条目模型。

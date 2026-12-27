@@ -1,0 +1,394 @@
+// 自定义变量编辑弹窗：基础（标识/显示名称/默认值/预置值/图标/父级）、序列号
+// （自动递增/步长/重置周期/重置值/重置日期/时间格式）与高级（特效/图层，逗号分隔）三组。
+// 标识必须非空且符合字符规则、不与既有变量重名；三个整数字段留空按 0、非法文本给出行内错误。
+// Esc=取消、Enter=确认（多行/单行输入遵框架默认动作）。
+
+import { Theme } from "../theme.slint";
+import { FormDialogFrame } from "form_dialog_frame.slint";
+import { Input } from "../widgets/input.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
+import { ComboItem } from "../widgets/types.slint";
+
+// 自定义变量弹窗共享状态与回调。
+export global DesignerVariableDialogState {
+    // 是否可见。
+    in-out property <bool> visible: false;
+    // 标题（新增/编辑自定义变量）。
+    in-out property <string> title;
+    // 变量标识。
+    in-out property <string> variable-id;
+    // 显示名称。
+    in-out property <string> name;
+    // 默认值。
+    in-out property <string> value;
+    // 预置值。
+    in-out property <string> pre-value;
+    // 图标标识。
+    in-out property <string> icon;
+    // 父级变量标识。
+    in-out property <string> parent-id;
+    // 自动递增下标：0 是（Y）、1 否（N）。
+    in-out property <int> auto-add-index: 1;
+    // 自动递增步长文本。
+    in-out property <string> add-number;
+    // 重置周期下标：0 按日、1 按月、2 按年、3 不重置。
+    in-out property <int> auto-reset-index: 3;
+    // 自动重置值文本。
+    in-out property <string> reset-value;
+    // 重置日期文本。
+    in-out property <string> reset-date;
+    // 时间格式模式串。
+    in-out property <string> time-format;
+    // 特效列表（逗号分隔文本）。
+    in-out property <string> fx;
+    // 图层列表（逗号分隔文本）。
+    in-out property <string> layer;
+    // 校验错误文本。
+    in-out property <string> error-text;
+
+    // 提交。
+    callback submit();
+    // 取消。
+    callback cancel();
+}
+
+// 自定义变量编辑弹窗。
+export component DesignerVariableDialog inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: Colors.black.with-alpha(0.35);
+
+    // 自动递增选项（值 Y/N，显示中文）。
+    property <[ComboItem]> auto-add-items: [
+        { value: "Y", label: "是（Y）" },
+        { value: "N", label: "否（N）" },
+    ];
+    // 重置周期选项（D/M/Y/空串）。
+    property <[ComboItem]> auto-reset-items: [
+        { value: "D", label: "按日（D）" },
+        { value: "M", label: "按月（M）" },
+        { value: "Y", label: "按年（Y）" },
+        { value: "", label: "不重置" },
+    ];
+
+    // Tab 焦点循环下标。
+    property <int> focus-index: 0;
+
+    // 可聚焦控件：14 个字段 + 框架按钮。
+    function focus-count() -> int {
+        return 16;
+    }
+
+    // 把焦点移到第 index 个可聚焦控件。
+    function focus-item(index: int) {
+        if (index == 0) { id-input.take-focus(); return; }
+        if (index == 1) { name-input.take-focus(); return; }
+        if (index == 2) { value-input.take-focus(); return; }
+        if (index == 3) { pre-value-input.take-focus(); return; }
+        if (index == 4) { icon-input.take-focus(); return; }
+        if (index == 5) { parent-input.take-focus(); return; }
+        if (index == 6) { auto-add-combo.take-focus(); return; }
+        if (index == 7) { add-number-input.take-focus(); return; }
+        if (index == 8) { auto-reset-combo.take-focus(); return; }
+        if (index == 9) { reset-value-input.take-focus(); return; }
+        if (index == 10) { reset-date-input.take-focus(); return; }
+        if (index == 11) { time-format-input.take-focus(); return; }
+        if (index == 12) { fx-input.take-focus(); return; }
+        if (index == 13) { layer-input.take-focus(); return; }
+        if (index == 14) { frame.focus-item(0); return; }
+        if (index == 15) { frame.focus-item(1); return; }
+    }
+
+    // 按实际焦点返回控件下标。
+    function focused-item() -> int {
+        if (id-input.has-focus) { return 0; }
+        if (name-input.has-focus) { return 1; }
+        if (value-input.has-focus) { return 2; }
+        if (pre-value-input.has-focus) { return 3; }
+        if (icon-input.has-focus) { return 4; }
+        if (parent-input.has-focus) { return 5; }
+        if (auto-add-combo.has-focus) { return 6; }
+        if (add-number-input.has-focus) { return 7; }
+        if (auto-reset-combo.has-focus) { return 8; }
+        if (reset-value-input.has-focus) { return 9; }
+        if (reset-date-input.has-focus) { return 10; }
+        if (time-format-input.has-focus) { return 11; }
+        if (fx-input.has-focus) { return 12; }
+        if (layer-input.has-focus) { return 13; }
+        if (frame.primary-has-focus) { return 14; }
+        if (frame.secondary-has-focus) { return 15; }
+        return -1;
+    }
+
+    // Tab/Shift+Tab 首尾循环。
+    function cycle-focus(backwards: bool) {
+        let count = root.focus-count();
+        let detected = root.focused-item();
+        let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards) {
+            root.focus-index = Math.mod(current + count - 1, count);
+        } else {
+            root.focus-index = Math.mod(current + 1, count);
+        }
+        root.focus-item(root.focus-index);
+    }
+
+    init => {
+        frame.take-focus();
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
+    dialog-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        accessible-role: region;
+        accessible-label: DesignerVariableDialogState.title;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+
+        frame := FormDialogFrame {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 560px;
+            title: DesignerVariableDialogState.title;
+            error-text: DesignerVariableDialogState.error-text;
+
+            confirm => {
+                DesignerVariableDialogState.submit();
+            }
+            cancel => {
+                DesignerVariableDialogState.cancel();
+            }
+
+            VerticalLayout {
+                width: 100%;
+                spacing: 10px;
+
+                Text {
+                    text: "基础";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    font-weight: 600;
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "标识"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    id-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.variable-id;
+                        placeholder: "字母/数字/下划线/短横线，如 batch_no";
+                        label: "变量标识";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "显示名称"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    name-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.name;
+                        placeholder: "显示名称，如 批次号";
+                        label: "变量显示名称";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "默认值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    value-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.value;
+                        placeholder: "变量当前值，可留空";
+                        label: "变量默认值";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "预置值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    pre-value-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.pre-value;
+                        placeholder: "上一次的值，可留空";
+                        label: "变量预置值";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "图标"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    icon-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.icon;
+                        placeholder: "图标标识，可留空";
+                        label: "变量图标";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "父级"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    parent-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.parent-id;
+                        placeholder: "父级变量标识，可留空";
+                        label: "父级变量标识";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                Text {
+                    text: "序列号";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    font-weight: 600;
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "自动递增"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    auto-add-combo := ComboBox {
+                        width: 100%;
+                        items: root.auto-add-items;
+                        selected-index <=> DesignerVariableDialogState.auto-add-index;
+                        label: "自动递增";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "步长"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    add-number-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.add-number;
+                        placeholder: "整数，留空按 0";
+                        label: "自动递增步长";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "重置周期"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    auto-reset-combo := ComboBox {
+                        width: 100%;
+                        items: root.auto-reset-items;
+                        selected-index <=> DesignerVariableDialogState.auto-reset-index;
+                        label: "重置周期";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "重置值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    reset-value-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.reset-value;
+                        placeholder: "整数，留空按 0";
+                        label: "自动重置值";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "重置日期"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    reset-date-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.reset-date;
+                        placeholder: "整数，留空按 0";
+                        label: "重置日期";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "时间格式"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    time-format-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.time-format;
+                        placeholder: "如 yyyyMMdd（可留空）";
+                        label: "时间格式";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                Text {
+                    text: "高级";
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                    font-weight: 600;
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "特效"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    fx-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.fx;
+                        placeholder: "逗号分隔，如 shadow,glow（可留空）";
+                        label: "特效列表";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Text { text: "图层"; color: Theme.muted; font-size: Theme.font-size-sm; }
+
+                    layer-input := Input {
+                        width: 100%;
+                        text <=> DesignerVariableDialogState.layer;
+                        placeholder: "逗号分隔，如 L1,L2（可留空）";
+                        label: "图层列表";
+                        accepted => { frame.default-action(); }
+                    }
+                }
+            }
+        }
+    }
+}
