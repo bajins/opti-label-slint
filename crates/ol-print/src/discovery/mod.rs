@@ -106,7 +106,7 @@ pub fn system_now_ms() -> i64 {
     }
 }
 
-/// 发现模块错误：配置非法、网络初始化失败与报文编解码失败。
+/// 发现模块错误：配置非法、网络初始化失败、服务启动失败与报文编解码失败。
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
     /// 配置值无法解析或超出协议范围。
@@ -115,6 +115,9 @@ pub enum DiscoveryError {
     /// 网络资源（套接字、组播组、监听端口）初始化失败。
     #[error("发现网络初始化失败: {0}")]
     Network(#[from] IoError),
+    /// 服务编排启动失败（Provider 装配超时或启动状态不可用）。
+    #[error("发现服务启动失败: {0}")]
+    Startup(String),
     /// 报文序列化失败或超出协议上限。
     #[error("发现报文编解码失败: {0}")]
     Codec(String),

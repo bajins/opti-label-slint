@@ -220,10 +220,11 @@ impl Default for SwappableDiscoveryPeers {
 }
 
 impl DiscoveryPeersPort for SwappableDiscoveryPeers {
-    /// 未绑定或发现未启用时返回 `None`；否则把 `PeerInfo` 快照映射为远程行。
+    /// 未绑定、发现未启用或服务未运行（启动超时/已停机）时返回 `None`；否则把
+    /// `PeerInfo` 快照映射为远程行。
     fn discover_peers(&self) -> Option<Vec<RemotePrinterRow>> {
         let service = self.inner.get()?;
-        if !service.is_enabled() {
+        if !service.is_enabled() || !service.is_running() {
             return None;
         }
         Some(
@@ -450,14 +451,25 @@ mod tests {
         port.bind(Arc::clone(&disabled));
         assert_eq!(port.discover_peers(), None);
 
-        // 启用但尚未发现对端：返回空列表（页面按成功摘要展示 0 台远程）。
+        // 启用但未运行（未启动/启动超时回滚/已停机）：按未启用处理。
         let port = SwappableDiscoveryPeers::new();
         let mut config = ol_core::config::defaults();
         config.discovery.enabled = true;
         let properties = DiscoveryProperties::from_config(&config).expect("启用配置");
         let no_printers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = Arc::new(Vec::new);
         let enabled = Arc::new(DiscoveryServiceImpl::new(properties, no_printers));
-        port.bind(enabled);
+        port.bind(Arc::clone(&enabled));
+        assert_eq!(port.discover_peers(), None);
+
+        // 启动后（无对端）返回空列表（页面按成功摘要展示 0 台远程）；停机后恢复未启用。
+        let tasks = crate::tasks::TaskRunner::new().expect("后台运行时");
+        tasks
+            .runtime_handle()
+            .block_on(enabled.start_with_timeout(Some(std::time::Duration::from_millis(500))))
+            .expect("无子 Provider 时应能启动");
         assert_eq!(port.discover_peers(), Some(Vec::new()));
+        tasks.runtime_handle().block_on(enabled.shutdown());
+        assert_eq!(port.discover_peers(), None);
+        drop(tasks);
     }
 }

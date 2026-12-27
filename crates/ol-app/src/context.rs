@@ -399,11 +399,14 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     // 系统配置页经公开端口启停监控，绑定后与自动恢复共用同一服务实例。
     context.watch.set_service(Arc::clone(&ocr.watch));
     // 发现服务：配置非法时降级为未启用（源 Spring 校验失败会终止上下文，差异见 parity）；
-    // 启用时先启动，再由 HTTP 合并发现路由，保证状态/对端接口立即可用。
+    // 启用时先启动，再由 HTTP 合并发现路由，保证状态/对端接口立即可用。启动超时时服务
+    // 已回滚为未运行（可重试），此轮按「远程发现不可用」降级。
     match DiscoveryServices::build(&context.config, &print) {
         Ok(discovery) => {
             context.discovery.bind(Arc::clone(&discovery.service));
-            discovery.start(&context.tasks);
+            if let Err(error) = discovery.start(&context.tasks) {
+                warn!("客户端发现服务启动失败（本次按远程发现不可用处理）: {error}");
+            }
             let _ = context.discovery_services.set(discovery);
         }
         Err(error) => {
@@ -413,7 +416,7 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     let discovery_state = context
         .discovery_services
         .get()
-        .filter(|discovery| discovery.enabled())
+        .filter(|discovery| discovery.enabled() && discovery.service.is_running())
         .map(|discovery| {
             Arc::new(DiscoveryApiState::new(
                 Arc::clone(&discovery.service) as Arc<dyn DiscoveryService>

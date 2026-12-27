@@ -231,7 +231,10 @@ impl MdnsProvider {
         let service = build_service_info(&self.config, &self_info, &host_name, (self.now_ms)())?;
         let fullname = service.get_fullname().to_owned();
         let daemon = ServiceDaemon::new().map_err(network_error)?;
-        pin_interface(&daemon, &self_info.ip);
+        if let Err(error) = pin_interface(&daemon, &self_info.ip) {
+            shutdown_daemon(&daemon);
+            return Err(error);
+        }
         let receiver = match daemon.browse(&self.config.service_type) {
             Ok(receiver) => receiver,
             Err(error) => {
@@ -470,22 +473,32 @@ fn build_service_info(
 ///
 /// 形参 `daemon`：mdns-sd 守护进程；
 /// 形参 `ip`：自身 IP 文本。
-fn pin_interface(daemon: &ServiceDaemon, ip: &str) {
+///
+/// 关闭全部网卡成功后启用目标网卡失败时，先尽力恢复全部网卡并返回错误（源绑定具体地址
+/// 失败会拒绝启动该 Provider），避免「零网卡静默不发现」；非数值/非本机地址仅告警并
+/// 保持全部网卡（网卡能力差异见 parity）。
+fn pin_interface(daemon: &ServiceDaemon, ip: &str) -> Result<(), DiscoveryError> {
     let Ok(address) = ip.parse::<IpAddr>() else {
         debug!(ip, "mDNS 自身 IP 非数值地址，使用全部网卡");
-        return;
+        return Ok(());
     };
     if !is_local_interface(address) {
         warn!(ip, "mDNS 自身 IP 不属于本机网卡，使用全部网卡");
-        return;
+        return Ok(());
     }
     if let Err(error) = daemon.disable_interface(IfKind::All) {
         warn!(%error, "mDNS 关闭全部网卡失败");
-        return;
+        return Ok(());
     }
     if let Err(error) = daemon.enable_interface(address) {
-        warn!(ip, %error, "mDNS 指定网卡启用失败");
+        // 源 jmDNS.create(具体地址) 失败会拒绝启动；恢复全部网卡后再返回错误，由调用方
+        // 关闭守护进程回滚，避免留下零网卡状态。
+        if let Err(restore_error) = daemon.enable_interface(IfKind::All) {
+            warn!(%restore_error, "mDNS 恢复全部网卡失败");
+        }
+        return Err(network_error(error));
     }
+    Ok(())
 }
 
 /// 判断地址是否属于本机任一网卡。
@@ -532,10 +545,13 @@ fn network_error(error: mdns_sd::Error) -> DiscoveryError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
-    use super::{MdnsProvider, build_txt_records, host_label, parse_txt_records};
+    use super::{
+        MdnsProvider, build_txt_records, host_label, is_local_interface, parse_txt_records,
+    };
     use crate::discovery::model::PeerInfo;
     use crate::discovery::{DiscoveryCallback, MdnsProperties};
 
@@ -704,6 +720,13 @@ mod tests {
         provider.shutdown();
         provider.shutdown();
         assert!(!provider.is_running());
+    }
+
+    /// 网卡判定：回环地址属于本机，未指定地址（0.0.0.0）不属于。
+    #[test]
+    fn should_detect_local_interface_address() {
+        assert!(is_local_interface(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!is_local_interface(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
     }
 
     /// 真实 mDNS 冒烟：gated（`OL_DISCOVERY_MDNS_SMOKE=1`），环境不支持时输出 SKIP。

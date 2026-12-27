@@ -7,7 +7,8 @@
 //!
 //! 失败策略：属性映射失败（非法定时器/端口等）只记录告警并返回错误，由装配层降级为
 //! 「发现未启用」，不阻止桌面端与 OCR/打印服务（源 Spring 校验失败会终止上下文，差异
-//! 见 parity 清单）；Provider 级失败由 `DiscoveryServiceImpl` 内部隔离。
+//! 见 parity 清单）；Provider 级失败由 `DiscoveryServiceImpl` 内部隔离；Provider 装配
+//! 超过等待上限时由服务内部回滚运行状态与半启动资源，可再次重试。
 //! 设计意图：本模块只承担应用层装配，发现核心与协议全部位于 `ol-print::discovery`，
 //! 页面经 `DiscoveryPeersPort` 读取，REST/WebSocket 经 `ol-server::DiscoveryApiState`。
 
@@ -27,7 +28,10 @@ pub const DISCOVERY_START_TIMEOUT: Duration = Duration::from_secs(5);
 /// 发现服务停机等待上限：UDP/Gossip 任务回收、Gossip LEAVE 与 mDNS 注销。
 pub const DISCOVERY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// 标准通道等待在服务内超时之外多留的调度余量。
-const WAIT_MARGIN: Duration = Duration::from_secs(1);
+///
+/// Provider 超时回滚可能包含 mDNS 守护进程关闭（最多 2 秒）等收尾，故余量设为 3 秒；
+/// 仅在装配超时的异常路径上增加等待，正常启动立即返回。
+const WAIT_MARGIN: Duration = Duration::from_secs(3);
 
 /// 客户端发现服务集合：共享发现服务句柄。
 pub struct DiscoveryServices {
@@ -62,25 +66,39 @@ impl DiscoveryServices {
 
     /// 启动发现服务；未启用时为空操作。
     ///
-    /// 形参 `tasks`：后台任务执行器，提供共享运行时；可在界面线程或运行时阻塞线程池
-    /// （启动装配任务）中调用——服务在运行时上异步启动，本方法以标准通道阻塞等待结果，
-    /// 不嵌套 `block_on`。
+    /// 形参 `tasks`：后台任务执行器，提供共享运行时。
     ///
-    /// 启动超时或异常只记录告警：发现模块为可选能力，不影响桌面端与 OCR/打印。
-    pub fn start(&self, tasks: &TaskRunner) {
+    /// 返回错误表示 Provider 装配超时（服务已回滚且可重试）或启动任务无响应；调用方
+    /// 记录告警并按「远程发现不可用」降级，不影响桌面端与 OCR/打印。
+    pub fn start(&self, tasks: &TaskRunner) -> Result<(), AppError> {
+        self.start_with_timeout(DISCOVERY_START_TIMEOUT, tasks)
+    }
+
+    /// 以指定装配等待上限启动发现服务（测试注入短超时）。
+    ///
+    /// 形参 `timeout`：Provider 装配最长等待时间；
+    /// 形参 `tasks`：后台任务执行器，提供共享运行时。
+    ///
+    /// 服务在运行时上异步启动，本方法以标准通道等待完成信号，不嵌套 `block_on`；内层
+    /// 超时由 [`DiscoveryServiceImpl::start_with_timeout`] 处理并回滚运行状态，因此不会
+    /// 因等待超时而丢弃处于半启动状态的服务 Future。
+    pub fn start_with_timeout(
+        &self,
+        timeout: Duration,
+        tasks: &TaskRunner,
+    ) -> Result<(), AppError> {
         if !self.enabled() {
-            return;
+            return Ok(());
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let service = Arc::clone(&self.service);
         tasks.spawn_detached(async move {
-            let _ =
-                sender.send(tokio::time::timeout(DISCOVERY_START_TIMEOUT, service.start()).await);
+            let _ = sender.send(service.start_with_timeout(Some(timeout)).await);
         });
-        match receiver.recv_timeout(DISCOVERY_START_TIMEOUT + WAIT_MARGIN) {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => warn!("客户端发现服务启动超时"),
-            Err(_) => warn!("客户端发现服务启动任务无响应"),
+        match receiver.recv_timeout(timeout + WAIT_MARGIN) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(AppError::internal(error.to_string())),
+            Err(_) => Err(AppError::internal("客户端发现服务启动任务无响应")),
         }
     }
 
@@ -114,11 +132,13 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use ol_core::config;
-    use ol_print::discovery::DiscoveryService;
+    use ol_print::discovery::{
+        DiscoveryProperties, DiscoveryService, DiscoveryServiceImpl, ProviderBuilder,
+    };
 
     use super::{DISCOVERY_SHUTDOWN_TIMEOUT, DISCOVERY_START_TIMEOUT, DiscoveryServices};
     use crate::context::build_context;
@@ -279,7 +299,7 @@ mod tests {
         let services = DiscoveryServices::build(&app_config, &print).unwrap();
         assert!(!services.enabled());
         let tasks = TaskRunner::new().unwrap();
-        services.start(&tasks);
+        services.start(&tasks).expect("禁用发现启动应为空操作");
         assert!(!services.service.is_running());
         services.shutdown(&tasks);
         drop(tasks);
@@ -298,7 +318,7 @@ mod tests {
         let services = DiscoveryServices::build(&app_config, &print).unwrap();
         let tasks = TaskRunner::new().unwrap();
 
-        services.start(&tasks);
+        services.start(&tasks).expect("无子 Provider 时应能启动");
         assert!(services.service.is_running());
         assert!(services.service.get_peers().is_empty());
         // 自身打印机来自打印调度器（假目录返回 Printer-A）。
@@ -322,6 +342,55 @@ mod tests {
         drop(print);
         drop(context);
         remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_rollback_and_retry_after_start_timeout() {
+        let mut app_config = config::defaults();
+        app_config.discovery.enabled = true;
+        let properties = DiscoveryProperties::from_config(&app_config).expect("启用配置");
+        let delay = Arc::new(AtomicU64::new(200));
+        let builder: ProviderBuilder = {
+            let delay = Arc::clone(&delay);
+            Arc::new(move |_properties, _self_info, _callback, _now_ms| {
+                let delay = Arc::clone(&delay);
+                Box::pin(async move {
+                    let millis = delay.load(Ordering::SeqCst);
+                    if millis > 0 {
+                        tokio::time::sleep(Duration::from_millis(millis)).await;
+                    }
+                    Ok(Vec::new())
+                })
+            })
+        };
+        let printers: Arc<dyn Fn() -> Vec<String> + Send + Sync> = Arc::new(Vec::new);
+        let now_ms: ol_print::discovery::NowMsFn = Arc::new(|| 1_000);
+        let mut service = DiscoveryServiceImpl::with_clock(properties, printers, now_ms);
+        service.set_provider_builder(builder);
+        let services = DiscoveryServices {
+            service: Arc::new(service),
+        };
+        let tasks = TaskRunner::new().unwrap();
+
+        // 装配超过等待上限：服务内部回滚，应用层收到错误。
+        let error = services
+            .start_with_timeout(Duration::from_millis(50), &tasks)
+            .expect_err("慢装配应超时");
+        assert!(error.to_string().contains("超时"), "实际：{error}");
+        assert!(!services.service.is_running());
+        assert!(services.service.active_provider_types().is_empty());
+        assert!(services.service.get_self_info().is_none());
+
+        // 回滚后可重试成功。
+        delay.store(0, Ordering::SeqCst);
+        services
+            .start_with_timeout(Duration::from_millis(500), &tasks)
+            .expect("回滚后应可重试启动");
+        assert!(services.service.is_running());
+        services.shutdown(&tasks);
+        assert!(!services.service.is_running());
+
+        drop(tasks);
     }
 
     #[test]

@@ -248,6 +248,9 @@ async fn should_ignore_invalid_frames_and_keep_connection() {
         r#"{"x":1}"#,
         r#"{"action":"nope"}"#,
         r#"{"action":123}"#,
+        // 源对 null action 会在 switch 处 NPE 断连；Rust 按无 action 忽略（P-244）。
+        r#"{"action":null}"#,
+        r#"{"action":true}"#,
     ] {
         send_text(&mut socket, payload).await;
     }

@@ -10,6 +10,8 @@
 //!   `OFFLINE`；
 //! * `shutdown`：先停 Provider（UDP/Gossip 释放端口、Gossip 发送 LEAVE、mDNS 注销并
 //!   发送 goodbye），再取消过期清理任务，最后清空注册表；重复调用幂等；
+//! * 生命周期：停止后再次 `start` 可重建 Provider 与注册表；事件发布器关闭后不恢复
+//!   （源分发器同样不可重启），重启后不再分发事件；
 //! * `status`：源 `DiscoveryStatusResult` 三字段（`enabled`/`peerCount`/`activeProviders`）。
 //!
 //! 设计意图：Provider 以 trait 对象隔离（异步心跳/关闭用装箱 Future 保持对象安全），
@@ -288,6 +290,40 @@ struct EvictTask {
     handle: JoinHandle<()>,
 }
 
+/// 启动守卫：`start_with_timeout` 未提交时回滚运行状态与半启动资源。
+struct StartGuard<'a> {
+    /// 被启动的服务。
+    service: &'a DiscoveryServiceImpl,
+    /// 是否已提交（提交后 Drop 不再回滚）。
+    committed: AtomicBool,
+}
+
+impl<'a> StartGuard<'a> {
+    /// 创建未提交守卫。
+    ///
+    /// 形参 `service`：正在启动的服务。
+    fn arm(service: &'a DiscoveryServiceImpl) -> Self {
+        Self {
+            service,
+            committed: AtomicBool::new(false),
+        }
+    }
+
+    /// 标记启动已提交（运行标志与资源保持）。
+    fn commit(&self) {
+        self.committed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for StartGuard<'_> {
+    /// 未提交即返回/被取消时回滚，避免 `running=true` 卡死与不可重试。
+    fn drop(&mut self) {
+        if !self.committed.load(Ordering::SeqCst) {
+            self.service.rollback_start();
+        }
+    }
+}
+
 /// 客户端发现服务聚合实现。
 pub struct DiscoveryServiceImpl {
     /// 发现模块属性（clientId/clientName/port 已在上层解析）。
@@ -314,8 +350,8 @@ pub struct DiscoveryServiceImpl {
     active_types: Mutex<Vec<String>>,
     /// 已启动 Provider（停止时逐个关闭）。
     providers: tokio::sync::Mutex<Vec<Box<dyn DiscoveryProvider>>>,
-    /// 过期清理任务。
-    evict: tokio::sync::Mutex<Option<EvictTask>>,
+    /// 过期清理任务（同步锁仅短暂持有，避免启动收尾与回滚之间出现 await 取消点）。
+    evict: Mutex<Option<EvictTask>>,
 }
 
 impl DiscoveryServiceImpl {
@@ -380,7 +416,7 @@ impl DiscoveryServiceImpl {
             closed: Arc::new(AtomicBool::new(false)),
             active_types: Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),
-            evict: tokio::sync::Mutex::new(None),
+            evict: Mutex::new(None),
         }
     }
 
@@ -410,14 +446,37 @@ impl DiscoveryServiceImpl {
     ///
     /// 总开关未启用时为空操作；重复调用幂等。单个 Provider 失败不影响其余 Provider，
     /// 也不阻止服务进入运行状态（对齐源 `AbstractDiscoveryProvider.start` 吞掉异常）。
+    /// 不限制 Provider 装配时长；应用层应使用 [`Self::start_with_timeout`] 设置等待上限。
     pub async fn start(&self) {
+        if let Err(error) = self.start_with_timeout(None).await {
+            warn!(%error, "客户端发现服务启动失败");
+        }
+    }
+
+    /// 启动发现服务，可限制 Provider 装配时长。
+    ///
+    /// 形参 `timeout`：Provider 装配（含网络绑定、DNS 解析等）的最长等待时间；`None`
+    /// 表示不限制。
+    ///
+    /// 超时或被取消时回滚运行标志、活跃类型、自身信息与已创建的清理任务，并停止已创建
+    /// 的 Provider（未提交的 Provider 随装配 Future 丢弃触发各自停止信号），使服务可再次
+    /// `start` 重试；返回 [`DiscoveryError::Startup`] 由调用方记录并降级。
+    ///
+    /// 提交顺序（写入 Provider → 启动清理任务 → 提交守卫）之间没有 await 取消点，避免
+    /// 半提交状态；单个 Provider 启动失败仍按源语义继续运行其余 Provider。
+    pub async fn start_with_timeout(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<(), DiscoveryError> {
         if !self.properties.enabled {
             debug!("客户端发现服务未启用，跳过启动");
-            return;
+            return Ok(());
         }
         if self.running.swap(true, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
+        // 守卫在装配未完成而返回/被取消时回滚运行标志与半启动资源，保证可重试。
+        let guard = StartGuard::arm(self);
         let self_info = self.build_self_info((self.now_ms)());
         info!(
             client_id = %self_info.client_id,
@@ -434,24 +493,72 @@ impl DiscoveryServiceImpl {
             events: self.events.clone(),
             closed: Arc::clone(&self.closed),
         });
-        match (self.provider_builder)(
+        let build = (self.provider_builder)(
             self.properties.clone(),
             self_info,
             callback,
             Arc::clone(&self.now_ms),
-        )
-        .await
-        {
-            Ok(providers) => {
-                *self.providers.lock().await = providers;
+        );
+        let built = match timeout {
+            Some(limit) => match tokio::time::timeout(limit, build).await {
+                Ok(result) => result,
+                Err(_) => {
+                    error!(
+                        timeout_ms = limit.as_millis(),
+                        "发现 Provider 装配超时，回滚启动状态"
+                    );
+                    return Err(DiscoveryError::Startup(format!(
+                        "发现 Provider 装配超时（{} 毫秒）",
+                        limit.as_millis()
+                    )));
+                }
+            },
+            None => build.await,
+        };
+        let providers = match built {
+            Ok(providers) => providers,
+            Err(error) => {
+                error!(%error, "发现 Provider 装配失败");
+                Vec::new()
             }
-            Err(error) => error!(%error, "发现 Provider 装配失败"),
+        };
+        // 以下为同步提交区：无 await 取消点，取消只可能发生在装配阶段（局部 Provider
+        // 随 Future 丢弃停止）。
+        {
+            let mut slot = match self.providers.try_lock() {
+                Ok(slot) => slot,
+                Err(_) => {
+                    drop(providers);
+                    return Err(DiscoveryError::Startup(
+                        "发现 Provider 列表被占用，启动中止".to_owned(),
+                    ));
+                }
+            };
+            *slot = providers;
         }
-        self.spawn_evict_task().await;
+        self.spawn_evict_task();
+        guard.commit();
         info!(
             active_providers = ?self.active_provider_types(),
             "客户端发现服务已启动"
         );
+        Ok(())
+    }
+
+    /// 回滚未提交的启动：重置运行标志/活跃类型/自身信息、停止清理任务与已写入的 Provider。
+    ///
+    /// 仅在启动守卫未提交时调用；Provider 的 `Drop` 负责发出各自停止信号（UDP/Gossip
+    /// 停止任务，mDNS 停止事件线程并注销服务）。
+    fn rollback_start(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        *lock_mutex(&self.active_types) = Vec::new();
+        *write_lock(&self.self_info) = None;
+        if let Some(task) = lock_mutex(&self.evict).take() {
+            let _ = task.stop.send(true);
+        }
+        if let Ok(mut providers) = self.providers.try_lock() {
+            providers.clear();
+        }
     }
 
     /// 停止发现服务：关闭 Provider、取消过期清理并清空注册表。
@@ -470,7 +577,9 @@ impl DiscoveryServiceImpl {
             provider.shutdown().await;
             debug!(provider = provider_type, "发现 Provider 已停止");
         }
-        if let Some(task) = self.evict.lock().await.take() {
+        // 先在独立语句中取出任务，确保标准互斥锁守卫不跨越下方 await（Future 需 Send）。
+        let evict_task = lock_mutex(&self.evict).take();
+        if let Some(task) = evict_task {
             let _ = task.stop.send(true);
             if tokio::time::timeout(EVICT_TASK_SHUTDOWN_TIMEOUT, task.handle)
                 .await
@@ -520,7 +629,7 @@ impl DiscoveryServiceImpl {
     ///
     /// ticker 首个 tick 立即触发，先消耗一次以对齐源 `scheduleAtFixedRate` 的
     /// 「首次延迟一个周期」。
-    async fn spawn_evict_task(&self) {
+    fn spawn_evict_task(&self) {
         let interval = self.properties.evict_interval;
         // 属性映射期已校验间隔非零且在安全上限内；直接构造参数时的兜底避免
         // `tokio::time::interval` 对 0 间隔 panic。
@@ -557,10 +666,14 @@ impl DiscoveryServiceImpl {
             }
             debug!("发现过期清理任务退出");
         });
-        *self.evict.lock().await = Some(EvictTask {
+        if let Some(previous) = lock_mutex(&self.evict).replace(EvictTask {
             stop: stop_tx,
             handle,
-        });
+        }) {
+            // 正常路径不会重复创建；若出现则停止旧任务，避免两份清理并行。
+            let _ = previous.stop.send(true);
+            warn!("发现过期清理任务被重复创建，已停止旧任务");
+        }
     }
 }
 
@@ -674,7 +787,7 @@ fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
@@ -1091,16 +1204,101 @@ mod tests {
         assert_eq!(events.try_recv().unwrap_err(), TryRecvError::Empty);
     }
 
-    /// 停止后再次启动允许（源 SmartLifecycle 语义）：重新装配 Provider。
+    /// 停止后再次启动允许重建 Provider 与注册表；事件发布器保持关闭（源分发器同样
+    /// 不可重启），重启后不再分发事件。
     #[tokio::test]
-    async fn should_restart_after_shutdown() {
+    async fn should_rebuild_providers_after_shutdown_without_reopening_events() {
         let (service, _, capture) = fake_service(base_properties(), 1_000, "10.0.0.5", &[]);
         service.start().await;
         service.shutdown().await;
+        let mut events = service.subscribe();
         service.start().await;
         assert!(service.is_running());
         assert_eq!(capture.calls(), 2);
+        let callback = capture.callback();
+        callback.peer_discovered(peer("after-restart"));
+        assert!(
+            matches!(events.try_recv(), Err(TryRecvError::Empty)),
+            "停止后事件发布器不恢复（源同）"
+        );
         service.shutdown().await;
+    }
+
+    /// Provider 装配超时时回滚运行状态并停止半启动资源，随后可重试启动。
+    #[tokio::test]
+    async fn should_rollback_and_retry_when_provider_build_times_out() {
+        /// 装配期间持有、被丢弃即代表回滚的探针。
+        struct DropProbe(Arc<AtomicUsize>);
+
+        impl Drop for DropProbe {
+            /// 记录一次丢弃（半启动资源已随 Future 取消而停止）。
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let delay = Arc::new(AtomicU64::new(200));
+        let probe = Arc::new(AtomicUsize::new(0));
+        let counters = Arc::new(ProbeCounters::default());
+        let builder: ProviderBuilder = {
+            let delay = Arc::clone(&delay);
+            let probe = Arc::clone(&probe);
+            let counters = Arc::clone(&counters);
+            Arc::new(move |_properties, _self_info, _callback, _now_ms| {
+                let delay = Arc::clone(&delay);
+                let probe = Arc::clone(&probe);
+                let counters = Arc::clone(&counters);
+                Box::pin(async move {
+                    let _probe = DropProbe(Arc::clone(&probe));
+                    let millis = delay.load(Ordering::SeqCst);
+                    if millis > 0 {
+                        tokio::time::sleep(Duration::from_millis(millis)).await;
+                    }
+                    let provider: Box<dyn DiscoveryProvider> = Box::new(FakeProvider {
+                        kind: "mdns",
+                        counters,
+                    });
+                    Ok(vec![provider])
+                })
+            })
+        };
+        let (_, clock) = fake_clock(1_000);
+        let mut service = DiscoveryServiceImpl::with_parts(
+            base_properties(),
+            printers(&[]),
+            clock,
+            local_ip("10.0.0.5"),
+        );
+        service.set_provider_builder(builder);
+        let service = Arc::new(service);
+
+        // 第一次：装配超过 50ms，超时回滚且半启动资源被停止。
+        let error = service
+            .start_with_timeout(Some(Duration::from_millis(50)))
+            .await
+            .expect_err("慢装配应超时");
+        assert!(error.to_string().contains("超时"), "实际：{error}");
+        assert!(!service.is_running());
+        assert!(service.active_provider_types().is_empty());
+        assert!(service.get_self_info().is_none());
+        assert!(service.get_peers().is_empty());
+        assert_eq!(
+            probe.load(Ordering::SeqCst),
+            1,
+            "装配 Future 丢弃应触发半启动资源清理"
+        );
+
+        // 第二次：装配立即完成，可重试启动。
+        delay.store(0, Ordering::SeqCst);
+        service
+            .start_with_timeout(Some(Duration::from_millis(500)))
+            .await
+            .expect("回滚后应可重试启动");
+        assert!(service.is_running());
+        service.trigger_heartbeat().await;
+        assert_eq!(counters.heartbeats.load(Ordering::SeqCst), 1);
+        service.shutdown().await;
+        assert!(!service.is_running());
     }
 
     /// 状态查询在启动前为启用但无对端/无 Provider。
