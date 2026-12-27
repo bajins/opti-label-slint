@@ -500,6 +500,8 @@ pub struct WorkbenchModel {
     line_group_seq: usize,
     /// 码轨组名分配计数（与行轨独立）。
     qr_group_seq: usize,
+    /// 段身份分配计数（模型内唯一，用于变更/删除定位）。
+    segment_identity_seq: u64,
     /// 状态变更序号。
     revision: u64,
 }
@@ -642,6 +644,7 @@ impl WorkbenchModel {
             slice_utf16(&text, start, end),
             group_name,
         );
+        segment.identity = self.next_segment_identity();
         if let Some(existing) = copied {
             segment.tier = existing.tier;
             segment.escape = existing.escape;
@@ -907,6 +910,7 @@ impl WorkbenchModel {
             slice_utf16(&source_text, start, end),
             name,
         );
+        segment.identity = self.next_segment_identity();
         segment.field = field
             .filter(|field| !java_is_blank(field))
             .map(str::to_owned);
@@ -1117,6 +1121,30 @@ impl WorkbenchModel {
         true
     }
 
+    /// 回显/反解重建专用：恢复段档位，不释放手改锁、不规范化引用、不重排组号。
+    ///
+    /// 形参 `segment`：目标段（按模型内唯一段身份定位）；
+    /// 形参 `tier`：要恢复的字符类型档位。
+    /// 返回是否找到并应用段。
+    pub fn restore_segment_tier(&mut self, segment: &SegmentEntry, tier: ValueTier) -> bool {
+        let Some((source, track_index, segment_index)) = self.locate_segment(segment) else {
+            return false;
+        };
+        let target = match source {
+            SegSource::Line => self
+                .line_segments
+                .get_mut(track_index)
+                .and_then(|segments| segments.get_mut(segment_index)),
+            SegSource::Qr => self.qr.segments.get_mut(segment_index),
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        target.tier = tier;
+        self.bump();
+        true
+    }
+
     /// 设置段替换规则（空白归一为清空），并按字段级同步同字段全部段。
     ///
     /// 形参 `segment`：编辑来源段；
@@ -1150,10 +1178,7 @@ impl WorkbenchModel {
         };
         for segments in &mut self.line_segments {
             for other in segments {
-                if other.source == source
-                    && other.group_name == segment.group_name
-                    && other.source_index == segment.source_index
-                {
+                if other.identity == segment.identity {
                     continue;
                 }
                 if other.field.as_deref() == Some(field.as_str()) {
@@ -1162,10 +1187,7 @@ impl WorkbenchModel {
             }
         }
         for other in &mut self.qr.segments {
-            if other.source == source
-                && other.group_name == segment.group_name
-                && other.source_index == segment.source_index
-            {
+            if other.identity == segment.identity {
                 continue;
             }
             if other.field.as_deref() == Some(field.as_str()) {
@@ -1531,6 +1553,7 @@ impl WorkbenchModel {
                 slice_utf16(&content, start, end),
                 group_name,
             );
+            segment.identity = self.next_segment_identity();
             segment.tier = existing.tier;
             segment.escape = existing.escape;
             self.qr.segments.push(segment);
@@ -1544,7 +1567,7 @@ impl WorkbenchModel {
             return false;
         }
         let group_name = self.allocate_qr_group_name();
-        let segment = SegmentEntry::new(
+        let mut segment = SegmentEntry::new(
             SegSource::Qr,
             self.qr.selected.unwrap_or(0),
             start,
@@ -1552,6 +1575,7 @@ impl WorkbenchModel {
             slice_utf16(&content, start, end),
             group_name,
         );
+        segment.identity = self.next_segment_identity();
         self.qr.segments.push(segment);
         self.release_qr_manual_locks();
         remove_ignored_overlap(&mut self.qr.ignored_ranges, start, end);
@@ -1781,14 +1805,17 @@ impl WorkbenchModel {
         }
     }
 
-    /// 定位段（按来源轨 + 持久组名；不依赖可能过期的来源索引）。
+    /// 定位段（按模型内唯一段身份；显式回显重名不影响定位）。
     fn locate_segment(&self, segment: &SegmentEntry) -> Option<(SegSource, usize, usize)> {
+        if segment.identity == 0 {
+            return None;
+        }
         match segment.source {
             SegSource::Line => {
                 for (line_index, segments) in self.line_segments.iter().enumerate() {
                     if let Some(segment_index) = segments
                         .iter()
-                        .position(|candidate| candidate.group_name == segment.group_name)
+                        .position(|candidate| candidate.identity == segment.identity)
                     {
                         return Some((SegSource::Line, line_index, segment_index));
                     }
@@ -1799,7 +1826,7 @@ impl WorkbenchModel {
                 .qr
                 .segments
                 .iter()
-                .position(|candidate| candidate.group_name == segment.group_name)
+                .position(|candidate| candidate.identity == segment.identity)
                 .map(|segment_index| (SegSource::Qr, 0, segment_index)),
         }
     }
@@ -1861,6 +1888,12 @@ impl WorkbenchModel {
             }
         }
         None
+    }
+
+    /// 分配模型内唯一段身份（从 1 递增；回显显式重名不阻止，但身份定位互不干扰）。
+    fn next_segment_identity(&mut self) -> u64 {
+        self.segment_identity_seq = self.segment_identity_seq.wrapping_add(1);
+        self.segment_identity_seq
     }
 
     /// 行轨组名分配（segN 递增，跳过回显段已占用名，删除不回收序号）。
@@ -2025,12 +2058,12 @@ fn is_ref_mismatch(reference: &str, names: &BTreeSet<String>, group_count: usize
     false
 }
 
-/// 两个段是否同一逻辑段（同来源轨 + 同持久组名）。
+/// 两个段是否同一逻辑段（同一模型内唯一段身份；身份 0 视为不同段）。
 ///
 /// 形参 `left`：段 a；
 /// 形参 `right`：段 b。
 fn is_same_segment(left: &SegmentEntry, right: &SegmentEntry) -> bool {
-    left.source == right.source && left.group_name == right.group_name
+    left.identity != 0 && left.identity == right.identity
 }
 
 /// 向字段来源组追加来源（字段首次出现时新建组）。
@@ -2050,11 +2083,13 @@ fn push_field_source(groups: &mut Vec<FieldSourceGroup>, field: String, source: 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use ol_core::rule::block::OcrTextBlock;
 
     use super::{LineTrack, QrOrigin, TextLine, WorkbenchModel};
-    use crate::rulegen::ValueTier;
     use crate::rulegen::segment::{FoldedRange, SegSource, SegmentEntry};
+    use crate::rulegen::{ConfirmCollector, ValueTier};
 
     fn model_with_lines() -> WorkbenchModel {
         let mut model = WorkbenchModel::new();
@@ -2213,7 +2248,7 @@ mod tests {
         assert_eq!(model.qr_segments()[0].group_no(), 1);
         assert_eq!(model.qr_segments()[1].group_no(), 2);
         assert!(model.add_qr_segment(1, 5));
-        let groups: std::collections::BTreeSet<&str> = model
+        let groups: BTreeSet<&str> = model
             .qr_segments()
             .iter()
             .map(SegmentEntry::group_name)
@@ -2222,7 +2257,7 @@ mod tests {
             groups,
             ["seg1", "seg2", "seg3"]
                 .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
+                .collect::<BTreeSet<_>>()
         );
 
         // 行/码两轨独立计数
@@ -3131,7 +3166,7 @@ mod tests {
         let qr_segment = model.qr_segments()[0].clone();
         assert!(model.set_segment_field(&qr_segment, Some("lotno")));
 
-        let mut collector = crate::rulegen::ConfirmCollector::new();
+        let mut collector = ConfirmCollector::new();
         collector.add_model_sources(&model, "OCR-MASTER", "QR-MASTER");
         collector.set_ocr_master_rule(Some("OCR-MASTER"));
         collector.set_qr_master_rule(Some("QR-MASTER"), 1);
@@ -3418,5 +3453,135 @@ mod tests {
         // 行 1 无标记：批量忽略使其成为最后操作者，数字引用规范回组名
         assert_eq!(model.mark_unmarked_lines_as_ignored(), vec![1]);
         assert_eq!(model.segments_of(0).unwrap()[0].extraction_ref(), "$seg1");
+    }
+
+    #[test]
+    fn should_keep_remaining_group_when_one_of_nested_pair_removed() {
+        let mut model = model_with_lines();
+        assert!(model.add_segment_range(0, 4, 16)); // seg1（先注册 = 外组）
+        assert!(model.add_segment_range(0, 4, 16)); // seg2（同区间嵌套内组）
+        assert_eq!(model.segments_of(0).unwrap().len(), 2);
+
+        assert!(model.remove_segment(&model.segments_of(0).unwrap()[0].clone()));
+        let remaining = model.segments_of(0).unwrap()[0].clone();
+        assert_eq!(remaining.group_name(), "seg2");
+        assert_eq!(remaining.start(), 4);
+        assert_eq!(remaining.end(), 16);
+        assert_eq!(remaining.extraction_ref(), "$seg2");
+        assert_eq!(remaining.group_no(), 1);
+
+        assert!(model.remove_segment(&remaining));
+        assert!(model.segments_of(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn should_preserve_explicit_ref_when_field_changes_after_reproduce() {
+        let mut model = model_with_lines();
+        let segment = model
+            .reproduce_segment(
+                SegSource::Line,
+                0,
+                4,
+                16,
+                Some("seg1"),
+                Some("lotno"),
+                Some("$1"),
+                None,
+            )
+            .unwrap();
+        assert!(model.set_segment_field(&segment, Some("pn")));
+        let updated = model.segments_of(0).unwrap()[0].clone();
+        assert_eq!(updated.group_name(), "seg1");
+        assert_eq!(updated.extraction_ref(), "$1");
+    }
+
+    #[test]
+    fn should_restore_tier_without_releasing_locks_or_normalizing_refs() {
+        let mut line = model_with_lines();
+        assert!(line.manual_edit_line_rule(0, Some("LOCKED-LINE")));
+        line.manual_edit_ocr_rule(Some("LOCKED-MASTER"));
+        let segment = line
+            .reproduce_segment(
+                SegSource::Line,
+                0,
+                4,
+                16,
+                Some("seg1"),
+                Some("pn"),
+                Some("$1"),
+                None,
+            )
+            .unwrap();
+        // 回显注册本身不释放手改锁；恢复档位同样不释放、不规范化引用
+        assert_eq!(line.manual_line_rule(0), Some("LOCKED-LINE"));
+        assert_eq!(line.manual_ocr_rule(), Some("LOCKED-MASTER"));
+        assert!(line.restore_segment_tier(&segment, ValueTier::Numeric));
+        let updated = line.segments_of(0).unwrap()[0].clone();
+        assert_eq!(updated.tier(), ValueTier::Numeric);
+        assert_eq!(updated.extraction_ref(), "$1");
+        assert_eq!(line.manual_line_rule(0), Some("LOCKED-LINE"));
+        assert_eq!(line.manual_ocr_rule(), Some("LOCKED-MASTER"));
+
+        let mut qr = WorkbenchModel::new();
+        qr.load_qr_contents(&["*A123*B456"]);
+        qr.manual_edit_qr_rule(Some("LOCKED-QR"));
+        let qr_segment = qr
+            .reproduce_segment(
+                SegSource::Qr,
+                0,
+                1,
+                5,
+                Some("seg1"),
+                Some("pn"),
+                Some("$1"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(qr.manual_qr_rule(), Some("LOCKED-QR"));
+        assert!(qr.restore_segment_tier(&qr_segment, ValueTier::Alphanumeric));
+        assert_eq!(qr.qr_segments()[0].tier(), ValueTier::Alphanumeric);
+        assert_eq!(qr.qr_segments()[0].extraction_ref(), "$1");
+        assert_eq!(qr.manual_qr_rule(), Some("LOCKED-QR"));
+    }
+
+    #[test]
+    fn should_locate_segments_by_identity_when_group_names_duplicate() {
+        let mut model = model_with_lines();
+        let first = model
+            .reproduce_segment(
+                SegSource::Line,
+                0,
+                0,
+                3,
+                Some("dup"),
+                Some("pn"),
+                Some("$dup"),
+                None,
+            )
+            .unwrap();
+        let second = model
+            .reproduce_segment(
+                SegSource::Line,
+                1,
+                0,
+                3,
+                Some("dup"),
+                Some("lot"),
+                Some("$dup"),
+                None,
+            )
+            .unwrap();
+        assert_ne!(first.identity(), second.identity());
+
+        // 按身份改一段不影响同名另一段
+        assert!(model.set_segment_field(&first, Some("sn")));
+        assert_eq!(model.segments_of(0).unwrap()[0].field(), Some("sn"));
+        assert_eq!(model.segments_of(1).unwrap()[0].field(), Some("lot"));
+
+        // 按身份删除同名一段，另一段保留
+        assert!(model.remove_segment(&second));
+        assert_eq!(model.segments_of(0).unwrap().len(), 1);
+        assert!(model.segments_of(1).unwrap().is_empty());
+        assert!(!model.remove_segment(&second));
     }
 }

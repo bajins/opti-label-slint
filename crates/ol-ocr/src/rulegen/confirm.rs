@@ -55,6 +55,37 @@ pub struct PlannedRule {
     pub anomaly: Option<String>,
 }
 
+impl PlannedRule {
+    /// 由确认弹窗可编辑输入合并规则（对齐源 `mergeEditable`）。
+    ///
+    /// 空白输入折叠为 `None`（保留存量值），非空输入 trim 后覆盖；不可编辑列
+    /// （目标字段/来源标注/异常）取原计划值。
+    ///
+    /// 形参 `ocr_expression`：识别提取规则输入框当前值；
+    /// 形参 `escape`：替换规则输入框当前值；
+    /// 形参 `qrcode_expression`：二维码提取规则输入框当前值。
+    pub fn merge_editable(
+        &self,
+        ocr_expression: Option<&str>,
+        escape: Option<&str>,
+        qrcode_expression: Option<&str>,
+    ) -> Self {
+        fn normalize(value: Option<&str>) -> Option<String> {
+            value
+                .filter(|value| !java_is_blank(value))
+                .map(|value| java_trim(value).to_owned())
+        }
+        Self {
+            target_field: self.target_field.clone(),
+            ocr_expression: normalize(ocr_expression),
+            escape: normalize(escape),
+            qrcode_expression: normalize(qrcode_expression),
+            source_label: self.source_label.clone(),
+            anomaly: self.anomaly.clone(),
+        }
+    }
+}
+
 /// 将覆盖的存量规则（信息展示；确认应用时字段级覆盖）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictRule {
@@ -144,51 +175,70 @@ impl ApplySummary {
     }
 }
 
-/// 确认计划统计（新增/覆盖/冲突/歧义）。
+/// 确认计划统计（新增/覆盖/冲突/歧义；覆盖仅计实际值变化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlanStatistics {
     /// 计划规则数。
     pub planned_rules: usize,
     /// 存量不存在的新字段数。
     pub new_fields: usize,
-    /// 存量同字段覆盖数。
+    /// 存量同字段且实际发生值变化的覆盖数。
     pub overwritten_fields: usize,
-    /// 「将覆盖」冲突条数。
+    /// 存量同字段但计划值与存量一致的未变化数。
+    pub unchanged_fields: usize,
+    /// 「将覆盖」冲突条数（信息展示口径，含未变化项）。
     pub conflicts: usize,
     /// 全码回测歧义。
     pub qr_ambiguous: bool,
+    /// 实际新增/覆盖条数（与 `ApplySummary::changed_count` 一致，供
+    /// 「已生成/覆盖 N 条规则」提示使用）。
+    pub changed: usize,
 }
 
 impl ConfirmPlan {
     /// 按存量规则基准统计新增/覆盖/冲突（不改变计划）。
     ///
+    /// 覆盖/未变化按字段级覆盖后的实际值差异统计；`conflicts` 为源「将覆盖」
+    /// 信息展示口径（存量同字段即计入，不区分是否实际变化）。
+    ///
     /// 形参 `existing_rules`：存量规则基准。
     pub fn statistics(&self, existing_rules: &[RuleBase]) -> PlanStatistics {
+        let summary = self.apply_to(existing_rules);
         let mut new_fields = 0usize;
         let mut overwritten_fields = 0usize;
+        let mut unchanged_fields = 0usize;
         for planned in &self.new_rules {
             let exists = existing_rules
                 .iter()
                 .any(|rule| rule.target_field.as_deref() == Some(planned.target_field.as_str()));
-            if exists {
+            if !exists {
+                new_fields += 1;
+            } else if summary
+                .changed_fields
+                .iter()
+                .any(|field| field == &planned.target_field)
+            {
                 overwritten_fields += 1;
             } else {
-                new_fields += 1;
+                unchanged_fields += 1;
             }
         }
         PlanStatistics {
             planned_rules: self.new_rules.len(),
             new_fields,
             overwritten_fields,
+            unchanged_fields,
             conflicts: self.conflicts.len(),
             qr_ambiguous: self.qr_ambiguous,
+            changed: summary.changed_count(),
         }
     }
 
     /// 按字段级覆盖语义产出应用视图（只改内存视图，不落库）。
     ///
-    /// 规则：计划表达式 `Some` 时覆盖对应列（含置空串），`None` 保留存量；新字段
-    /// 追加规则；未生成字段与备注原样保留；仅实际值变化或新增计入变更。
+    /// 规则：计划表达式非空白时覆盖对应列，空白/`None` 保留存量（对齐源确认弹窗
+    /// `mergeEditable` 将空白折叠为 null 的端到端语义）；新字段追加规则；未生成字段
+    /// 与备注原样保留；仅实际值变化或新增计入变更。
     ///
     /// 形参 `existing_rules`：存量规则基准。
     pub fn apply_to(&self, existing_rules: &[RuleBase]) -> ApplySummary {
@@ -231,15 +281,22 @@ impl ConfirmPlan {
                 continue;
             };
             let mut field_changed = false;
-            if let Some(value) = &planned.ocr_expression {
+            if let Some(value) = &planned.ocr_expression
+                && !java_is_blank(value)
+            {
+                // 空白单元格 = 未编辑（源确认弹窗把空白折叠为 null），保留存量
                 field_changed |= rule.ocr_expression.as_deref() != Some(value.as_str());
                 rule.ocr_expression = Some(value.clone());
             }
-            if let Some(value) = &planned.qrcode_expression {
+            if let Some(value) = &planned.qrcode_expression
+                && !java_is_blank(value)
+            {
                 field_changed |= rule.qrcode_expression.as_deref() != Some(value.as_str());
                 rule.qrcode_expression = Some(value.clone());
             }
-            if let Some(value) = &planned.escape {
+            if let Some(value) = &planned.escape
+                && !java_is_blank(value)
+            {
                 field_changed |= rule.escape_expression.as_deref() != Some(value.as_str());
                 rule.escape_expression = Some(value.clone());
             }
@@ -556,6 +613,8 @@ fn master_plan_of(composed: Option<&str>, existing: &str) -> Option<MasterRulePl
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use super::{
         ConfirmCollector, MasterRulePlan, RuleBase, initial_master_rule, master_rule_plan_from_edit,
     };
@@ -977,6 +1036,18 @@ mod tests {
     }
 
     #[test]
+    fn should_suppress_qr_master_rule_plan_when_no_diff() {
+        let mut collector = ConfirmCollector::new();
+        collector.set_qr_master_rule(Some("\\*P(\\d+)\\*1P"), 1);
+        assert!(
+            collector
+                .build(&[], "", "\\*P(\\d+)\\*1P")
+                .qr_master_rule_plan
+                .is_none()
+        );
+    }
+
+    #[test]
     fn should_warn_when_ocr_master_rule_regex_invalid() {
         let mut collector = ConfirmCollector::new();
         collector.set_ocr_master_rule(Some("(unclosed"));
@@ -1115,6 +1186,8 @@ mod tests {
         assert_eq!(statistics.planned_rules, 2);
         assert_eq!(statistics.overwritten_fields, 1);
         assert_eq!(statistics.new_fields, 1);
+        assert_eq!(statistics.unchanged_fields, 0);
+        assert_eq!(statistics.changed, 2);
         assert_eq!(statistics.conflicts, 1);
     }
 
@@ -1135,20 +1208,28 @@ mod tests {
             escape_expression: None,
             remark: None,
         };
-        let plan = collector.build(std::slice::from_ref(&existing), "", "");
-        let summary = plan.apply_to(&[existing]);
+        let plan = collector.build(slice::from_ref(&existing), "", "");
+        let summary = plan.apply_to(slice::from_ref(&existing));
         assert_eq!(summary.changed_count(), 0);
         assert!(!summary.rules[0].changed);
+
+        // 统计按实际值变化：同值同字段为未变化，不计入「已生成/覆盖 N 条」
+        let statistics = plan.statistics(slice::from_ref(&existing));
+        assert_eq!(statistics.new_fields, 0);
+        assert_eq!(statistics.overwritten_fields, 0);
+        assert_eq!(statistics.unchanged_fields, 1);
+        assert_eq!(statistics.changed, 0);
+        assert_eq!(statistics.conflicts, 1);
     }
 
     #[test]
-    fn should_apply_empty_expression_as_explicit_clear() {
+    fn should_preserve_existing_expression_when_planned_cell_is_blank() {
         let plan = super::ConfirmPlan {
             new_rules: vec![super::PlannedRule {
                 target_field: "pn".to_owned(),
-                ocr_expression: Some(String::new()),
+                ocr_expression: Some("  ".to_owned()),
                 escape: None,
-                qrcode_expression: None,
+                qrcode_expression: Some(String::new()),
                 source_label: "识别文本".to_owned(),
                 anomaly: None,
             }],
@@ -1161,12 +1242,37 @@ mod tests {
         let existing = RuleBase {
             target_field: Some("pn".to_owned()),
             ocr_expression: Some("OLD".to_owned()),
+            qrcode_expression: Some("OLD-QR".to_owned()),
             ..RuleBase::default()
         };
-        let summary = plan.apply_to(&[existing]);
-        assert_eq!(summary.rules[0].ocr_expression.as_deref(), Some(""));
-        assert!(summary.rules[0].changed);
-        assert_eq!(summary.changed_count(), 1);
+        let summary = plan.apply_to(slice::from_ref(&existing));
+        assert_eq!(summary.rules[0].ocr_expression.as_deref(), Some("OLD"));
+        assert_eq!(
+            summary.rules[0].qrcode_expression.as_deref(),
+            Some("OLD-QR")
+        );
+        assert!(!summary.rules[0].changed);
+        assert_eq!(summary.changed_count(), 0);
+    }
+
+    #[test]
+    fn should_merge_editable_cells_like_source_dialog() {
+        let planned = super::PlannedRule {
+            target_field: "pn".to_owned(),
+            ocr_expression: Some("OLD".to_owned()),
+            escape: Some("OLD-ESC".to_owned()),
+            qrcode_expression: Some("OLD-QR".to_owned()),
+            source_label: "识别文本 / 二维码".to_owned(),
+            anomaly: Some("警示".to_owned()),
+        };
+        // 空白折叠为 None（保留存量），非空 trim 后覆盖
+        let merged = planned.merge_editable(Some("  "), Some("  O=>0  "), None);
+        assert_eq!(merged.target_field, "pn");
+        assert_eq!(merged.ocr_expression, None);
+        assert_eq!(merged.escape.as_deref(), Some("O=>0"));
+        assert_eq!(merged.qrcode_expression, None);
+        assert_eq!(merged.source_label, "识别文本 / 二维码");
+        assert_eq!(merged.anomaly.as_deref(), Some("警示"));
     }
 
     #[test]

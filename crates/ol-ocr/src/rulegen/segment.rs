@@ -93,6 +93,8 @@ pub struct SegmentEntry {
     pub(crate) group_name: String,
     /// 本次合成中的捕获组序号（从 1 起，模型重排维护；0 表示尚未对齐）。
     pub(crate) group_no: usize,
+    /// 模型内唯一段身份（操作定位；0 = 尚未登记到模型）。
+    pub(crate) identity: u64,
 }
 
 impl SegmentEntry {
@@ -125,6 +127,7 @@ impl SegmentEntry {
             extraction_ref: format!("${group_name}"),
             group_name,
             group_no: 0,
+            identity: 0,
         }
     }
 
@@ -181,6 +184,13 @@ impl SegmentEntry {
     /// 当前合成中的捕获组序号（0 表示尚未对齐）。
     pub const fn group_no(&self) -> usize {
         self.group_no
+    }
+
+    /// 模型内唯一段身份（0 表示尚未登记到模型）。
+    ///
+    /// 用于模型变更/删除定位：显式回显可携带重复组名，身份不受组名冲突影响。
+    pub const fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// 段展示名（段文本，超长按纯文本口径截断）。
@@ -507,6 +517,7 @@ mod tests {
         assert_eq!(segment.extraction_ref(), "$seg3");
         assert_eq!(segment.group_name(), "seg3");
         assert_eq!(segment.group_no(), 0);
+        assert_eq!(segment.identity(), 0);
         assert_eq!(segment.display(), "ABC");
 
         segment.field = Some("pn".to_owned());
