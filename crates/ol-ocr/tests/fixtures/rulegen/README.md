@@ -43,9 +43,10 @@
 | 产物 | 路径（源项目内） | SHA256 |
 | --- | --- | --- |
 | fat jar | `target\opti-label-1.0.0-shaded.jar`（220,500,004 B） | `aef88bef77b9699b1f84b5be62acc3d9621cf02f29420cb738eaa98149225bcf` |
-| `util/regex` 类目录（文件清单按名称排序后逐文件哈希再接续哈希） | `target\classes\com\bajins\optilabel\util\regex` | `bb8cd8e1ba80eb4ab2fc362bec275201567a630acab3b1d9a01949bb6aeecd61` |
 
 - JDK：`javac 25.0.5.1` / `java 25.0.5.1`（LTS）。
+- 应用类：`target\classes`（未混淆应用类，与上表 fat jar 同一次 `mvn` 构建；不读取
+  `BOOT-INF/classes`，部分已混淆不可用）。
 - 生成器：`tools/java-golden/RuleGenGoldenGen.java`（默认包，UTF-8，中文注释）。
 - 生成脚本：`scripts/gen-p5-goldens.ps1`（Windows PowerShell 5.1 兼容）。
 

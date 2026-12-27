@@ -496,10 +496,14 @@ fn escape_literal(sample: &str) -> String {
 /// 单字符正则转义：元字符反斜杠转义；控制字符与零宽/方向/软连字符输出
 /// `\x{XX}` 可见转义；其余字符原样输出。
 ///
+/// 不可见判定按源 `toCharArray()` 的 UTF-16 码元口径：补充平面码点（如变体选择符
+/// VS17-256 U+E0100-E01EF）由两个代理码元组成，代理码元不命中不可见清单，原样输出
+/// （不输出 `\x{E0100}`）。
+///
 /// 形参 `ch`：待转义字符。
 fn escape_char(ch: char) -> String {
     let code = u32::from(ch);
-    if is_iso_control(code) || is_invisible_format_char(code) {
+    if code <= 0xFFFF && (is_iso_control(code) || is_invisible_format_char(code)) {
         return format!("\\x{{{code:02X}}}");
     }
     match ch {
@@ -904,6 +908,22 @@ mod tests {
             &[named(2, 5, "A１B", "g1", ValueTier::Unrestricted)],
             &[],
             "批号(?<g1>[^\\*]{1,3}):123",
+            1,
+        );
+        // 补充平面变体选择符原样输出；BMP 变体选择符仍 \x{FE0F}。
+        let supplementary = format!("A{}B123", '\u{E0100}');
+        assert_composed(
+            &supplementary,
+            &[named(4, 7, "123", "g1", ValueTier::Unrestricted)],
+            &[],
+            "A\u{E0100}B(?<g1>[^\\*]*)",
+            1,
+        );
+        assert_composed(
+            "A\u{FE0F}B123",
+            &[named(3, 6, "123", "g1", ValueTier::Unrestricted)],
+            &[],
+            "A\\x{FE0F}B(?<g1>[^\\*]*)",
             1,
         );
         assert_composed("A.B+C[1]*Q", &[], &[], r"A\.B\+C\[1\]\*Q", 0);

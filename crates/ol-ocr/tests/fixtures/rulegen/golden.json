@@ -1,4 +1,6 @@
 [
+{"id":"regex-supplementary-variation-selector","kind":"regex","regex":"PN󠄀[:：][\\s　]*(?<n1>\\S+)","group_count":1},
+{"id":"regex-bmp-variation-selector","kind":"regex","regex":"PN\\x{FE0F}[:：][\\s　]*(?<n1>\\S+)","group_count":1},
 {"id":"regex-colon-basic","kind":"regex","regex":"PN[:：][\\s　]*(?<pn1>\\S+)","group_count":1},
 {"id":"regex-numeric-tier","kind":"regex","regex":"LOT[:：][\\s　]*(?<lot1>\\d+)","group_count":1},
 {"id":"regex-multi-segments","kind":"regex","regex":"数量[:：][\\s　]*(?<qty1>\\S+)[\\s　]*单位[:：][\\s　]*(?<unit1>\\S+)","group_count":2},
@@ -43,6 +45,8 @@
 {"id":"regex-fold-multiple-bare","kind":"regex","regex":"A[\\s　]*(?:.*?)B[\\s　]*(?:.*?)[\\s　]*C","group_count":0},
 {"id":"regex-fold-whole-line","kind":"regex","regex":"(?:.*?)","group_count":0},
 {"id":"regex-fold-adjacent-nonblank","kind":"regex","regex":"(?<a1>\\S{1,3})[\\s　]*(?:.*?)","group_count":1},
+{"id":"qr-supplementary-variation-selector","kind":"qr","regex":"A󠄀B(?<g1>[^\\*]*)","fragments":[["123",1,4,7]]},
+{"id":"qr-bmp-variation-selector","kind":"qr","regex":"A\\x{FE0F}B(?<g1>[^\\*]*)","fragments":[["123",1,3,6]]},
 {"id":"qr-pure-literal-unmarked","kind":"qr","regex":"\\*P([^\\*]*)\\*1P\\*2PMJD32C-13\\*T([^\\*]{1,4})-R812392\\.D2\\*Q([^\\*]*)\\*TQ721\\*1B([^\\*]*)","fragments":[["MJD32C-13",1,2,11],["2532",2,28,32],["721",3,45,48],["R812392.D2-R001",4,57,72]]},
 {"id":"qr-named-fragment","kind":"qr","regex":"\\*(?<lotno1>[^\\*]*)\\*B456","fragments":[["A123",1,1,5]]},
 {"id":"qr-nested-contained","kind":"qr","regex":"1,CC570B680002,(?<lotno1>A(?<lotno2>[^\\*]*)040)220M00,JBT9","fragments":[["AWVS00505040",1,15,27],["WVS00505",2,16,24]]},

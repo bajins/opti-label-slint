@@ -68,6 +68,14 @@ public final class RuleGenGoldenGen {
      * @param golden 期望值 JSON 收集器
      */
     private static void addRegexCases(List<String> cases, List<String> golden) {
+        // 补充平面变体选择符 VS17-256（U+E0100 等）：源按 UTF-16 码元转义，代理码元不命中
+        // 不可见清单，原样输出；BMP 变体选择符 VS1-16 仍输出 \x{FE0F}。
+        String supplementaryVariation = new String(Character.toChars(0xE0100));
+        regexCase(cases, golden, "regex-supplementary-variation-selector",
+                "PN" + supplementaryVariation + ": X1",
+                List.of(m(6, 8, "n1", ValueTier.UNRESTRICTED)), List.of());
+        regexCase(cases, golden, "regex-bmp-variation-selector", "PN️: X1",
+                List.of(m(5, 7, "n1", ValueTier.UNRESTRICTED)), List.of());
         regexCase(cases, golden, "regex-colon-basic", "PN: ZXMP6A17GQTA",
                 List.of(m(4, 16, "pn1", ValueTier.UNRESTRICTED)), List.of());
         regexCase(cases, golden, "regex-numeric-tier", "LOT: 20260826",
@@ -195,6 +203,12 @@ public final class RuleGenGoldenGen {
      * @param golden 期望值 JSON 收集器
      */
     private static void addQrCases(List<String> cases, List<String> golden) {
+        String supplementaryVariation = new String(Character.toChars(0xE0100));
+        qrCase(cases, golden, "qr-supplementary-variation-selector",
+                "A" + supplementaryVariation + "B123",
+                List.of(q(4, 7, "123", "g1", ValueTier.UNRESTRICTED)), List.of());
+        qrCase(cases, golden, "qr-bmp-variation-selector", "A️B123",
+                List.of(q(3, 6, "123", "g1", ValueTier.UNRESTRICTED)), List.of());
         qrCase(cases, golden, "qr-pure-literal-unmarked", QR1,
                 rangesOf(QR1, "MJD32C-13", "2532", "721", "R812392.D2-R001"), List.of());
         qrCase(cases, golden, "qr-named-fragment", "*A123*B456",

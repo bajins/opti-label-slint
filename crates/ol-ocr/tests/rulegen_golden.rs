@@ -12,8 +12,9 @@ use std::fs;
 use std::path::Path;
 
 use ol_ocr::rulegen::{
-    FoldedRange, MarkedRange, RangeMark, ValueTier, WorkbenchModel, compose_named_ranges,
-    compose_template_ranges, count_qr_hits, extract_groups, revert_ignored_ranges,
+    ComposedRegex, FoldedRange, MarkedRange, RangeMark, ValueTier, WorkbenchModel,
+    compose_named_ranges, compose_template_ranges, count_qr_hits, extract_groups,
+    revert_ignored_ranges,
 };
 use serde_json::Value;
 
@@ -205,7 +206,7 @@ fn assert_line_rules(
     id: &str,
     expected: &Value,
     line_count: usize,
-    composer: impl Fn(usize) -> Option<ol_ocr::rulegen::ComposedRegex>,
+    composer: impl Fn(usize) -> Option<ComposedRegex>,
 ) {
     let entries = expected
         .as_array()

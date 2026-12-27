@@ -9,7 +9,7 @@
   - `escape_control_for_display(&str) -> String` / `unescape_control_from_display(&str) -> String`（`\x{XX}` 显示层转义；识别中心二维码框与日志详情使用）
   - 这部分是 OCR 管线（SANITIZE 模式）与 UI 的运行时依赖，不得延后到工作台阶段。
 - **工作台算法（`ol-ocr::rulegen`，P5）**：
-  - `WorkbenchModel`：行轨（OCR 文本行）与码轨（二维码内容，含手工输入/编辑/删除多码）两区；段模型（文本段：字段绑定/值档位/提取引用/替换规则/忽略通配；码段：动态区间/忽略区间/折叠区间）；字段序号与组名全局重排；行合成（RegexComposer）与主表码合成（QrTemplateComposer.composeTemplateRanges）；手改锁优先、回落规则；回显（reproduceSegment / reproduceDynamicRange / IgnoredRangeReverter）互斥。
+  - `WorkbenchModel`：行轨（OCR 文本行）与码轨（二维码内容，含手工输入/编辑/删除多码）两区；段模型（文本段：字段绑定/值档位/提取引用/替换规则/忽略通配；码段：动态区间/忽略区间/折叠区间）；字段序号与组名全局重排；行合成（RegexComposer）与主表码合成（QrTemplateComposer.composeTemplateRanges）；手改锁优先、回落规则；回显（reproduceSegment / reproduceIgnoredRange / IgnoredRangeReverter）互斥。
   - `ConfirmCollector`：确认计划（新规则列表 + 双主规则回填/清除意图），冲突/覆盖统计。
   - `ValueTier`：码段字符档位（数字/字母/混合等，由源枚举对齐）。
 - **UI（`ol-app`，P5）**：全幅 90% 弹窗「从图生成 · 规则配置」，左侧图片/行与二维码标记画布，右侧文本轨/码轨 Tab，底部操作栏。**文本行坐标与命中测试由 Rust 模型提供（行框/字符偏移），Slint 只绘制高亮/色块覆盖层并回传像素坐标**。

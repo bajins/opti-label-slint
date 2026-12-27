@@ -351,12 +351,16 @@ fn tier_matches_unit(tier: ValueTier, unit: u16) -> bool {
 /// 固定文字最小转义：冒号/空格/连字符归一为字符类，正则元字符反斜杠转义，
 /// ISO 控制字符与零宽/方向/软连字符输出 `\x{XX}` 可见转义。
 ///
+/// 不可见判定按源 `toCharArray()` 的 UTF-16 码元口径：补充平面码点（如变体选择符
+/// VS17-256 U+E0100-E01EF）由两个代理码元组成，代理码元不命中不可见清单，原样输出
+/// （不输出 `\x{E0100}`）。
+///
 /// 形参 `text`：未标记段原文（固定文字）。
 pub(crate) fn escape_fixed(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         let code = u32::from(ch);
-        if is_iso_control(code) || is_invisible_format_char(code) {
+        if code <= 0xFFFF && (is_iso_control(code) || is_invisible_format_char(code)) {
             escaped.push_str(&format!("\\x{{{code:02X}}}"));
             continue;
         }
@@ -842,6 +846,30 @@ mod tests {
             r"批号[:：][\s　]*(?<v1>\S+)",
             1,
         );
+
+        // 补充平面变体选择符 VS17-256：源按 UTF-16 码元判定，代理码元不命中不可见
+        // 清单，原样输出（不输出 \x{E0100}）。
+        let supplementary = format!("PN{}: X1", '\u{E0100}');
+        let supplementary_marks = [mark(6, 8, "n1", ValueTier::Unrestricted)];
+        assert_composed(
+            &supplementary,
+            &supplementary_marks,
+            &[],
+            "PN\u{E0100}[:：][\\s　]*(?<n1>\\S+)",
+            1,
+        );
+        assert_line_invariant(&supplementary, &supplementary_marks, &[("n1", "X1")]);
+        // BMP 变体选择符 VS1-16 仍输出 \x{FE0F}。
+        let bmp = "PN\u{FE0F}: X1";
+        let bmp_marks = [mark(5, 7, "n1", ValueTier::Unrestricted)];
+        assert_composed(
+            bmp,
+            &bmp_marks,
+            &[],
+            "PN\\x{FE0F}[:：][\\s　]*(?<n1>\\S+)",
+            1,
+        );
+        assert_line_invariant(bmp, &bmp_marks, &[("n1", "X1")]);
     }
 
     #[test]

@@ -1,4 +1,6 @@
 [
+{"id":"regex-supplementary-variation-selector","kind":"regex","line":"PN󠄀: X1","marks":[[6,8,"n1","UNRESTRICTED"]],"folds":[]},
+{"id":"regex-bmp-variation-selector","kind":"regex","line":"PN️: X1","marks":[[5,7,"n1","UNRESTRICTED"]],"folds":[]},
 {"id":"regex-colon-basic","kind":"regex","line":"PN: ZXMP6A17GQTA","marks":[[4,16,"pn1","UNRESTRICTED"]],"folds":[]},
 {"id":"regex-numeric-tier","kind":"regex","line":"LOT: 20260826","marks":[[5,13,"lot1","NUMERIC"]],"folds":[]},
 {"id":"regex-multi-segments","kind":"regex","line":"数量:12 单位:PCS","marks":[[3,5,"qty1","UNRESTRICTED"],[9,12,"unit1","UNRESTRICTED"]],"folds":[]},
@@ -43,6 +45,8 @@
 {"id":"regex-fold-multiple-bare","kind":"regex","line":"A12B34C","marks":[],"folds":[[1,3],[4,6]]},
 {"id":"regex-fold-whole-line","kind":"regex","line":"ABC","marks":[],"folds":[[0,3]]},
 {"id":"regex-fold-adjacent-nonblank","kind":"regex","line":"ABC111","marks":[[0,3,"a1","UNRESTRICTED"]],"folds":[[3,6]]},
+{"id":"qr-supplementary-variation-selector","kind":"qr","content":"A󠄀B123","ranges":[[4,7,"123","g1","UNRESTRICTED"]],"folds":[]},
+{"id":"qr-bmp-variation-selector","kind":"qr","content":"A️B123","ranges":[[3,6,"123","g1","UNRESTRICTED"]],"folds":[]},
 {"id":"qr-pure-literal-unmarked","kind":"qr","content":"*PMJD32C-13*1P*2PMJD32C-13*T2532-R812392.D2*Q721*TQ721*1BR812392.D2-R001","ranges":[[2,11,"MJD32C-13",null,null],[28,32,"2532",null,null],[45,48,"721",null,null],[57,72,"R812392.D2-R001",null,null]],"folds":[]},
 {"id":"qr-named-fragment","kind":"qr","content":"*A123*B456","ranges":[[1,5,"A123","lotno1","UNRESTRICTED"]],"folds":[]},
 {"id":"qr-nested-contained","kind":"qr","content":"1,CC570B680002,AWVS00505040220M00,JBT9","ranges":[[15,27,"AWVS00505040","lotno1","UNRESTRICTED"],[16,24,"WVS00505","lotno2","UNRESTRICTED"]],"folds":[]},
