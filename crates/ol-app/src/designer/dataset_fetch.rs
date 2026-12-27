@@ -425,29 +425,23 @@ fn parse_http_url(raw_url: Option<&str>) -> Result<Url, String> {
     let trimmed = java_trim(raw);
     // 按 Java URI 实测区分：`http://` 无 authority 直接抛「Expected authority」→ 格式无效；
     // `http:///path`、`http://?x`、`http://#f` 解析成功但 host 为 null → 缺少主机名。
-    let (scheme, authority) = match trimmed.split_once("://") {
-        Some((scheme, rest)) => {
-            let lower = scheme.to_ascii_lowercase();
-            if lower == "http" || lower == "https" {
-                if rest.is_empty() {
-                    return Err(format!("JSON URL 格式无效：{raw}"));
-                }
-                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-                if authority.is_empty() {
-                    return Err(format!("JSON URL 缺少主机名：{raw}"));
-                }
-                (Some(scheme), authority)
-            } else {
-                (Some(scheme), "")
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let lower = scheme.to_ascii_lowercase();
+        if lower == "http" || lower == "https" {
+            if rest.is_empty() {
+                return Err(format!("JSON URL 格式无效：{raw}"));
+            }
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            if authority.is_empty() {
+                return Err(format!("JSON URL 缺少主机名：{raw}"));
             }
         }
-        None => (None, ""),
-    };
+    }
     let url = Url::parse(trimmed).map_err(|_| format!("JSON URL 格式无效：{raw}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("JSON URL 仅支持 http/https 协议".to_owned());
     }
-    if url.host_str().is_none_or(str::is_empty) || (scheme.is_some() && authority.is_empty()) {
+    if url.host_str().is_none_or(str::is_empty) {
         return Err(format!("JSON URL 缺少主机名：{raw}"));
     }
     Ok(url)
@@ -1420,6 +1414,9 @@ fn excel_open_error(error: CalamineError) -> String {
 
 /// 按名称定位工作表；名称为空时取首个。
 ///
+/// 源 POI `Workbook.getSheet(trim)` 以 `equalsIgnoreCase` 比较表名，命中后返回实际表名；
+/// 本函数同样大小写不敏感地匹配并返回工作簿中的真实表名供 calamine 读取。
+///
 /// 形参 `workbook`：已打开的工作簿；
 /// 形参 `query`：sheet 名（None/空白取首个）。
 fn resolve_excel_sheet<RS: Read + Seek>(
@@ -1433,10 +1430,12 @@ fn resolve_excel_sheet<RS: Read + Seek>(
     match query {
         Some(query) if !java_is_blank(query) => {
             let trimmed = java_trim(query);
-            if names.iter().any(|name| name == trimmed) {
-                Ok(trimmed.to_owned())
-            } else {
-                Err(format!("Excel 工作表不存在：{trimmed}"))
+            // Java `equalsIgnoreCase` 按 Unicode 大小写映射比较；Rust 用 Unicode 小写折叠近似，
+            // 表名实际多为 ASCII，非 ASCII 特殊映射差异登记 parity。
+            let folded = trimmed.to_lowercase();
+            match names.iter().find(|name| name.to_lowercase() == folded) {
+                Some(actual) => Ok(actual.clone()),
+                None => Err(format!("Excel 工作表不存在：{trimmed}")),
             }
         }
         _ => Ok(first.clone()),
@@ -2626,6 +2625,35 @@ mod tests {
         sheet.write_string(3, 0, "B2").expect("写数据");
         workbook.save(&path).expect("保存 Excel");
         path
+    }
+
+    #[test]
+    fn should_match_excel_sheet_name_ignoring_case() {
+        // 源 POI `Workbook.getSheet(trim)` 用 equalsIgnoreCase：`sheet1` 应命中 `Sheet1`。
+        let dir = temp_dir();
+        let path = dir.join("case.xlsx");
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        let sheet = workbook.add_worksheet();
+        sheet.set_name("Sheet1").expect("sheet 名应有效");
+        sheet.write_string(0, 0, "code").expect("写表头");
+        sheet.write_string(1, 0, "A1").expect("写数据");
+        workbook.save(&path).expect("保存 Excel");
+        let source = PanelDataSource {
+            r#type: Some("EXCEL".to_owned()),
+            excel_path: Some(path.display().to_string()),
+            ..PanelDataSource::default()
+        };
+        let rows = DefaultDatasetFetcher::new()
+            .fetch_dataset(&source, &dataset("sheet1"), &HashMap::new())
+            .expect("小写表名应命中 Sheet1");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("code"), Some(&Value::String("A1".to_owned())));
+        // 首尾空白先按 Java trim 去除，再大小写不敏感比较。
+        let rows = DefaultDatasetFetcher::new()
+            .fetch_dataset(&source, &dataset("  SHEET1 "), &HashMap::new())
+            .expect("大写表名应命中 Sheet1");
+        assert_eq!(rows.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

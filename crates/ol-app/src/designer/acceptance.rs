@@ -43,7 +43,8 @@ use ol_print::engine::{
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::render_preview_with_env;
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use rust_xlsxwriter::Workbook;
+use serde_json::{Value, from_slice, from_str, json};
 
 use super::canvas::{CanvasEvent, CanvasInteraction, CanvasTarget, CanvasView, Modifiers};
 use super::commands::{AlignAction, ZOrderAction};
@@ -52,9 +53,7 @@ use super::data;
 use super::dataset_fetch::DefaultDatasetFetcher;
 use super::geometry::mm_to_px;
 use super::model;
-use super::print_dialog::{
-    PREVIEW_DPI, PRINT_TABLE_DATAS_NAME, PrintDialogModel, preview_env, submit_direct,
-};
+use super::print_dialog::{PREVIEW_DPI, PrintDialogModel, preview_env, submit_direct};
 use super::property::PropertyValue;
 use super::snap::Axis;
 use super::toolbox::{self, ToolboxDefaults};
@@ -178,6 +177,11 @@ fn should_complete_designer_flow_and_roundtrip_document() {
         .expect("拖拽应成功");
     let members = canvas.drag_members().expect("应有拖拽预览");
     assert_eq!(members[0].left, 2, "预览几何不写文档");
+    assert_eq!(
+        (ctx.doc().models[0].left, ctx.doc().models[0].top),
+        (10, 10),
+        "拖拽中文档保持按下时几何"
+    );
     assert_eq!(canvas.guides()[0].axis, Axis::Vertical);
     assert_eq!(canvas.guides()[0].position_mm, 0.0);
     let undo_before = ctx.state().history.undo_len();
@@ -310,7 +314,7 @@ fn should_complete_designer_flow_and_roundtrip_document() {
         (Some(60), Some(50))
     );
     let content = draft.template_content.clone().expect("应生成模板内容");
-    let raw: Value = serde_json::from_str(&content).expect("模板应为 JSON");
+    let raw: Value = from_str(&content).expect("模板应为 JSON");
     let raw_models = raw["modelList"].as_array().expect("modelList 应为数组");
     assert_eq!(raw_models.len(), 8, "纸张 + 7 个组件");
     assert_eq!(raw_models[0]["classify"], json!("paper"));
@@ -697,8 +701,9 @@ fn should_build_print_dialog_and_submit_directly_to_queue() {
     assert_eq!(datas[0].get("qty"), Some(&json!(1)), "首行空缺由取数补齐");
     assert_eq!(datas[0].get("seq"), Some(&json!("0001")));
     assert_eq!(datas[0].get("grp"), Some(&json!("A")));
+    // 契约断言使用源常量字面量（而非被测模块常量），避免常量改名时测试随之漂移。
     let table_rows = datas[0]
-        .get(PRINT_TABLE_DATAS_NAME)
+        .get("printTableDatas")
         .and_then(Value::as_array)
         .expect("应写入 printTableDatas");
     assert_eq!(table_rows.len(), 2, "grp=A 的两行");
@@ -739,8 +744,7 @@ fn should_build_print_dialog_and_submit_directly_to_queue() {
     assert_eq!(request.json_data, None);
     assert_eq!(request.print_datas.as_ref(), Some(&datas));
     let template_bytes = request.temp_data_byte.clone().expect("应有模板字节");
-    let template_panel: PrintPanel =
-        serde_json::from_slice(&template_bytes).expect("模板字节应为面板 JSON");
+    let template_panel: PrintPanel = from_slice(&template_bytes).expect("模板字节应为面板 JSON");
     assert!(template_panel.print_attribute.is_some());
     let template_models = template_panel.model_list.expect("应含组件列表");
     assert_eq!(template_models[0].classify.as_deref(), Some("paper"));
@@ -781,15 +785,15 @@ fn should_build_print_dialog_and_submit_directly_to_queue() {
     remove_temp_dir(&dir);
 }
 
-/// 验收 5：Excel 与 JSON_URL 取数关键向量引用 Task 6 既有覆盖。
+/// 验收 5：Excel 取数经默认取数器读取本地夹具（其余格式/错误矩阵引用 Task 6 既有覆盖）。
 ///
-/// 本验收只断言默认取数器的方言分派与 SQLite 命名参数/行截断仍可用，
-/// Excel/HTTP 的格式与错误矩阵由 `designer::dataset_fetch` 单元测试覆盖。
+/// 本验收只断言默认取数器的 EXCEL 方言分派可用；Excel/HTTP/SQLite 的格式与错误矩阵
+/// 由 `designer::dataset_fetch` 单元测试覆盖，避免重复造夹具。
 #[test]
-fn should_expose_dataset_fetcher_limits_to_acceptance() {
+fn should_fetch_excel_rows_through_default_fetcher() {
     let dir = temp_dir();
     let path = dir.join("acceptance.xlsx");
-    let mut workbook = rust_xlsxwriter::Workbook::new();
+    let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
     sheet.write_string(0, 0, "code").expect("写表头");
     sheet.write_string(1, 0, "A1").expect("写数据");

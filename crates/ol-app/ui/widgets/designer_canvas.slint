@@ -177,6 +177,86 @@ export component DesignerCanvasView inherits Rectangle {
                         }
                     }
     
+                    // 报表类/未知类型占位框：源为虚线边框 + 类型名/标题；Slint 用实线弱化边框近似。
+                    for placeholder in DesignerPaneState.placeholders : Rectangle {
+                        x: placeholder.x;
+                        y: placeholder.y;
+                        width: placeholder.width;
+                        height: placeholder.height;
+                        background: Theme.designer-placeholder-bg;
+                        border-width: 1px;
+                        border-color: Theme.designer-placeholder-border;
+                        clip: true;
+                        accessible-role: none;
+
+                        Text {
+                            x: 2px;
+                            y: 2px;
+                            width: parent.width - 4px;
+                            height: 14px;
+                            text: placeholder.type-name;
+                            color: Theme.designer-placeholder-text;
+                            font-size: Theme.designer-placeholder-font;
+                            horizontal-alignment: center;
+                            vertical-alignment: top;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            x: 2px;
+                            y: 0;
+                            width: parent.width - 4px;
+                            height: 100%;
+                            text: placeholder.title;
+                            color: Theme.designer-placeholder-text;
+                            font-size: Theme.designer-placeholder-font;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+
+                    // 变量原文叠层：源文本族以蓝色 chip 显示 `$P{}`，此处保留原文（样式差异登记 parity）。
+                    for ghost in DesignerPaneState.ghost-texts : Rectangle {
+                        x: ghost.x;
+                        y: ghost.y;
+                        width: ghost.width;
+                        height: ghost.height;
+                        background: transparent;
+                        clip: true;
+                        accessible-role: none;
+
+                        Text {
+                            x: ghost.code ? 2px : 0;
+                            y: 0;
+                            width: parent.width - (ghost.code ? 4px : 0px);
+                            height: 100%;
+                            text: ghost.text;
+                            color: ghost.color;
+                            font-size: ghost.font-size;
+                            font-family: ghost.font-family;
+                            font-weight: ghost.bold ? 700 : 400;
+                            font-italic: ghost.italic;
+                            horizontal-alignment: ghost.h-align == 1 ? center : (ghost.h-align == 2 ? right : left);
+                            vertical-alignment: ghost.v-align == 1 ? center : (ghost.v-align == 2 ? bottom : top);
+                            wrap: word-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        // 下划线：正文底部 1px 线，近似源 Text 下划线。
+                        if ghost.underline : Rectangle {
+                            y: parent.height - 2px;
+                            width: 100%;
+                            height: 1px;
+                            background: ghost.color;
+                            accessible-role: none;
+                        }
+                    }
+
                     // 选中框：焦点实线 2px，多选非焦点 1px 半透明（源虚线语义的视觉弱化）。
                     for frame in DesignerPaneState.frames : Rectangle {
                         x: frame.x;

@@ -43,12 +43,13 @@ use tracing::{error, warn};
 use crate::app::{
     AppWindow, ComboItem, DesignerDataGroupRow, DesignerDataRow, DesignerDataState,
     DesignerDatasetDialogState, DesignerDraftFieldRow, DesignerFieldDialogState, DesignerFrame,
-    DesignerFxRow, DesignerFxState, DesignerHandle, DesignerImportDialogState, DesignerLayerItem,
-    DesignerLayerState, DesignerLine, DesignerPaneState, DesignerPropertyGroup,
-    DesignerPropertyOption, DesignerPropertyRow, DesignerPropertyState,
+    DesignerFxRow, DesignerFxState, DesignerGhostText, DesignerHandle, DesignerImportDialogState,
+    DesignerLayerItem, DesignerLayerState, DesignerLine, DesignerPaneState, DesignerPlaceholder,
+    DesignerPropertyGroup, DesignerPropertyOption, DesignerPropertyRow, DesignerPropertyState,
     DesignerQueryParamDialogState, DesignerSourceDialogState, DesignerTick, DesignerToolItem,
-    DesignerVariableDialogState, PrintInputRow, PrinterPrintDialogState,
+    DesignerToolbarState, DesignerVariableDialogState, PrintInputRow, PrinterPrintDialogState,
 };
+
 use crate::designer::canvas::{
     CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, HANDLE_MARGIN_PX,
     Modifiers,
@@ -69,6 +70,7 @@ use crate::designer::print_dialog::{
 use crate::designer::property::{self, BatchAction};
 use crate::designer::shortcuts::{KeyEvent, ShortcutAction, ShortcutKey, map_shortcut};
 use crate::designer::status;
+use crate::designer::toolbar;
 use crate::designer::view::{self, CanvasLayout};
 use crate::dialog::MessageSpec;
 use crate::pages::StartupController;
@@ -110,6 +112,20 @@ pub fn validate_designer_doc(doc: &DesignerDoc) -> Vec<ValidationError> {
     )
 }
 
+/// 字段类型在某词表中的显示下标；未知类型显示为 0（源 ComboBox 仍保留原值，由会话记录回写）。
+///
+/// 形参 `form`：字段表单。
+fn field_type_index(form: &FieldForm) -> i32 {
+    form.field_type
+        .as_deref()
+        .and_then(|current| {
+            datasource::FIELD_TYPES
+                .iter()
+                .position(|candidate| *candidate == current)
+        })
+        .unwrap_or(0) as i32
+}
+
 /// 空白首击平移手势：按下点与按下时的滚动偏移（视口像素）。
 struct PanGesture {
     /// 按下点（视口像素）。
@@ -124,6 +140,10 @@ struct SourceSession {
     target: Option<usize>,
     /// 既有数据源 ID（新增时为 `None`，提交时由表单生成）。
     id: Option<String>,
+    /// 打开时的类型原值（未知枚举在未改选时原样回写）。
+    source_type: Option<String>,
+    /// 打开时类型下拉的显示下标。
+    type_index: i32,
     /// 数据集草稿（弹窗不编辑，原样带回）。
     datasets: Vec<PanelDataset>,
     /// 连接测试结果令牌：超时后自增使迟到结果失效。
@@ -168,6 +188,24 @@ enum FieldTarget {
 struct FieldSession {
     /// 应用目标。
     target: FieldTarget,
+    /// 打开时的字段类型原值（未知枚举在未改选时原样回写）。
+    field_type: Option<String>,
+    /// 打开时类型下拉的显示下标。
+    type_index: i32,
+}
+
+/// 自定义变量弹窗会话：编辑目标与两个下拉的原值/显示下标。
+struct VariableSession {
+    /// 既有变量下标（`None` 表示新增）。
+    target: Option<usize>,
+    /// 打开时的自动递增原值。
+    auto_add: Option<String>,
+    /// 打开时的自动递增显示下标。
+    auto_add_index: i32,
+    /// 打开时的重置周期原值。
+    auto_reset: Option<String>,
+    /// 打开时的重置周期显示下标。
+    auto_reset_index: i32,
 }
 
 /// 设计器对话框会话集合。
@@ -181,8 +219,8 @@ struct DialogSessions {
     field: Option<FieldSession>,
     /// 查询参数弹窗是否打开（源数据页仅新增入口，不编辑既有参数）。
     query_param: bool,
-    /// 自定义变量弹窗编辑目标（外层 `None` 表示未打开）。
-    variable: Option<Option<usize>>,
+    /// 自定义变量弹窗会话（外层 `None` 表示未打开）。
+    variable: Option<VariableSession>,
     /// 批量导入弹窗。
     import: bool,
 }
@@ -985,9 +1023,88 @@ impl DesignerController {
             Ok(changed) => {
                 if document_change && changed {
                     self.after_document_change();
+                } else {
+                    // 复制/无变化的命令仍需刷新撤销/剪贴板可用态。
+                    self.sync_toolbar();
                 }
             }
             Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// 设计器工具栏：撤销/重做（文档变化后全量刷新）。
+    ///
+    /// 形参 `redo`：true 重做，false 撤销。
+    fn toolbar_history(&self, redo: bool) {
+        if !self.editable() {
+            return;
+        }
+        if redo {
+            self.run_command(|ctx| ctx.redo(), true);
+        } else {
+            self.run_command(|ctx| ctx.undo(), true);
+        }
+    }
+
+    /// 设计器工具栏：复制（只改剪贴板）、粘贴与删除。
+    ///
+    /// 形参 `action`：0 复制、1 粘贴、2 删除。
+    fn toolbar_edit(&self, action: i32) {
+        if !self.editable() {
+            return;
+        }
+        match action {
+            0 => self.run_command(|ctx| ctx.copy(), false),
+            1 => self.run_command(|ctx| ctx.paste(), true),
+            2 => self.run_command(|ctx| ctx.delete(), true),
+            _ => {}
+        }
+    }
+
+    /// 设计器工具栏：对齐 8 项（一次撤销项）。
+    ///
+    /// 形参 `code`：0 左、1 中、2 右、3 顶、4 垂中、5 底、6 等宽、7 等高。
+    fn toolbar_align(&self, code: i32) {
+        if !self.editable() {
+            return;
+        }
+        let Some(action) = toolbar::align_action(code) else {
+            return;
+        };
+        self.run_command(move |ctx| ctx.align(action), true);
+    }
+
+    /// 设计器工具栏：层级 4 项（一次撤销项）。
+    ///
+    /// 形参 `code`：0 置顶、1 上移、2 下移、3 置底。
+    fn toolbar_z_order(&self, code: i32) {
+        if !self.editable() {
+            return;
+        }
+        let Some(action) = toolbar::z_order_action(code) else {
+            return;
+        };
+        self.run_command(move |ctx| ctx.z_order(action), true);
+    }
+
+    /// 设计器工具栏：文本组切换/属性写入（一次撤销项，仅焦点文本组件）。
+    ///
+    /// 形参 `change`：文本组动作。
+    fn toolbar_text_change(&self, change: toolbar::TextStyleChange) {
+        if !self.editable() {
+            return;
+        }
+        let result = {
+            let mut ctx = self.ctx.borrow_mut();
+            toolbar::apply_text_style(&mut ctx, change)
+        };
+        match result {
+            Ok(true) => self.after_document_change(),
+            Ok(false) => self.sync_panels(),
+            Err(error) => {
+                self.toast_error(error);
+                self.sync_panels();
+            }
         }
     }
 
@@ -1027,6 +1144,7 @@ impl DesignerController {
         };
         if changed {
             *self.property_expanded.borrow_mut() = None;
+            self.sync_toolbar();
             self.sync_overlay_ui();
             self.sync_layers_ui();
             self.sync_status_ui();
@@ -1054,9 +1172,69 @@ impl DesignerController {
 
     /// 同步三个设计器面板（图层/属性/数据）。
     fn sync_panels(&self) {
+        self.sync_toolbar();
         self.sync_layer_pane();
         self.sync_property_pane();
         self.sync_data_pane();
+    }
+
+    /// 同步设计器内部工具栏可用态与文本组当前值。
+    ///
+    /// 字体/字号候选按源词表生成并保证当前值可见；颜色色块取归一化颜色，非法时透明。
+    fn sync_toolbar(&self) {
+        let state = {
+            let ctx = self.ctx.borrow();
+            toolbar::toolbar_state(&ctx)
+        };
+        let family_items = toolbar::font_family_items(&state.font_family);
+        let family_index = family_items
+            .iter()
+            .position(|item| item == &state.font_family)
+            .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX));
+        let size_items = toolbar::font_size_items(state.font_size);
+        let size_index = size_items
+            .iter()
+            .position(|item| *item == state.font_size)
+            .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX));
+        let [r, g, b, a] = view::parse_color_rgba(&state.font_color).unwrap_or([0, 0, 0, 0]);
+        let family_model: Vec<ComboItem> = family_items
+            .iter()
+            .map(|name| ComboItem {
+                value: name.as_str().into(),
+                label: name.as_str().into(),
+            })
+            .collect();
+        let size_model: Vec<ComboItem> = size_items
+            .iter()
+            .map(|size| ComboItem {
+                value: size.to_string().into(),
+                label: size.to_string().into(),
+            })
+            .collect();
+        self.with_window(|window| {
+            let global = window.global::<DesignerToolbarState>();
+            global.set_undo_enabled(state.undo_enabled);
+            global.set_redo_enabled(state.redo_enabled);
+            global.set_copy_enabled(state.copy_enabled);
+            global.set_paste_enabled(state.paste_enabled);
+            global.set_delete_enabled(state.delete_enabled);
+            global.set_align_enabled(state.align_enabled);
+            global.set_layer_enabled(state.layer_enabled);
+            global.set_text_enabled(state.text_enabled);
+            global.set_bold(state.bold);
+            global.set_italic(state.italic);
+            global.set_underline(state.underline);
+            global.set_font_family(state.font_family.as_str().into());
+            global.set_font_family_items(ModelRc::new(VecModel::from(family_model)));
+            global.set_font_family_index(family_index);
+            global.set_font_size(state.font_size);
+            global.set_font_size_items(ModelRc::new(VecModel::from(size_model)));
+            global.set_font_size_index(size_index);
+            global.set_font_color(state.font_color.as_str().into());
+            global.set_font_color_swatch(Color::from_argb_u8(a, r, g, b));
+            global.set_font_align(state.font_align);
+            global.set_font_valign(state.font_v_align);
+        });
     }
 
     /// 同步图层面板行与纸张头文本。
@@ -1368,6 +1546,7 @@ impl DesignerController {
         self.with_window(|window| {
             let state = window.global::<DesignerFxState>();
             state.set_visible(true);
+            state.set_return_key(key.into());
             state.set_search(String::new().into());
             state.set_groups(ModelRc::new(VecModel::from(
                 titles
@@ -1419,8 +1598,8 @@ impl DesignerController {
     ///
     /// 形参 `id`：字段/变量标识。
     fn fx_picked(&self, id: &str) {
-        let target = self.fx_target.borrow_mut().take();
         self.close_fx();
+        let target = self.fx_target.borrow_mut().take();
         self.reset_text_focus();
         let Some(target) = target else {
             return;
@@ -1436,10 +1615,20 @@ impl DesignerController {
         }
     }
 
-    /// 关闭 fx 浮层。
+    /// 关闭 fx 浮层：隐藏并把键盘焦点归还触发该浮层的 fx 按钮（源 Popover 关闭后焦点回到 owner）。
     fn close_fx(&self) {
+        let return_key = self
+            .fx_target
+            .borrow()
+            .as_ref()
+            .map(|target| target.key.clone());
         self.with_window(|window| {
-            window.global::<DesignerFxState>().set_visible(false);
+            let state = window.global::<DesignerFxState>();
+            state.set_visible(false);
+            if let Some(key) = return_key {
+                state.set_return_key(key.as_str().into());
+                state.set_focus_request(state.get_focus_request().wrapping_add(1));
+            }
         });
     }
 
@@ -1924,8 +2113,10 @@ impl DesignerController {
         });
         self.dialogs.borrow_mut().source = Some(SourceSession {
             target,
-            id: form.id,
-            datasets: form.datasets,
+            id: form.id.clone(),
+            source_type: form.source_type.clone(),
+            type_index,
+            datasets: form.datasets.clone(),
             test_token: 0,
             test_deadline: None,
         });
@@ -1944,18 +2135,29 @@ impl DesignerController {
 
     /// 由当前会话与弹窗控件读出数据源表单。
     fn current_source_form(&self) -> Option<DataSourceForm> {
-        let (id, datasets) = {
+        let (id, datasets, original_type, shown_index) = {
             let dialogs = self.dialogs.borrow();
             let session = dialogs.source.as_ref()?;
-            (session.id.clone(), session.datasets.clone())
+            (
+                session.id.clone(),
+                session.datasets.clone(),
+                session.source_type.clone(),
+                session.type_index,
+            )
         };
         self.with_window(|window| {
             let state = window.global::<DesignerSourceDialogState>();
-            let type_index = state.get_type_index().clamp(0, 2) as usize;
+            let type_index = state.get_type_index().clamp(0, 2);
             DataSourceForm {
                 id: id.clone(),
                 name: state.get_name().to_string(),
-                source_type: Some(datasource::DATASOURCE_TYPES[type_index].to_owned()),
+                // 未改选时保留未知类型原值；改选后取词表值（源 ComboBox 原样回写未知值）。
+                source_type: datasource::keep_or_select(
+                    original_type.as_deref(),
+                    shown_index,
+                    type_index,
+                    &datasource::DATASOURCE_TYPES,
+                ),
                 jdbc_url: state.get_jdbc_url().to_string(),
                 username: state.get_username().to_string(),
                 password: state.get_password().to_string(),
@@ -2356,8 +2558,11 @@ impl DesignerController {
             );
             (form, title)
         };
+        let type_index = field_type_index(&form);
         self.dialogs.borrow_mut().field = Some(FieldSession {
             target: FieldTarget::Draft { calc, index },
+            field_type: form.field_type.clone(),
+            type_index,
         });
         self.write_field_dialog(&form, &title);
     }
@@ -2405,6 +2610,7 @@ impl DesignerController {
             if index.is_some() { "编辑" } else { "新增" },
             if calc { "计算字段" } else { "字段" }
         );
+        let type_index = field_type_index(&form);
         self.dialogs.borrow_mut().field = Some(FieldSession {
             target: FieldTarget::Document {
                 source,
@@ -2412,6 +2618,8 @@ impl DesignerController {
                 calc,
                 index,
             },
+            field_type: form.field_type.clone(),
+            type_index,
         });
         self.write_field_dialog(&form, &title);
     }
@@ -2421,15 +2629,7 @@ impl DesignerController {
     /// 形参 `form`：字段表单；
     /// 形参 `title`：弹窗标题。
     fn write_field_dialog(&self, form: &FieldForm, title: &str) {
-        let type_index = form
-            .field_type
-            .as_deref()
-            .and_then(|current| {
-                datasource::FIELD_TYPES
-                    .iter()
-                    .position(|candidate| *candidate == current)
-            })
-            .unwrap_or(0) as i32;
+        let type_index = field_type_index(form);
         self.with_window(|window| {
             let state = window.global::<DesignerFieldDialogState>();
             state.set_visible(true);
@@ -2456,15 +2656,23 @@ impl DesignerController {
     }
 
     /// 由弹窗读出字段表单。
-    fn read_field_form(&self) -> FieldForm {
+    ///
+    /// 形参 `original_type`：打开时的字段类型原值（未知枚举未改选时原样回写）；
+    /// 形参 `shown_index`：打开时的类型下拉显示下标。
+    fn read_field_form(&self, original_type: Option<&str>, shown_index: i32) -> FieldForm {
         self.with_window(|window| {
             let state = window.global::<DesignerFieldDialogState>();
-            let type_index = state.get_type_index().clamp(0, 4) as usize;
+            let type_index = state.get_type_index().clamp(0, 4);
             FieldForm {
                 calc: state.get_calc(),
                 id: state.get_field_id().to_string(),
                 name: state.get_name().to_string(),
-                field_type: Some(datasource::FIELD_TYPES[type_index].to_owned()),
+                field_type: datasource::keep_or_select(
+                    original_type,
+                    shown_index,
+                    type_index,
+                    &datasource::FIELD_TYPES,
+                ),
                 format: state.get_format().to_string(),
                 formula: state.get_formula().to_string(),
             }
@@ -2477,7 +2685,7 @@ impl DesignerController {
         let Some(session) = self.dialogs.borrow_mut().field.take() else {
             return;
         };
-        let form = self.read_field_form();
+        let form = self.read_field_form(session.field_type.as_deref(), session.type_index);
         let existing = match &session.target {
             FieldTarget::Draft { calc, index } => {
                 let dialogs = self.dialogs.borrow();
@@ -2730,19 +2938,26 @@ impl DesignerController {
             state.set_layer(form.layer.clone().into());
             state.set_error_text(String::new().into());
         });
-        self.dialogs.borrow_mut().variable = Some(target);
+        self.dialogs.borrow_mut().variable = Some(VariableSession {
+            target,
+            auto_add: form.auto_add.clone(),
+            auto_add_index,
+            auto_reset: form.auto_reset.clone(),
+            auto_reset_index,
+        });
     }
 
     /// 提交自定义变量表单。
     fn variable_submit(&self) {
-        let Some(target) = self.dialogs.borrow_mut().variable.take() else {
+        let Some(session) = self.dialogs.borrow_mut().variable.take() else {
             return;
         };
+        let target = session.target;
         let form = self
             .with_window(|window| {
                 let state = window.global::<DesignerVariableDialogState>();
-                let auto_add_index = state.get_auto_add_index().clamp(0, 1) as usize;
-                let auto_reset_index = state.get_auto_reset_index().clamp(0, 3) as usize;
+                let auto_add_index = state.get_auto_add_index().clamp(0, 1);
+                let auto_reset_index = state.get_auto_reset_index().clamp(0, 3);
                 VariableForm {
                     id: state.get_variable_id().to_string(),
                     name: state.get_name().to_string(),
@@ -2750,9 +2965,20 @@ impl DesignerController {
                     pre_value: state.get_pre_value().to_string(),
                     icon: state.get_icon().to_string(),
                     parent_id: state.get_parent_id().to_string(),
-                    auto_add: Some(datasource::AUTO_ADD_VALUES[auto_add_index].to_owned()),
+                    // 未改选时保留未知枚举原值（源 ComboBox 原样回写）。
+                    auto_add: datasource::keep_or_select(
+                        session.auto_add.as_deref(),
+                        session.auto_add_index,
+                        auto_add_index,
+                        &datasource::AUTO_ADD_VALUES,
+                    ),
                     add_number: state.get_add_number().to_string(),
-                    auto_reset: Some(datasource::AUTO_RESET_VALUES[auto_reset_index].to_owned()),
+                    auto_reset: datasource::keep_or_select(
+                        session.auto_reset.as_deref(),
+                        session.auto_reset_index,
+                        auto_reset_index,
+                        &datasource::AUTO_RESET_VALUES,
+                    ),
                     reset_value: state.get_reset_value().to_string(),
                     reset_date: state.get_reset_date().to_string(),
                     time_format: state.get_time_format().to_string(),
@@ -2776,7 +3002,7 @@ impl DesignerController {
         };
         let errors = form.validate(Some(&existing));
         if !errors.is_empty() {
-            self.dialogs.borrow_mut().variable = Some(target);
+            self.dialogs.borrow_mut().variable = Some(session);
             self.set_variable_error(&errors.join("；"));
             return;
         }
@@ -2795,7 +3021,7 @@ impl DesignerController {
                 }
             }
             Err(error) => {
-                self.dialogs.borrow_mut().variable = Some(target);
+                self.dialogs.borrow_mut().variable = Some(session);
                 self.set_variable_error(&error.to_string());
             }
         }
@@ -3026,7 +3252,9 @@ impl DesignerController {
             )));
             state.set_inputs(ModelRc::new(VecModel::from(inputs)));
             state.set_preview_image(Image::default());
-            state.set_preview_progress(true);
+            // 首次预览在 `apply_print_settings` 真正发起时才显示进度：校验失败会保留
+            // 上次合法预览并立即隐藏进度（源校验在渲染前，进度不转）。
+            state.set_preview_progress(false);
             state.set_form_error("".into());
             state.set_preview_error("".into());
             state.set_print_busy(false);
@@ -3092,8 +3320,19 @@ impl DesignerController {
                 Err(errors) => (Some(errors), None),
             }
         };
-        if let Some(errors) = errors {
+        let decision = print_dialog::preview_decision(
+            errors.as_deref().unwrap_or_default(),
+            snapshot.is_some(),
+        );
+        if decision == print_dialog::PreviewDecision::ShowErrors {
+            let errors = errors.unwrap_or_default();
             self.set_print_form_error(&errors.join("；"));
+            // 参数非法不渲染（源保留上次合法预览）：不得留下永不结束的预览进度。
+            self.with_window(|window| {
+                window
+                    .global::<PrinterPrintDialogState>()
+                    .set_preview_progress(false);
+            });
             return;
         }
         let Some((token, preview_token, panel, inputs)) = snapshot else {
@@ -3663,6 +3902,7 @@ impl DesignerController {
             self.sync_overlay_ui();
         }
         if need_layers {
+            self.sync_toolbar();
             self.sync_layers_ui();
             self.sync_property_pane();
             self.sync_data_pane();
@@ -3776,15 +4016,16 @@ impl DesignerController {
         global.set_paper_handle_visible(selected_paper);
     }
 
-    /// 叠层同步实现：选中框、8 柄、框选与吸附参考线。
+    /// 叠层同步实现：选中框、8 柄、框选、吸附参考线与内容叠层。
     ///
     /// 形参 `global`：设计器 Slint 全局。
     fn sync_overlay(&self, global: &DesignerPaneState) {
-        let (scene, paper_selected) = {
+        let (scene, annotations, paper_selected) = {
             let ctx = self.ctx.borrow();
             let interaction = self.interaction.borrow();
             (
                 view::overlay_scene(ctx.doc(), ctx.selection(), &interaction, &self.layout.get()),
+                view::canvas_annotations(ctx.doc(), &interaction, &self.layout.get()),
                 ctx.selection().paper(),
             )
         };
@@ -3823,6 +4064,46 @@ impl DesignerController {
                     y: line.y,
                     width: line.width,
                     height: line.height,
+                })
+                .collect::<Vec<_>>(),
+        )));
+        // 位图无法呈现的内容：报表类占位框与变量原文（源画布始终可见）。
+        global.set_placeholders(ModelRc::new(VecModel::from(
+            annotations
+                .placeholders
+                .iter()
+                .map(|placeholder| DesignerPlaceholder {
+                    x: placeholder.x,
+                    y: placeholder.y,
+                    width: placeholder.width,
+                    height: placeholder.height,
+                    type_name: placeholder.type_name.clone().into(),
+                    title: placeholder.title.clone().into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        global.set_ghost_texts(ModelRc::new(VecModel::from(
+            annotations
+                .ghosts
+                .iter()
+                .map(|ghost| {
+                    let [r, g, b, a] = ghost.color;
+                    DesignerGhostText {
+                        x: ghost.x,
+                        y: ghost.y,
+                        width: ghost.width,
+                        height: ghost.height,
+                        text: ghost.text.clone().into(),
+                        font_family: ghost.font_family.clone().into(),
+                        font_size: ghost.font_size,
+                        color: Color::from_argb_u8(a, r, g, b),
+                        bold: ghost.bold,
+                        italic: ghost.italic,
+                        underline: ghost.underline,
+                        h_align: ghost.h_align,
+                        v_align: ghost.v_align,
+                        code: ghost.code,
+                    }
                 })
                 .collect::<Vec<_>>(),
         )));
@@ -4520,6 +4801,130 @@ fn bind_pane_globals(window: &AppWindow, weak: Weak<DesignerController>) {
             }
         });
     }
+
+    let toolbar_global = window.global::<DesignerToolbarState>();
+    {
+        let weak = weak.clone();
+        toolbar_global.on_undo(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_history(false);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_redo(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_history(true);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_copy(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_edit(0);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_paste(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_edit(1);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_delete_selection(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_edit(2);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_align(move |code| {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_align(code);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_z_order(move |code| {
+            if let Some(controller) = weak.upgrade() {
+                controller.toolbar_z_order(code);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_text_toggle(move |code, value| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(toggle) = toolbar::TextToggle::from_code(code)
+            {
+                controller.toolbar_text_change(toolbar::TextStyleChange::Toggle(toggle, value));
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_font_family_changed(move |value| {
+            if let Some(controller) = weak.upgrade() {
+                controller
+                    .toolbar_text_change(toolbar::TextStyleChange::FontFamily(value.to_string()));
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_font_size_changed(move |value| {
+            if let Some(controller) = weak.upgrade()
+                && let Ok(size) = value.trim().parse::<i32>()
+            {
+                controller.toolbar_text_change(toolbar::TextStyleChange::FontSize(size));
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_font_color_changed(move |value| {
+            if let Some(controller) = weak.upgrade() {
+                match toolbar::normalize_color_input(value.as_str()) {
+                    Ok(color) => {
+                        controller.toolbar_text_change(toolbar::TextStyleChange::Color(color));
+                    }
+                    Err(error) => {
+                        controller.toast_error(error);
+                        // 回填模型原值，避免输入框保留非法文本。
+                        controller.sync_toolbar();
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_text_align_changed(move |code| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(align) = toolbar::text_align(code)
+            {
+                controller.toolbar_text_change(toolbar::TextStyleChange::Align(align));
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        toolbar_global.on_text_valign_changed(move |code| {
+            if let Some(controller) = weak.upgrade()
+                && let Some(align) = toolbar::text_v_align(code)
+            {
+                controller.toolbar_text_change(toolbar::TextStyleChange::VAlign(align));
+            }
+        });
+    }
 }
 
 /// 同步 Slint 列表模型：结构未变时原位更新行数据，否则替换模型。
@@ -4621,6 +5026,109 @@ fn geometry_handle_x(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
 fn geometry_handle_y(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
     let rect = layout.paper_screen_rect(paper);
     rect.y + rect.height - HANDLE_MARGIN_PX * layout.zoom
+}
+
+/// 复位全部设计器全局状态（会话结束/登出）。
+///
+/// 画布位图、叠层几何、面板行模型（含属性图片 base64）、fx 浮层与工具栏均回到初始值，
+/// 避免重新登录时短暂显示上一会话的模板内容；设计器控制器持有的上下文随页面缓存清空。
+///
+/// 形参 `window`：主窗口实例（提供全部设计器全局）。
+pub fn reset_page_globals(window: &AppWindow) {
+    let pane = window.global::<DesignerPaneState>();
+    pane.set_tools(ModelRc::new(VecModel::from(Vec::<DesignerToolItem>::new())));
+    pane.set_left_tab(0);
+    pane.set_right_tab(0);
+    pane.set_editable(true);
+    pane.set_text_input_focused(false);
+    pane.set_focus_request(0);
+    pane.set_canvas_image(Image::default());
+    pane.set_paper_fill(Color::from_argb_u8(255, 255, 255, 255));
+    pane.set_paper_x(0.0);
+    pane.set_paper_y(0.0);
+    pane.set_paper_width(0.0);
+    pane.set_paper_height(0.0);
+    pane.set_paper_selected(false);
+    pane.set_paper_handle_visible(false);
+    pane.set_frames(ModelRc::new(VecModel::from(Vec::<DesignerFrame>::new())));
+    pane.set_handles(ModelRc::new(VecModel::from(Vec::<DesignerHandle>::new())));
+    pane.set_guide_lines(ModelRc::new(VecModel::from(Vec::<DesignerLine>::new())));
+    pane.set_placeholders(ModelRc::new(VecModel::from(
+        Vec::<DesignerPlaceholder>::new(),
+    )));
+    pane.set_ghost_texts(ModelRc::new(
+        VecModel::from(Vec::<DesignerGhostText>::new()),
+    ));
+    pane.set_cursor_lines(ModelRc::new(VecModel::from(Vec::<DesignerLine>::new())));
+    pane.set_marquee_visible(false);
+    pane.set_grid_x_lines(ModelRc::new(VecModel::from(Vec::<f32>::new())));
+    pane.set_grid_y_lines(ModelRc::new(VecModel::from(Vec::<f32>::new())));
+    pane.set_top_ticks(ModelRc::new(VecModel::from(Vec::<DesignerTick>::new())));
+    pane.set_bottom_ticks(ModelRc::new(VecModel::from(Vec::<DesignerTick>::new())));
+    pane.set_left_ticks(ModelRc::new(VecModel::from(Vec::<DesignerTick>::new())));
+    pane.set_right_ticks(ModelRc::new(VecModel::from(Vec::<DesignerTick>::new())));
+    pane.set_zoom_text("100%".into());
+    pane.set_position_text("--, --".into());
+    pane.set_selection_text("未选中".into());
+
+    let layer = window.global::<DesignerLayerState>();
+    layer.set_paper_title("".into());
+    layer.set_collapsed(false);
+    layer.set_items(ModelRc::new(
+        VecModel::from(Vec::<DesignerLayerItem>::new()),
+    ));
+
+    let property = window.global::<DesignerPropertyState>();
+    property.set_view_mode(false);
+    property.set_search("".into());
+    property.set_groups(ModelRc::new(VecModel::from(
+        Vec::<DesignerPropertyGroup>::new(),
+    )));
+    property.set_rows(ModelRc::new(VecModel::from(
+        Vec::<DesignerPropertyRow>::new(),
+    )));
+    property.set_options(ModelRc::new(VecModel::from(
+        Vec::<DesignerPropertyOption>::new(),
+    )));
+
+    let data_state = window.global::<DesignerDataState>();
+    data_state.set_view_mode(false);
+    data_state.set_groups(ModelRc::new(VecModel::from(
+        Vec::<DesignerDataGroupRow>::new(),
+    )));
+    data_state.set_rows(ModelRc::new(VecModel::from(Vec::<DesignerDataRow>::new())));
+
+    let fx = window.global::<DesignerFxState>();
+    fx.set_visible(false);
+    fx.set_search("".into());
+    fx.set_groups(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+    fx.set_group_active(ModelRc::new(VecModel::from(Vec::<bool>::new())));
+    fx.set_rows(ModelRc::new(VecModel::from(Vec::<DesignerFxRow>::new())));
+    fx.set_return_key("".into());
+    fx.set_focus_request(0);
+
+    let toolbar_state = window.global::<DesignerToolbarState>();
+    toolbar_state.set_undo_enabled(false);
+    toolbar_state.set_redo_enabled(false);
+    toolbar_state.set_copy_enabled(false);
+    toolbar_state.set_paste_enabled(false);
+    toolbar_state.set_delete_enabled(false);
+    toolbar_state.set_align_enabled(false);
+    toolbar_state.set_layer_enabled(false);
+    toolbar_state.set_text_enabled(false);
+    toolbar_state.set_bold(false);
+    toolbar_state.set_italic(false);
+    toolbar_state.set_underline(false);
+    toolbar_state.set_font_family("".into());
+    toolbar_state.set_font_family_items(ModelRc::new(VecModel::from(Vec::<ComboItem>::new())));
+    toolbar_state.set_font_family_index(-1);
+    toolbar_state.set_font_size(0);
+    toolbar_state.set_font_size_items(ModelRc::new(VecModel::from(Vec::<ComboItem>::new())));
+    toolbar_state.set_font_size_index(-1);
+    toolbar_state.set_font_color("".into());
+    toolbar_state.set_font_color_swatch(Color::from_argb_u8(0, 0, 0, 0));
+    toolbar_state.set_font_align(0);
+    toolbar_state.set_font_valign(0);
 }
 
 #[cfg(test)]

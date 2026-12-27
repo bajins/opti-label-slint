@@ -2283,7 +2283,7 @@ fn expect_color(item: &PropertyItem, value: PropertyValue) -> Result<Option<Stri
 /// 颜色文本归一化为 `#RRGGBB`：接受三位缩写与大小写混用，其他形态返回 `None`。
 ///
 /// 形参 `text`：颜色文本（须以 `#` 开头）。
-fn normalize_hex(text: &str) -> Option<String> {
+pub(crate) fn normalize_hex(text: &str) -> Option<String> {
     let digits = text.strip_prefix('#')?;
     let expanded = match digits.chars().count() {
         3 => digits

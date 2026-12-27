@@ -33,7 +33,9 @@ import { PrinterTplPrintDialog } from "../dialogs/printer_tpl_print_dialog.slint
 import { LabelTplPage } from "label_tpl.slint";
 import { OcrLogPage } from "ocr_log.slint";
 import { OcrMatchPage } from "ocr_match.slint";
-import { PrinterTplPage } from "printer_tpl.slint";
+import { PrinterTplPage, PrinterTplPageState } from "printer_tpl.slint";
+import { DesignerPaneState } from "../widgets/designer_state.slint";
+import { DesignerFxState } from "../widgets/designer_fx_popover.slint";
 import { PrinterQueryPage } from "printer_query.slint";
 import { SupPage } from "sup.slint";
 import { SupMtrlPage } from "sup_mtrl.slint";
@@ -736,12 +738,16 @@ export component Shell inherits Rectangle {
     in-out property <int> theme-accent: 0;
     // 诊断弹窗是否可见。
     in-out property <bool> diagnostics-visible: false;
-    // 设计器对话框（数据源/数据集/字段/查询参数/自定义变量/批量导入）是否可见；
-    // 可见时全局快捷键与全屏 Esc 让位，弹窗关闭后的焦点由设计器控制器归还。
+    // 设计器对话框（数据源/数据集/字段/查询参数/自定义变量/批量导入）与 fx 字段浮层
+    // 是否可见；可见时全局快捷键与全屏 Esc 让位，弹窗关闭后的焦点由设计器控制器归还。
     property <bool> designer-dialog-visible: DesignerSourceDialogState.visible
         || DesignerDatasetDialogState.visible || DesignerFieldDialogState.visible
         || DesignerQueryParamDialogState.visible || DesignerVariableDialogState.visible
-        || DesignerImportDialogState.visible || PrinterPrintDialogState.visible;
+        || DesignerImportDialogState.visible || PrinterPrintDialogState.visible
+        || DesignerFxState.visible;
+    // 打印模板详情（设计器）是否正在展示：详情工具栏触发的消息/确认弹窗关闭后
+    // 把焦点交还设计器，保证 Delete/方向键/Ctrl+Z 等快捷键继续可用。
+    property <bool> designer-visible: PrinterTplPageState.detail-visible && root.current-page == 6;
     // 用户信息弹层是否可见。
     in-out property <bool> user-popover-visible: false;
     // 应用级模态弹窗（关闭行为/退出确认）是否可见；可见时全局快捷键让位。
@@ -752,6 +758,16 @@ export component Shell inherits Rectangle {
     property <bool> page-fade-enabled: false;
     // 内容区当前不透明度。
     property <float> page-opacity: 1;
+
+    // 弹窗/消息关闭后的焦点归还：设计器详情可见时交给设计器根 FocusScope，
+    // 其余页面维持原有「快捷层」行为。
+    function restore-focus() {
+        if (root.designer-visible) {
+            DesignerPaneState.focus-request = DesignerPaneState.focus-request + 1;
+            return;
+        }
+        shortcut-scope.focus();
+    }
 
     // 打开搜索弹窗并清空关键字（重新列出全部页面）。
     function open-search() {
@@ -1123,37 +1139,37 @@ export component Shell inherits Rectangle {
         }
     }
 
-    // 弹窗关闭后把焦点归还给快捷层，保证 / 与 Ctrl+ 快捷键持续可用。
+    // 弹窗关闭后把焦点归还给快捷层或当前设计器，保证 / 与 Ctrl+ 快捷键持续可用。
     changed search-visible => {
         if (!root.search-visible && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
     changed theme-visible => {
         if (!root.theme-visible && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
     changed diagnostics-visible => {
         if (!root.diagnostics-visible && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
     changed user-popover-visible => {
         if (!root.user-popover-visible && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
-    // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层。
+    // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层/设计器。
     changed modal-visible => {
         if (!root.modal-visible && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
-    // 通用弹窗全部关闭后，把焦点归还主壳快捷层。
+    // 通用弹窗全部关闭后，把焦点归还主壳快捷层/设计器。
     changed dialog-kind => {
         if (root.dialog-kind == 0 && !root.designer-dialog-visible) {
-            shortcut-scope.focus();
+            root.restore-focus();
         }
     }
     // 页面切换：先瞬间置透明（关闭过渡），下一帧由定时器恢复为 1 触发 200ms 淡入。

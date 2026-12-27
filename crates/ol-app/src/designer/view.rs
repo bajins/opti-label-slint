@@ -20,6 +20,7 @@ use super::canvas::{self, CanvasInteraction, CanvasTarget, CanvasView};
 use super::context::{DesignerContext, DesignerSelection, SelectionFocus};
 use super::geometry::{self, Bounds, Handle, RulerTickType, ZOOM_OUT_STEP, ZOOM_STEP};
 use super::model::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, DesignerDoc};
+use super::property::text_display_content;
 use super::snap::Axis;
 use super::toolbox::{self, ToolboxDefaults};
 
@@ -382,6 +383,69 @@ pub struct OverlayScene {
     pub guide_lines: Vec<LineRect>,
 }
 
+/// 画布内容叠层：位图无法呈现的组件占位框与变量原文。
+///
+/// 位图由打印引擎渲染：`needPrint != Y` 的组件被整组跳过、报表类/未知类型没有绘制规则、
+/// `$P{}`/`$T{}` 在空数据下被清理。源设计器始终为每个模型创建内容节点（报表类画虚线占位框、
+/// 文本族渲染蓝色 `$P{}` chip、条码按字面内容编码或降级占位框），本叠层按源语义补齐可见性。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CanvasAnnotations {
+    /// 报表类/未知类型组件的占位框（源 `ComponentNodeFactory.createReportPlaceholder`）。
+    pub placeholders: Vec<PlaceholderBox>,
+    /// 文本族/条码二维码的原文叠层（保留 `$P{}`/`$T{}`/codeText 可见）。
+    pub ghosts: Vec<GhostText>,
+}
+
+/// 报表类/未知类型占位框（视口像素，旋转后的视觉盒；叠层文字不随组件旋转）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceholderBox {
+    /// 视觉盒左缘（视口像素）。
+    pub x: f32,
+    /// 视觉盒上缘（视口像素）。
+    pub y: f32,
+    /// 视觉盒宽度（视口像素）。
+    pub width: f32,
+    /// 视觉盒高度（视口像素）。
+    pub height: f32,
+    /// 中文类型名。
+    pub type_name: String,
+    /// 控件标题（可为空串）。
+    pub title: String,
+}
+
+/// 变量原文叠层（视口像素，旋转后的视觉盒；叠层文字不随组件旋转）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhostText {
+    /// 视觉盒左缘（视口像素）。
+    pub x: f32,
+    /// 视觉盒上缘（视口像素）。
+    pub y: f32,
+    /// 视觉盒宽度（视口像素）。
+    pub width: f32,
+    /// 视觉盒高度（视口像素）。
+    pub height: f32,
+    /// 展示文本（文本族已剥离 `<div>` 前缀；条码为原始 codeText）。
+    pub text: String,
+    /// 字体族（空串表示 Slint 默认字体）。
+    pub font_family: String,
+    /// 字体字号（视口像素，已按缩放折算）。
+    pub font_size: f32,
+    /// 字体颜色 RGBA（源默认黑色）。
+    pub color: [u8; 4],
+    /// 是否加粗。
+    pub bold: bool,
+    /// 是否斜体。
+    pub italic: bool,
+    /// 是否下划线。
+    pub underline: bool,
+    /// 水平对齐：0 左、1 中、2 右。
+    pub h_align: i32,
+    /// 垂直对齐：0 顶、1 中、2 底。
+    pub v_align: i32,
+    /// 是否为条码/二维码原文（Slint 使用小号等宽样式提示）。
+    pub code: bool,
+}
+
 /// 标尺刻度（视口像素位置 + 级别）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AxisTick {
@@ -489,6 +553,13 @@ pub fn paper_fill_rgba(panel: &PrintPanel) -> [u8; 4] {
     parse_web_hex(java_trim(raw)).unwrap_or(PAPER_FILL_WHITE)
 }
 
+/// 解析 `#RGB`/`#RRGGBB`/`#RRGGBBAA` 或 `0x` 前缀颜色为 RGBA（工具栏色块/纸张底色共用）。
+///
+/// 形参 `text`：颜色文本（允许 Java 空白包裹）。
+pub fn parse_color_rgba(text: &str) -> Option<[u8; 4]> {
+    parse_web_hex(java_trim(text))
+}
+
 /// 解析 `#RGB`/`#RRGGBB`/`#RRGGBBAA` 或 `0x` 前缀的十六进制颜色为 RGBA。
 ///
 /// 形参 `text`：已去除 Java 空白的颜色文本。
@@ -526,6 +597,11 @@ fn parse_web_hex(text: &str) -> Option<[u8; 4]> {
 /// 纸张宽高同步为纸模型值；打印属性收敛为「单张标签」口径（页尺寸=纸张、1×1 槽位、
 /// 零页边距、方向 0、面板缩放 1），与设计器画布的单纸张呈现一致。入参文档不被修改。
 ///
+/// 可见性对齐源设计器（每个模型都建内容节点）：强制 `needPrint=Y` 使眼睛关闭的组件仍在
+/// 画布显示；表格内组件（`inTable`）脱离表格合成按独立节点绘制（源画布同样逐个模型绘制）；
+/// 文本族/条码中带 `$P{}`/`$T{}` 的内容清空后由 [`canvas_annotations`] 原文叠层呈现，
+/// 避免打印引擎在空数据下把占位符清理为空。
+///
 /// 形参 `doc`：设计器文档。
 pub fn render_panel(doc: &DesignerDoc) -> PrintPanel {
     let page_width = doc.paper.width as f32;
@@ -555,6 +631,13 @@ pub fn render_panel(doc: &DesignerDoc) -> PrintPanel {
     for (index, model) in doc.models.iter().enumerate() {
         let mut model = model.clone();
         model.z_index = index as i32 + 2;
+        model.need_print = Some("Y".to_owned());
+        model.in_table = false;
+        if has_placeholder_token(model.code_text.as_deref()) {
+            // 占位符原文由叠层绘制；打印引擎在空数据下会清理占位符，位图保持空白。
+            model.code_text = None;
+            model.pre_value = None;
+        }
         models.push(model);
     }
     panel.model_list = Some(models);
@@ -728,6 +811,134 @@ pub fn overlay_scene(
         });
     }
     scene
+}
+
+/// 报表类 classify（源 `ComponentNodeFactory` 占位框分支，table 在 Rust 位图中真实渲染）。
+pub const REPORT_PLACEHOLDER_CLASSIFIES: [&str; 10] = [
+    "richtext",
+    "checkbox",
+    "tablix",
+    "list",
+    "bandedlist",
+    "container",
+    "chart",
+    "bullet",
+    "sparkline",
+    "tableofcontents",
+];
+
+/// 判断组件是否由打印引擎在画布位图中真实绘制。
+///
+/// 文本族与条码在带占位符时改由原文叠层呈现，但仍有位图背景/边框等视觉；
+/// 报表类与未知 classify 没有引擎绘制规则，由占位框叠层保底可见。
+///
+/// 形参 `classify`：组件分类（可为 None）。
+pub fn is_renderable_classify(classify: Option<&str>) -> bool {
+    matches!(
+        classify,
+        Some(
+            "text"
+                | "varText"
+                | "box"
+                | "circleRectangle"
+                | "circle"
+                | "ellipse"
+                | "triangle"
+                | "diamond"
+                | "line"
+                | "breakeLine"
+                | "arrow"
+                | "barcode"
+                | "qrcode"
+                | "image"
+                | "table"
+        )
+    )
+}
+
+/// 判断文本/条码内容是否含 `$P{...}` 或 `$T{...}` 占位符。
+///
+/// 形参 `text`：待检查文本（可为 None）。
+pub fn has_placeholder_token(text: Option<&str>) -> bool {
+    text.is_some_and(|text| text.contains("$P{") || text.contains("$T{"))
+}
+
+/// 计算画布内容叠层：报表类占位框与占位符原文。
+///
+/// 使用交互预览中的有效几何（拖拽/缩放中的组件跟随预览），与选中框/参考线同一坐标系。
+///
+/// 形参 `doc`：设计器文档；
+/// 形参 `interaction`：画布交互状态机（预览几何覆盖文档）；
+/// 形参 `layout`：画布布局。
+pub fn canvas_annotations(
+    doc: &DesignerDoc,
+    interaction: &CanvasInteraction,
+    layout: &CanvasLayout,
+) -> CanvasAnnotations {
+    let paper = effective_paper(doc, interaction);
+    let mut annotations = CanvasAnnotations::default();
+    for index in 0..doc.models.len() {
+        let Some(model) = effective_model(doc, interaction, index) else {
+            continue;
+        };
+        let classify = model.classify.as_deref();
+        let rect = mm_rect_to_screen(geometry::visual_bounds(&model), &paper, layout);
+        if !is_renderable_classify(classify) {
+            annotations.placeholders.push(PlaceholderBox {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                type_name: match classify {
+                    Some(classify) => toolbox::type_name(classify).to_owned(),
+                    None => String::new(),
+                },
+                title: model.title.clone().unwrap_or_default(),
+            });
+            continue;
+        }
+        if !has_placeholder_token(model.code_text.as_deref()) {
+            continue;
+        }
+        let (text, code) = match classify {
+            Some("barcode" | "qrcode") => (model.code_text.clone().unwrap_or_default(), true),
+            _ => (text_display_content(&model), false),
+        };
+        let color = model
+            .font_color
+            .as_deref()
+            .and_then(parse_web_hex)
+            .unwrap_or([0, 0, 0, 255]);
+        annotations.ghosts.push(GhostText {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            text,
+            font_family: model.font_family.clone().unwrap_or_default(),
+            font_size: if code {
+                12.0 * layout.zoom
+            } else {
+                model.font_size.max(1.0) * layout.zoom
+            },
+            color,
+            bold: model.font_bold,
+            italic: model.font_italic,
+            underline: model.font_underline,
+            h_align: match model.font_align.as_deref() {
+                Some("center") => 1,
+                Some("right") => 2,
+                _ => 0,
+            },
+            v_align: match model.font_v_align.as_deref() {
+                Some("center") => 1,
+                Some("bottom") => 2,
+                _ => 0,
+            },
+            code,
+        });
+    }
+    annotations
 }
 
 /// 网格线视口位置：返回（垂直线 x 列表、水平线 y 列表）。
@@ -1028,8 +1239,9 @@ mod tests {
 
     use super::{
         AddToolOutcome, CanvasLayout, TOOLBOX_ENTRIES, add_tool_model, blank_template_doc,
-        grid_lines, overlay_scene, page_px, paper_fill_rgba, render_dpi, render_dpi_for_paper,
-        render_panel, rescraped_paper, ruler_axis_ticks, target_at_screen, wheel_zoom_factor,
+        canvas_annotations, grid_lines, overlay_scene, page_px, paper_fill_rgba, render_dpi,
+        render_dpi_for_paper, render_panel, rescraped_paper, ruler_axis_ticks, target_at_screen,
+        wheel_zoom_factor,
     };
     use crate::designer::canvas::{
         CanvasEvent, CanvasInteraction, CanvasTarget, CanvasView, Modifiers, handle_rect_px,
@@ -1287,6 +1499,86 @@ mod tests {
                 .as_ref()
                 .and_then(|attribute| attribute.print_paper_width),
             Some(100.0)
+        );
+    }
+
+    #[test]
+    fn should_force_canvas_components_visible_and_blank_placeholder_content() {
+        let mut doc = doc_with(
+            vec![
+                model("text", 10, 5, 10, 10, 0),
+                model("table", 20, 10, 5, 5, 0),
+            ],
+            80,
+            60,
+            0,
+            0,
+        );
+        doc.models[0].need_print = Some("N".to_owned());
+        doc.models[0].code_text = Some("<div>$P{code}</div>".to_owned());
+        doc.models[1].in_table = true;
+        let panel = render_panel(&doc);
+        let models = panel.model_list.as_ref().expect("应写入模型列表");
+        assert_eq!(
+            models[1].need_print.as_deref(),
+            Some("Y"),
+            "眼睛关闭的组件在画布仍应显示（源始终创建内容节点）"
+        );
+        assert!(!models[2].in_table, "表格内组件按独立节点绘制");
+        assert_eq!(
+            models[1].code_text, None,
+            "含占位符的文本由原文叠层呈现，位图不再按空数据清理"
+        );
+        assert_eq!(
+            doc.models[0].code_text.as_deref(),
+            Some("<div>$P{code}</div>"),
+            "入参文档不被修改"
+        );
+    }
+
+    #[test]
+    fn should_annotate_report_placeholders_and_placeholder_text() {
+        let mut text = model("text", 5, 5, 20, 5, 0);
+        text.code_text = Some("<div>编号：$P{code}</div>".to_owned());
+        let mut barcode = model("barcode", 30, 30, 15, 10, 90);
+        barcode.code_text = Some("$P{code}".to_owned());
+        let plain = model("text", 0, 0, 5, 5, 0);
+        let report = model("richtext", 10, 10, 20, 10, 0);
+        let doc = doc_with(
+            vec![
+                text,
+                barcode,
+                plain,
+                report,
+                model("mystery", 1, 1, 3, 3, 0),
+            ],
+            60,
+            50,
+            0,
+            0,
+        );
+        let layout = CanvasLayout::new(1.0, (800.0, 600.0));
+        let annotations = canvas_annotations(&doc, &CanvasInteraction::new(), &layout);
+        assert_eq!(annotations.placeholders.len(), 2, "报表类与未知类型占位");
+        assert_eq!(annotations.placeholders[0].type_name, "富文本");
+        assert_eq!(annotations.placeholders[0].title, "richtext");
+        assert_eq!(annotations.placeholders[1].type_name, "mystery");
+        assert!(
+            (annotations.placeholders[0].x - mm_to_px(10.0, 1.0)).abs() < EPS,
+            "占位框几何取组件盒屏幕坐标"
+        );
+        assert_eq!(annotations.ghosts.len(), 2, "文本与条码占位符各一条原文");
+        assert_eq!(annotations.ghosts[0].text, "编号：$P{code}");
+        assert!(!annotations.ghosts[0].code);
+        assert_eq!(annotations.ghosts[1].text, "$P{code}");
+        assert!(annotations.ghosts[1].code);
+        assert!(
+            (annotations.ghosts[1].height - mm_to_px(15.0, 1.0)).abs() < EPS,
+            "旋转 90° 的原文叠层取交换后的视觉盒"
+        );
+        assert_eq!(
+            annotations.ghosts[1].font_size, 12.0,
+            "条码原文使用小号字号"
         );
     }
 

@@ -415,6 +415,7 @@ impl CanvasInteraction {
                         handle,
                         dx_mm: 0.0,
                         dy_mm: 0.0,
+                        dragged: false,
                     }));
                 }
             }
@@ -468,6 +469,8 @@ impl CanvasInteraction {
                 Phase::Marquee(state)
             }
             Phase::Resizing(mut state) => {
+                // 源仅在 MOUSE_DRAGGED 中改几何：记录是否真正拖动，纯点击不得触发钳制。
+                state.dragged = true;
                 state.dx_mm = px_to_mm(x - state.start_px.0, 1.0);
                 state.dy_mm = px_to_mm(y - state.start_px.1, 1.0);
                 state.preview = state.original.clone();
@@ -563,17 +566,21 @@ impl CanvasInteraction {
                 }
             }
             Phase::Resizing(state) => {
-                // 源缩放手柄闭包捕获按下时的组件对象：即使手势期间焦点变化，
-                // 释放仍写回按下时捕获的下标。
-                let changed = ctx.resize_at(
-                    state.index,
-                    &state.original,
-                    state.handle,
-                    state.dx_mm,
-                    state.dy_mm,
-                )?;
-                if changed {
-                    effects.push(CanvasEffect::EditCommitted);
+                // 源 release 只 commit 不写几何：未收到拖拽事件（纯点击手柄）不得调用
+                // `resize_at`——它会按最小尺寸钳制 1mm 高线条并移动 N/S 侧 top。
+                if state.dragged {
+                    // 源缩放手柄闭包捕获按下时的组件对象：即使手势期间焦点变化，
+                    // 释放仍写回按下时捕获的下标。
+                    let changed = ctx.resize_at(
+                        state.index,
+                        &state.original,
+                        state.handle,
+                        state.dx_mm,
+                        state.dy_mm,
+                    )?;
+                    if changed {
+                        effects.push(CanvasEffect::EditCommitted);
+                    }
                 }
                 effects.push(CanvasEffect::Redraw);
             }
@@ -617,8 +624,11 @@ impl CanvasInteraction {
         }
         let factor = if delta_y > 0.0 {
             ZOOM_STEP
-        } else {
+        } else if delta_y < 0.0 {
             ZOOM_OUT_STEP
+        } else {
+            // 零增量（部分设备/横向滚轮）不缩放。
+            return Vec::new();
         };
         ctx.zoom_by(factor);
         vec![CanvasEffect::Redraw]
@@ -815,6 +825,8 @@ struct ResizeState {
     dx_mm: f32,
     /// 指针垂直累计位移（毫米）。
     dy_mm: f32,
+    /// 是否收到过拖拽事件（纯点击不提交几何，对齐源仅 MOUSE_DRAGGED 写模型）。
+    dragged: bool,
 }
 
 /// 纸张拖拽状态。
@@ -1737,6 +1749,73 @@ mod tests {
             .handle(&mut ctx, view(), drag(px(5.0) + 1.0, px(5.0), false))
             .expect("拖拽应成功");
         assert!(canvas.marquee_rect().is_some());
+    }
+
+    #[test]
+    fn should_not_resize_on_handle_click_without_drag() {
+        // 源 release 只 commit 不写几何：纯点击缩放手柄不得按最小尺寸钳制几何或入撤销栈。
+        let mut ctx = ctx_with(vec![sized("线条", 10, 10, 20, 1)], 60, 50);
+        ctx.select_model_only(0);
+        let mut canvas = CanvasInteraction::new();
+        canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(
+                    px(30.0),
+                    px(10.5),
+                    CanvasTarget::ModelHandle(Handle::E),
+                    false,
+                    false,
+                ),
+            )
+            .expect("按下应成功");
+        assert_eq!(canvas.phase(), CanvasPhase::Resizing);
+        let effects = canvas
+            .handle(&mut ctx, view(), release(px(30.0), px(10.5), 1_000))
+            .expect("释放应成功");
+        assert!(
+            !has_effect(&effects, |effect| matches!(
+                effect,
+                CanvasEffect::EditCommitted
+            )),
+            "纯点击不应提交编辑"
+        );
+        assert_eq!(
+            (ctx.doc().models[0].width, ctx.doc().models[0].height),
+            (20, 1),
+            "1mm 高组件单击 E 柄不应被钳制为 2mm"
+        );
+        assert_eq!(ctx.state().history.undo_len(), 0, "纯点击不应入撤销栈");
+
+        // N 柄同样：单击不得移动 top 或改写高度。
+        let effects = canvas
+            .handle(
+                &mut ctx,
+                view(),
+                press(
+                    px(20.0),
+                    px(10.0),
+                    CanvasTarget::ModelHandle(Handle::N),
+                    false,
+                    false,
+                ),
+            )
+            .expect("按下应成功");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, CanvasEffect::EditCommitted))
+        );
+        canvas
+            .handle(&mut ctx, view(), release(px(20.0), px(10.0), 1_100))
+            .expect("释放应成功");
+        assert_eq!(
+            (ctx.doc().models[0].top, ctx.doc().models[0].height),
+            (10, 1),
+            "单击 N 柄不应移动 top 或改为 2mm"
+        );
+        assert_eq!(ctx.state().history.undo_len(), 0);
     }
 
     #[test]

@@ -39,6 +39,30 @@ pub const DEFAULT_AUTO_ADD: &str = "N";
 /// 重置周期下拉项；空串表示不重置。
 pub const AUTO_RESET_VALUES: [&str; 4] = ["D", "M", "Y", ""];
 
+/// 下拉选值：选项下标未变化时保留模型原值，改选后取词表值。
+///
+/// 源 ComboBox 允许 `setValue` 词表外字符串并原样回写；Rust 的封闭下拉只能显示词表项，
+/// 因此记录打开时的显示下标：用户未改选（下标相同）即回写原值（未知枚举不被静默归一），
+/// 改选后才写入词表值。源 `DataSourceDialog` 对未知类型在提交校验时报「不支持的数据源类型」。
+///
+/// 形参 `original`：模型原值（可为 None）；
+/// 形参 `shown_index`：打开弹窗时显示的选项下标；
+/// 形参 `selected_index`：提交时控件下标；
+/// 形参 `options`：下拉词表。
+pub fn keep_or_select(
+    original: Option<&str>,
+    shown_index: i32,
+    selected_index: i32,
+    options: &[&str],
+) -> Option<String> {
+    if shown_index == selected_index {
+        return original.map(str::to_owned);
+    }
+    options
+        .get(selected_index.max(0) as usize)
+        .map(|value| (*value).to_owned())
+}
+
 /// 新建数据源 ID 前缀。
 pub const SOURCE_ID_PREFIX: &str = "src_";
 /// 新建数据集 ID 前缀。
@@ -805,8 +829,8 @@ mod tests {
         AUTO_ADD_VALUES, AUTO_RESET_VALUES, DATASOURCE_TYPES, DEFAULT_FIELD_TYPE, DataSourceForm,
         DatasetForm, FieldForm, QUERY_PARAM_TYPES, QueryParamForm, VariableForm, auto_add_label,
         auto_reset_label, build_data_source, build_dataset, build_field, is_http_url,
-        query_field_label, query_field_prompt, query_param_type_label, validate_data_source,
-        validate_dataset, validate_field,
+        keep_or_select, query_field_label, query_field_prompt, query_param_type_label,
+        validate_data_source, validate_dataset, validate_field,
     };
     use crate::designer::data::{is_valid_identifier, source_type_label};
     use crate::designer::password::{deobfuscate, obfuscate};
@@ -916,6 +940,44 @@ mod tests {
         assert_eq!(
             validate_data_source(&form),
             ["JSON URL 仅支持 http/https 协议"]
+        );
+    }
+
+    #[test]
+    fn should_keep_unknown_enum_values_when_selection_unchanged() {
+        // 未改选：未知类型原样回写（源 ComboBox setValue 词表外值后原样写回）。
+        assert_eq!(
+            keep_or_select(Some("LEGACY"), 0, 0, &DATASOURCE_TYPES),
+            Some("LEGACY".to_owned())
+        );
+        // 改选：写入词表值。
+        assert_eq!(
+            keep_or_select(Some("LEGACY"), 0, 2, &DATASOURCE_TYPES),
+            Some("JSON_URL".to_owned())
+        );
+        // 已知值未改选同样原样保留。
+        assert_eq!(
+            keep_or_select(Some("EXCEL"), 1, 1, &DATASOURCE_TYPES),
+            Some("EXCEL".to_owned())
+        );
+        // 变量重置周期空串（不重置）与未知自动递增保留。
+        assert_eq!(
+            keep_or_select(Some(""), 3, 3, &AUTO_RESET_VALUES),
+            Some(String::new())
+        );
+        assert_eq!(
+            keep_or_select(Some("X"), 1, 1, &AUTO_ADD_VALUES),
+            Some("X".to_owned())
+        );
+        // 未知类型仍由校验阻止保存（源「不支持的数据源类型」）。
+        let form = DataSourceForm {
+            name: "源".to_owned(),
+            source_type: Some("LEGACY".to_owned()),
+            ..DataSourceForm::default()
+        };
+        assert_eq!(
+            validate_data_source(&form),
+            ["不支持的数据源类型：LEGACY".to_owned()]
         );
     }
 

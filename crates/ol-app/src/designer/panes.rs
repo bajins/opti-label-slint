@@ -1367,7 +1367,7 @@ mod tests {
         PrintPanel,
     };
 
-    use super::super::context::DesignerContext;
+    use super::super::context::{DesignerContext, DesignerSelection};
     use super::super::datasource::{
         DataSourceForm, DatasetForm, FieldForm, QueryParamForm, VariableForm,
     };
@@ -1542,10 +1542,7 @@ mod tests {
         let blank = PrintModel::default();
         assert_eq!(blank.title, None);
         assert_eq!(display_name(&blank), RENAME_FALLBACK);
-        let items = layer_items(
-            &doc_with(vec![blank], 60, 40),
-            &crate::designer::context::DesignerSelection::new(),
-        );
+        let items = layer_items(&doc_with(vec![blank], 60, 40), &DesignerSelection::new());
         assert_eq!(items[0].title, "", "无标题模型改名预填空串");
         assert_eq!(items[0].label, RENAME_FALLBACK);
     }

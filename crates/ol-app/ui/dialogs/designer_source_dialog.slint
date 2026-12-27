@@ -223,7 +223,7 @@ export component DesignerSourceDialog inherits Rectangle {
             width: 560px;
             title: DesignerSourceDialogState.title;
             error-text: DesignerSourceDialogState.error-text;
-            primary-enabled: !DesignerSourceDialogState.testing;
+            // 源仅禁用「测试连接」按钮，连接测试期间仍可保存/取消。
 
             confirm => {
                 DesignerSourceDialogState.submit();

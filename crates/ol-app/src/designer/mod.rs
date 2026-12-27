@@ -25,5 +25,6 @@ pub mod property;
 pub mod shortcuts;
 pub mod snap;
 pub mod status;
+pub mod toolbar;
 pub mod toolbox;
 pub mod view;

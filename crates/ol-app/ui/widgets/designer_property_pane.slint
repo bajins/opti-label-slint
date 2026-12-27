@@ -12,6 +12,7 @@ import { TextArea } from "text_area.slint";
 import { CheckBox } from "checkbox.slint";
 import { Button } from "button.slint";
 import { DesignerPaneState } from "designer_state.slint";
+import { DesignerFxState } from "designer_fx_popover.slint";
 
 // 属性分类头行。
 export struct DesignerPropertyGroup {
@@ -197,13 +198,21 @@ component DesignerPropertyRowView inherits Rectangle {
 
             // fx 按钮：在光标处插入字段引用并立即写回。
             if root.entry.expression : Rectangle {
+                // 浮层关闭后的焦点归还镜像（changed 不能直接监听全局属性，先映射到局部属性）。
+                property <int> fx-focus-mirror: DesignerFxState.focus-request;
+                changed fx-focus-mirror => {
+                    if (DesignerFxState.return-key == root.entry.key && root.enabled-editor) {
+                        fx-scope.focus();
+                    }
+                }
+
                 x: parent.width - 28px;
                 y: 4px;
                 width: 26px;
                 height: 24px;
                 border-radius: Theme.designer-radius-sm;
-                border-width: 1px;
-                border-color: Theme.border;
+                border-width: fx-scope.has-focus ? 2px : 1px;
+                border-color: fx-scope.has-focus ? Theme.primary : Theme.border;
                 background: fx-touch.has-hover ? Theme.surface : Theme.bg;
                 accessible-role: button;
                 accessible-label: "插入字段或变量";
@@ -225,10 +234,25 @@ component DesignerPropertyRowView inherits Rectangle {
                     accessible-role: none;
                 }
 
+                // 键盘焦点：Enter/Space 打开浮层；浮层关闭后按来源属性键归还焦点。
+                fx-scope := FocusScope {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled-editor;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == Key.Space) {
+                            root.open-fx(root.entry.key, line-input.cursor-position);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
                 fx-touch := TouchArea {
                     enabled: root.enabled-editor;
                     mouse-cursor: pointer;
                     clicked => {
+                        fx-scope.focus();
                         root.open-fx(root.entry.key, line-input.cursor-position);
                     }
                 }

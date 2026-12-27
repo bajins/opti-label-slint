@@ -1999,6 +1999,8 @@ fn detail_save(controller: &Rc<StartupController>) {
         Ok(draft) => draft,
         Err(message) => {
             controller.toast(ToastKind::Error, message);
+            // toast 不进入弹窗，焦点仍在工具栏按钮：立即交还设计器恢复快捷键。
+            designer.request_focus();
             return;
         }
     };
@@ -2025,6 +2027,7 @@ fn detail_save(controller: &Rc<StartupController>) {
     });
     let Some(service) = tpl_service(controller) else {
         reset_detail_saving(controller, token);
+        designer.request_focus();
         return;
     };
     // 审计人在界面线程捕获，经 with_actor 带入后台线程（仓储按线程审计人写审计列）。
@@ -2055,9 +2058,28 @@ fn detail_save(controller: &Rc<StartupController>) {
             Err(error) => {
                 controller.toast(ToastKind::Error, error.to_string());
                 reset_detail_saving(controller, token);
+                // 失败 toast 后交还设计器焦点，保证 Delete/方向键/Ctrl+Z 继续可用。
+                request_designer_focus(controller);
             }
         },
     );
+}
+
+/// 详情工具栏 toast/无弹窗路径结束后，把键盘焦点交还当前设计器。
+///
+/// 形参 `controller`：启动流控制器；详情或设计器不存在时静默忽略。
+fn request_designer_focus(controller: &Rc<StartupController>) {
+    let designer = with_printer_page(controller, |page: &PrinterTplPage| {
+        if page.detail.borrow().is_some() {
+            page.designer.borrow().clone()
+        } else {
+            None
+        }
+    })
+    .flatten();
+    if let Some(designer) = designer {
+        designer.request_focus();
+    }
 }
 
 /// 解除详情会话的保存在途标记并重绘工具栏（仅会话令牌仍匹配时生效）。
@@ -2916,6 +2938,8 @@ pub fn reset_page_globals(window: &AppWindow) {
     reset_file_state(window);
     reset_print_state(window);
     reset_designer_print_state(window);
+    // 设计器画布位图/叠层/面板行模型（含图片 base64）与工具栏随会话结束一并复位。
+    printer_designer::reset_page_globals(window);
 }
 
 /// 复位设计器打印弹窗全局状态：隐藏并清空预览、错误与提交态。

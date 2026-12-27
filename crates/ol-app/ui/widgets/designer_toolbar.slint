@@ -1,0 +1,316 @@
+// 设计器内部工具栏：撤销/重做 │ 复制/粘贴/删除 │ 对齐 8 项 │ 文本组 │ 层级 4 项。
+// 可用态与文本组当前值由 Rust `designer::toolbar` 计算后写入本 global；本文件只渲染与回发动作。
+// 源使用 Feather 图标与 FlowPane 自动换行；此处以字形/文字按钮固定两行呈现（宽度不足时的
+// 折行行为与图标样式差异登记 parity）。文本组仅在焦点为 text/varText 时启用。
+
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { ComboBox } from "combo_box.slint";
+import { Input } from "input.slint";
+import { ComboItem } from "types.slint";
+import { DesignerPaneState } from "designer_state.slint";
+
+// 设计器工具栏共享状态与回调。
+export global DesignerToolbarState {
+    // 撤销/重做可用态。
+    in-out property <bool> undo-enabled: false;
+    in-out property <bool> redo-enabled: false;
+    // 复制/粘贴/删除可用态。
+    in-out property <bool> copy-enabled: false;
+    in-out property <bool> paste-enabled: false;
+    in-out property <bool> delete-enabled: false;
+    // 对齐（≥2 选中）与层级（≥1 选中）组可用态。
+    in-out property <bool> align-enabled: false;
+    in-out property <bool> layer-enabled: false;
+    // 文本组可用态与当前值。
+    in-out property <bool> text-enabled: false;
+    in-out property <bool> bold: false;
+    in-out property <bool> italic: false;
+    in-out property <bool> underline: false;
+    in-out property <string> font-family;
+    in-out property <[ComboItem]> font-family-items;
+    in-out property <int> font-family-index: -1;
+    in-out property <int> font-size;
+    in-out property <[ComboItem]> font-size-items;
+    in-out property <int> font-size-index: -1;
+    in-out property <string> font-color;
+    // 当前字体颜色色块（非法/未设置时透明）。
+    in-out property <color> font-color-swatch: transparent;
+    // 水平/垂直对齐当前项（0/1/2）。
+    in-out property <int> font-align: 0;
+    in-out property <int> font-valign: 0;
+
+    // 撤销/重做。
+    callback undo();
+    callback redo();
+    // 复制/粘贴/删除。
+    callback copy();
+    callback paste();
+    callback delete-selection();
+    // 对齐：0 左、1 中、2 右、3 顶、4 垂中、5 底、6 等宽、7 等高。
+    callback align(int);
+    // 层级：0 置顶、1 上移、2 下移、3 置底。
+    callback z-order(int);
+    // 文本组切换：0 加粗、1 斜体、2 下划线，值为目标状态。
+    callback text-toggle(int, bool);
+    // 字体族/字号/颜色变化。
+    callback font-family-changed(string);
+    callback font-size-changed(string);
+    callback font-color-changed(string);
+    // 文本对齐：0 左、1 中、2 右。
+    callback text-align-changed(int);
+    // 文本垂直对齐：0 顶、1 中、2 底。
+    callback text-valign-changed(int);
+}
+
+// 分组间竖直分隔线。
+component ToolbarSeparator inherits Rectangle {
+    width: 1px;
+    height: 18px;
+    background: Theme.border;
+    accessible-role: none;
+}
+
+// 字形/文字窄按钮：覆盖通用按钮 72px 最小宽度。
+component ToolbarButton inherits Button {
+    min-width: 28px;
+    preferred-width: 28px;
+    height: 26px;
+    small: true;
+    variant: 2;
+}
+
+// 设计器内部工具栏（固定两行，避免窄宽度裁切功能入口）。
+export component DesignerToolbar inherits Rectangle {
+    width: 100%;
+    height: 68px;
+    background: Theme.surface;
+    accessible-role: region;
+    accessible-label: "设计器工具栏";
+
+    // 下边框分隔工具栏与设计器内容。
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.border;
+        accessible-role: none;
+    }
+
+    VerticalLayout {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        spacing: 2px;
+
+        // 第一行：撤销/重做 │ 复制/粘贴/删除 │ 对齐 8 项。
+        HorizontalLayout {
+            height: 30px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            ToolbarButton {
+                text: "↶";
+                accessible-text: "撤销 (Ctrl+Z)";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.undo-enabled;
+                clicked => {
+                    DesignerToolbarState.undo();
+                }
+            }
+            ToolbarButton {
+                text: "↷";
+                accessible-text: "重做 (Ctrl+Y)";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.redo-enabled;
+                clicked => {
+                    DesignerToolbarState.redo();
+                }
+            }
+
+            ToolbarSeparator { }
+
+            ToolbarButton {
+                text: "复";
+                accessible-text: "复制 (Ctrl+C)";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.copy-enabled;
+                clicked => {
+                    DesignerToolbarState.copy();
+                }
+            }
+            ToolbarButton {
+                text: "粘";
+                accessible-text: "粘贴 (Ctrl+V)";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.paste-enabled;
+                clicked => {
+                    DesignerToolbarState.paste();
+                }
+            }
+            ToolbarButton {
+                text: "删";
+                accessible-text: "删除 (Delete)";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.delete-enabled;
+                clicked => {
+                    DesignerToolbarState.delete-selection();
+                }
+            }
+
+            ToolbarSeparator { }
+
+            // 对齐 8 项（源按钮文案）。
+            for align-label[index] in ["左", "中", "右", "顶", "垂中", "底", "等宽", "等高"] : Button {
+                text: align-label;
+                small: true;
+                variant: 2;
+                height: 26px;
+                min-width: 34px;
+                preferred-width: 38px;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.align-enabled;
+                clicked => {
+                    DesignerToolbarState.align(index);
+                }
+            }
+        }
+
+        // 第二行：文本组 │ 层级 4 项。
+        HorizontalLayout {
+            height: 30px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            ToolbarButton {
+                text: "B";
+                accessible-text: "加粗";
+                variant: DesignerToolbarState.bold ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-toggle(0, !DesignerToolbarState.bold);
+                }
+            }
+            ToolbarButton {
+                text: "I";
+                accessible-text: "斜体";
+                variant: DesignerToolbarState.italic ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-toggle(1, !DesignerToolbarState.italic);
+                }
+            }
+            ToolbarButton {
+                text: "U";
+                accessible-text: "下划线";
+                variant: DesignerToolbarState.underline ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-toggle(2, !DesignerToolbarState.underline);
+                }
+            }
+
+            font-family-combo := ComboBox {
+                width: 106px;
+                height: 26px;
+                items: DesignerToolbarState.font-family-items;
+                selected-index <=> DesignerToolbarState.font-family-index;
+                placeholder: "字体";
+                label: "字体";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                selected(index) => {
+                    if (index >= 0 && index < DesignerToolbarState.font-family-items.length) {
+                        DesignerToolbarState.font-family-changed(DesignerToolbarState.font-family-items[index].value);
+                    }
+                }
+            }
+
+            size-combo := ComboBox {
+                width: 60px;
+                height: 26px;
+                items: DesignerToolbarState.font-size-items;
+                selected-index <=> DesignerToolbarState.font-size-index;
+                placeholder: "字号";
+                label: "字号";
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                selected(index) => {
+                    if (index >= 0 && index < DesignerToolbarState.font-size-items.length) {
+                        DesignerToolbarState.font-size-changed(DesignerToolbarState.font-size-items[index].value);
+                    }
+                }
+            }
+
+            // 字体颜色：文本输入 + 色块（源 ColorPicker；无逐键过滤/弹窗差异登记 parity）。
+            HorizontalLayout {
+                height: 26px;
+                spacing: 2px;
+
+                color-input := Input {
+                    width: 78px;
+                    height: 26px;
+                    text <=> DesignerToolbarState.font-color;
+                    placeholder: "#RRGGBB";
+                    label: "字体颜色";
+                    enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                    accepted => {
+                        DesignerToolbarState.font-color-changed(color-input.text);
+                    }
+                    blurred => {
+                        DesignerToolbarState.font-color-changed(color-input.text);
+                    }
+                }
+
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: Theme.designer-radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: DesignerToolbarState.font-color-swatch;
+                    accessible-role: none;
+                }
+            }
+
+            // 水平对齐 左/中/右。
+            for h-align-label[index] in ["左", "中", "右"] : Button {
+                text: h-align-label;
+                small: true;
+                variant: DesignerToolbarState.font-align == index ? 0 : 2;
+                height: 26px;
+                min-width: 28px;
+                preferred-width: 30px;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                accessible-text: "文本" + h-align-label + "对齐";
+                clicked => {
+                    DesignerToolbarState.text-align-changed(index);
+                }
+            }
+
+            // 垂直对齐 顶/中/底。
+            for v-align-label[index] in ["顶", "中", "底"] : Button {
+                text: v-align-label;
+                small: true;
+                variant: DesignerToolbarState.font-valign == index ? 0 : 2;
+                height: 26px;
+                min-width: 28px;
+                preferred-width: 30px;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                accessible-text: "文本" + v-align-label + "对齐";
+                clicked => {
+                    DesignerToolbarState.text-valign-changed(index);
+                }
+            }
+
+            ToolbarSeparator { }
+
+            // 层级 4 项（源按钮文案）。
+            for z-label[index] in ["置顶", "上移", "下移", "置底"] : Button {
+                text: z-label;
+                small: true;
+                variant: 2;
+                height: 26px;
+                min-width: 40px;
+                preferred-width: 44px;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.layer-enabled;
+                clicked => {
+                    DesignerToolbarState.z-order(index);
+                }
+            }
+        }
+    }
+}

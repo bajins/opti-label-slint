@@ -9,14 +9,13 @@
 //! 设计意图：与数据源取数解耦，行数据统一为 `serde_json::Map`（值可为字符串/数字/布尔/null），
 //! 计算字段按声明顺序写回行内，后一个字段可引用前一个结果。
 
-use ol_core::javacompat::floatdec::java_double_to_string;
 use std::str;
 
+use ol_core::javacompat::floatdec::java_double_to_string;
 use ol_core::javacompat::str::{java_is_blank, java_trim};
+use ol_core::print::model::PanelField;
 use ol_print::expression::evaluate_expression;
 use serde_json::{Map, Value};
-
-use ol_core::print::model::PanelField;
 
 /// 纯算术表达式字符集：ASCII 数字、ASCII 空白与 `+ - * / ( ) .`。
 fn is_arithmetic_char(ch: char) -> bool {

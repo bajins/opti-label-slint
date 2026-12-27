@@ -5,6 +5,8 @@ import { Theme } from "../theme.slint";
 
 export component Button inherits Rectangle {
     in property <string> text;
+    // 无障碍名称；为空时回退按钮文字（字形/图标按钮使用完整提示文案）。
+    in property <string> accessible-text;
     in property <int> variant: 0;
     in property <bool> small: false;
     in property <bool> enabled: true;
@@ -16,7 +18,7 @@ export component Button inherits Rectangle {
 
     // 无障碍语义：按钮角色、名称、可用状态与默认动作（读屏双击）。
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.accessible-text != "" ? root.accessible-text : root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if root.enabled {

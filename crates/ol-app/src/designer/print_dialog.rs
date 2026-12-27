@@ -293,6 +293,34 @@ impl PrintDialogModel {
     }
 }
 
+/// 防抖刷新的预览决策。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewDecision {
+    /// 参数校验失败：展示表单错误并立即停止预览进度（保留上次合法预览）。
+    ShowErrors,
+    /// 校验通过但缺快照（会话已关闭等）：什么也不做。
+    Skip,
+    /// 校验通过：清空错误并显示进度，发起后台渲染。
+    Launch,
+}
+
+/// 根据校验结果与快照可用性决定是否发起预览。
+///
+/// 源 `PrintDialog.applySessionAttribute` 在校验失败分支只写表单错误标签并返回，
+/// 不进入 `refreshPreview`，因此预览进度必须在失败分支立即结束而不是停留在进行中。
+///
+/// 形参 `errors`：表单校验错误（空表示通过）；
+/// 形参 `has_snapshot`：会话快照是否可用。
+pub fn preview_decision(errors: &[String], has_snapshot: bool) -> PreviewDecision {
+    if !errors.is_empty() {
+        PreviewDecision::ShowErrors
+    } else if has_snapshot {
+        PreviewDecision::Launch
+    } else {
+        PreviewDecision::Skip
+    }
+}
+
 /// 预览/取值防抖计时器：以毫秒时钟记录最后一次改动后的截止时刻。
 #[derive(Debug, Clone, Default)]
 pub struct PrintDebounce {
@@ -1310,6 +1338,17 @@ mod tests {
         debounce.cancel();
         assert!(!debounce.is_due(9_999));
         assert!(!debounce.pending());
+    }
+
+    #[test]
+    fn should_decide_preview_launch_only_after_validation_passes() {
+        // 校验失败：只展示错误并结束进度，不进入渲染（源 applySessionAttribute 提前返回）。
+        assert_eq!(
+            preview_decision(&["纸张宽高必须为大于 0 的数字".to_owned()], true),
+            PreviewDecision::ShowErrors
+        );
+        assert_eq!(preview_decision(&[], false), PreviewDecision::Skip);
+        assert_eq!(preview_decision(&[], true), PreviewDecision::Launch);
     }
 
     #[test]

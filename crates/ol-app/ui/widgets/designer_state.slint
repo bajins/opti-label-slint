@@ -39,6 +39,43 @@ export struct DesignerLine {
     height: length,
 }
 
+// 报表类/未知类型占位框（视口像素，旋转后的视觉盒；叠层文字不随组件旋转）。
+export struct DesignerPlaceholder {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // 中文类型名。
+    type-name: string,
+    // 控件标题（可为空串）。
+    title: string,
+}
+
+// 变量原文叠层（视口像素，旋转后的视觉盒；叠层文字不随组件旋转）。
+export struct DesignerGhostText {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // 展示文本（含 `$P{}`/`$T{}` 原文）。
+    text: string,
+    // 字体族（空串使用默认字体）。
+    font-family: string,
+    // 字号（视口像素）。
+    font-size: length,
+    // 字体颜色。
+    color: color,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    // 水平对齐：0 左、1 中、2 右。
+    h-align: int,
+    // 垂直对齐：0 顶、1 中、2 底。
+    v-align: int,
+    // 条码/二维码原文（小号等宽提示样式）。
+    code: bool,
+}
+
 // 标尺刻度：pos 为水平标尺的 x 或垂直标尺的 y。
 export struct DesignerTick {
     pos: length,
@@ -65,7 +102,7 @@ export global DesignerPaneState {
     in-out property <[DesignerToolItem]> tools;
     // 左侧 Tab：0 控件、1 图层。
     in-out property <int> left-tab: 0;
-    // 右侧 Tab：0 属性、1 数据（面板内容由后续任务提供）。
+    // 右侧 Tab：0 属性、1 数据。
     in-out property <int> right-tab: 0;
     // 是否可编辑（VIEW 模式禁用工具箱/画布/图层交互并弱化显示）。
     in-out property <bool> editable: true;
@@ -99,6 +136,9 @@ export global DesignerPaneState {
     in-out property <[DesignerFrame]> frames;
     in-out property <[DesignerHandle]> handles;
     in-out property <[DesignerLine]> guide-lines;
+    // 报表类/未知类型占位框与变量原文（位图无法呈现的内容）。
+    in-out property <[DesignerPlaceholder]> placeholders;
+    in-out property <[DesignerGhostText]> ghost-texts;
     // 吸附游标十字（红色短线，仅存在参考线且指针在纸张内时显示）。
     in-out property <[DesignerLine]> cursor-lines;
     in-out property <bool> marquee-visible: false;

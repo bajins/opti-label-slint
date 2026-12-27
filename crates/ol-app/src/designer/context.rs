@@ -369,9 +369,10 @@ impl DesignerContext {
 
     /// 以一次编辑事务执行动作（撤销栈只记录文档差异）。
     ///
-    /// 通知语义对齐源设计器：闭包改变模型列表结构（增删或分类/标题序变化）时广播
-    /// `on_models_changed` 重建视图；仅字段/几何变化时对每个实际变化的组件广播
-    /// `on_model_updated` 增量刷新；纸张模型变化同样广播 `on_model_updated(paper)`。
+    /// 通知语义对齐源设计器：闭包使组件数量变化（新增/删除）时广播 `on_models_changed`
+    /// 重建视图（同数量重排由命令层显式标记）；同数量下的字段/几何/标题/分类变化对每个
+    /// 实际变化的组件广播 `on_model_updated` 增量刷新；纸张模型变化同样广播
+    /// `on_model_updated(paper)`。
     ///
     /// 形参 `edit`：修改文档/选中集的闭包；返回错误时不压栈并向上透传。
     pub fn run_edit<F>(&mut self, edit: F) -> Result<bool, AppError>

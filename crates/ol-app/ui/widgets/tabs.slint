@@ -58,9 +58,13 @@ export component Tabs inherits Rectangle {
             accessible-item-index: index;
             accessible-item-count: root.tabs.length;
             accessible-item-selected: index == root.current;
+            accessible-enabled: root.interactive;
             accessible-action-default => {
-                root.select(index);
-                focus-scope.focus();
+                // 只读（interactive=false）时读屏默认动作不得切换标签或夺取焦点。
+                if (root.interactive) {
+                    root.select(index);
+                    focus-scope.focus();
+                }
             }
 
             tab-text := Text {
