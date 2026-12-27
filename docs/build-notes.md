@@ -513,10 +513,14 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 ### 3.13 P4 设计器验收（2026-12-27）
 
 > 状态：**PASS**。对应 `docs/superpowers/plans/2026-12-27-p4-designer-plan.md` Task 1–11；
-> 差异台账见 `docs/parity/README.md` P-171～P-206（Task 11 未新增编号），规格同步见
+> 差异台账见 `docs/parity/README.md` P-171～P-211（Task 11 未新增编号；最终修复波新增 P-207～P-211），规格同步见
 > `docs/specs/03-print-domain.md` §11 与 `docs/specs/02-ui-data-contracts.md` §B4。
 
 **端到端验收（Task 11，`crates/ol-app/src/designer/acceptance.rs`，5 项）**
+
+> `ol-app` 是二进制 crate（仅 `src/main.rs` 入口，不提供 lib target）：验收与模块测试全部内联为
+> `#[cfg(test)] mod tests`，不建 `crates/ol-app/tests` 集成测试目录。
+
 
 1. 工具箱新建 text/barcode/table → 画布拖拽吸附（预览 left=2、纸张左缘 0，释放一次提交）→
    左对齐/置顶/复制粘贴（+2mm）/撤销重做/原位复制 → 字体、边框、条码码制、表格属性写回 →
@@ -526,7 +530,7 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 2. 旧设计器词汇 `rect`/`roundedRect` 仅在 `load_template` 迁移为 `box`/`circleRectangle`，
    打印解码器 `try_decode_json` 保持原词；迁移后保存/回读稳定。
 3. 临时 SQLCipher 库 `open_pool` + `run_migrations`：`PrinterTplService::save` 新增 →
-   `find_by_id` 全字段回读 → 改标题/纸张后带 id 更新；`created_by`/`created_at` 与备注保留，
+   `find_by_id` 全字段回读 → 改标题/纸张后带 id 更新；`created_by`/`created_at` 保留，备注由保存草稿携带并在测试中重新赋值（服务层不额外回填），
    `find_all` 仍为 1 行。
 4. 本地 SQLite 数据源（`jdbc:sqlite:`、`:grp` 命名参数）经 `DefaultDatasetFetcher` 取数：
    手动值优先、首行空缺补齐、`printTableDatas` 写入完整两行；60×50mm@96dpi 预览 227×189；
@@ -564,6 +568,11 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 本机 `data/pdfium/pdfium.dll` 仍缺失（P-120），pdfium 成功路径的 PDF 用例按 SKIP；
 `OL_PRINT_GDI_SMOKE` 未设置，GDI→PDF 真机冒烟按既有门控跳过（见 §3.12）；设计器打印弹窗
 验收使用假 RAW/Doc/Bitmap 后端，不触达真实打印机。
+
+### 3.14 P4 最终修复波（2026-12-27）
+
+- 修复：缩放手柄纯点击不写几何/不入撤销栈；画布强制显示 `needPrint != Y` 与表格内组件并为报表类/未知类型绘制占位框、变量原文叠层；Excel 工作表名大小写不敏感；打印弹窗校验失败停止预览进度；新增设计器内部工具栏（撤销/重做、复制/粘贴/删除、对齐 8、文本组、层级 4）；fx 浮层 Tab 圈闭/外点关闭/焦点归还并纳入 Shell 门控；Shell 消息弹窗关闭后焦点交还设计器；登出/到期复位全部设计器全局；连接测试期间保存可用；数据页未知枚举未改选时原样回写。
+- 验证：`cargo fmt --all -- --check` 通过、`cargo clippy --workspace --all-targets -- -D warnings` 通过、`cargo test --workspace` **1726 passed / 0 failed / 11 ignored**（`ol-app` 643 passed / 3 ignored；新增 11 项修复测试）、`cargo build -p ol-app` 通过；`%TEMP%` 独立工作目录启动 6s 冒烟：标题「图码通」、Responding=True、强杀后残留 0。观测证明与逐条修复记录见 SDD 工作区 `final-fix-report.md`（不入库）。
 
 ## 4. 环境变量与 PATH 汇总
 

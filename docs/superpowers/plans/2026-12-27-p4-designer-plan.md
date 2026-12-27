@@ -1,6 +1,6 @@
 # P4 模板设计器 Implementation Plan
 
-> 状态：**已完成**（2026-12-27，Task 1–11；验收与全量验证记录见 `docs/build-notes.md` §3.13，差异台账见 `docs/parity/README.md` P-171～P-206）。
+> 状态：**已完成**（2026-12-27，Task 1–11；验收与全量验证记录见 `docs/build-notes.md` §3.13，差异台账见 `docs/parity/README.md` P-171～P-211）。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务执行。步骤使用 checkbox（`- [ ]`）跟踪：每任务 = 独立测试周期 + 独立审查门；先写失败测试/Golden → 实现 → 通过 → 独立审查 → 全量回归 → 提交。
 
