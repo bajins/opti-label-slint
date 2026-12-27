@@ -1,14 +1,15 @@
-//! 打印模板管理页：列表分页、引擎分流弹窗（新建/文件/测试打印）与纯逻辑视图模型。
+//! 打印模板管理页：列表分页、引擎分流弹窗（新建/文件/测试打印）、设计器详情状态机与纯逻辑视图模型。
 //!
 //! 核心逻辑：列表复用 [`PagedTableState`] 的服务端分页语义（首次进入与切回刷新、单列排序、
-//! 勾选联动工具栏）；行交互按引擎分流——OPTI_LABEL 进入设计器详情（列表页右侧由
-//! 设计器五区布局替换，模式/保存状态机在后续任务完善），其他引擎打开文件弹窗
-//! （VIEW/EDIT/COPY），文件选择统一经 [`copy_template_file`] 复制到数据目录下的
-//! `templates` 并同名覆盖。
+//! 勾选联动工具栏）；行交互按引擎分流——OPTI_LABEL 进入设计器详情（查看/新增/复制/编辑
+//! 四态与工具栏/确认/保存/删除状态机，详情返回或删除后显式刷新列表且列表分页/排序/选中
+//! 保留），其他引擎打开文件弹窗（VIEW/EDIT/COPY），文件选择统一经 [`copy_template_file`]
+//! 复制到数据目录下的 `templates` 并同名覆盖。
 //!
-//! 纯函数负责：引擎下拉项与下标映射、行分流目标、表单预填/校验、文件标签、副本名称、
-//! 测试打印数据 JSON 解析与 [`PrintRequest`] 构造。列表查询、保存、删除与测试打印均经
-//! 后台任务执行；异步结果以进程级递增令牌校验，避免旧会话或已关闭弹窗的结果误投递。
+//! 纯函数负责：引擎下拉项与下标映射、行分流目标、详情模式预填/深拷贝、工具栏可用矩阵、
+//! 离开/放弃/删除确认文案、保存字段与草稿组装、校验失败弹窗、表单预填/校验、文件标签、
+//! 副本名称、测试打印数据 JSON 解析与 [`PrintRequest`] 构造。列表查询、保存、删除与测试
+//! 打印均经后台任务执行；异步结果以进程级递增令牌校验，避免旧会话或已关闭弹窗的结果误投递。
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -18,11 +19,13 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ol_core::audit;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::{java_is_blank, java_trim};
 use ol_core::model::{PrinterTpl, PrtToolType};
 use ol_core::paging::PageResult;
 use ol_core::print::data::PrintData;
+use ol_core::print::validate::ValidationError;
 use ol_core::service::printer_tpl::{PrinterTplDraft, PrinterTplService};
 use ol_print::engine::{ContentValue, PrintRequest};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -31,11 +34,12 @@ use crate::app::{
     AppWindow, ComboItem as SlintComboItem, PrinterTplCreateState, PrinterTplFileState,
     PrinterTplPageState, PrinterTplPrintState, TableCell, TableColumn, TableRow,
 };
+use crate::designer::model::{self, DesignerDoc};
 use crate::dialog::{DialogLayer, MessageSpec};
 use crate::nav::PageId;
 use crate::page_host::PageController;
 use crate::pages::StartupController;
-use crate::pages::printer_designer::{self, DesignerController, DesignerSession};
+use crate::pages::printer_designer::{self, DesignerController};
 use crate::print_services::map_print_error;
 use crate::shell::{close_top_dialog, open_layer, open_message, with_cached_page};
 use crate::slint_ids::{from_slint_id, to_slint_id};
@@ -58,6 +62,331 @@ pub const TPL_PRINT_FAILED_PREFIX: &str = "打印失败: ";
 pub const TPL_ENGINE_MISSING: &str = "打印模板未配置引擎类型";
 /// 模板文件选择对话框过滤名称。
 const TEMPLATE_FILE_FILTER: &str = "模板文件";
+/// 详情保存字段校验：名称必填提示。
+pub const DETAIL_NAME_EMPTY: &str = "模板名称不能为空";
+/// 详情保存字段校验：引擎必选提示。
+pub const DETAIL_ENGINE_MISSING: &str = "请选择引擎类型";
+/// 详情保存字段校验：内容必填提示。
+pub const DETAIL_CONTENT_EMPTY: &str = "模板内容不能为空";
+/// 详情保存成功通知文案（保存后保持编辑态）。
+pub const DETAIL_SAVED_TOAST: &str = "模板保存成功，可继续编辑";
+/// 详情删除成功通知文案。
+pub const DETAIL_DELETED_TOAST: &str = "已删除打印模板";
+/// 详情结构校验失败弹窗标题。
+pub const DETAIL_VALIDATE_TITLE: &str = "模板校验失败";
+/// 详情结构校验失败弹窗正文前缀。
+pub const DETAIL_VALIDATE_PREFIX: &str = "模板结构校验未通过：\n";
+
+/// 详情视图模式：查看、新增、复制与编辑四态互斥（对齐源 `DetailMode`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailMode {
+    /// 查看：设计器只读，工具栏可新增/复制/编辑/删除/打印/返回。
+    View,
+    /// 新增：以新建弹窗预填（可为空白）进入，保存走插入。
+    Add,
+    /// 复制：名称追加「（副本）」并清空主键，保存走插入。
+    Copy,
+    /// 编辑：直接修改源模板并保留主键，保存走更新。
+    Edit,
+}
+
+impl DetailMode {
+    /// 判断是否为查看（只读）模式。
+    pub fn is_view(self) -> bool {
+        matches!(self, Self::View)
+    }
+}
+
+/// 详情工具栏按钮可用态快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailToolbarState {
+    /// 新增按钮是否可用。
+    pub add: bool,
+    /// 复制按钮是否可用。
+    pub copy: bool,
+    /// 编辑按钮是否可用。
+    pub edit: bool,
+    /// 保存按钮是否可用。
+    pub save: bool,
+    /// 放弃按钮是否可用。
+    pub revert: bool,
+    /// 删除按钮是否可用。
+    pub delete: bool,
+    /// 打印按钮是否可用。
+    pub print: bool,
+    /// 返回按钮是否可用。
+    pub back: bool,
+}
+
+/// 判断源模板是否已持久化（数据库主键大于 0；0 表示未入库草稿）。
+///
+/// 形参 `source`：源模板。
+pub fn has_persisted_source(source: Option<&PrinterTpl>) -> bool {
+    source.is_some_and(|template| template.id > 0)
+}
+
+/// 按模式、源模板持久化状态与设计器就绪状态计算详情工具栏可用态。
+///
+/// 形参 `mode`：当前详情模式；
+/// 形参 `persisted_source`：是否存在已持久化的源模板；
+/// 形参 `designer_ready`：设计器文档是否已加载（决定打印入口是否可用）。
+///
+/// 查看态仅新增恒可用，复制/编辑/删除要求源模板已持久化，保存/放弃禁用；其他模式仅
+/// 保存/放弃/打印/返回可用；返回恒可用。
+pub fn detail_toolbar_state(
+    mode: DetailMode,
+    persisted_source: bool,
+    designer_ready: bool,
+) -> DetailToolbarState {
+    let is_view = mode.is_view();
+    let persisted = is_view && persisted_source;
+    DetailToolbarState {
+        add: is_view,
+        copy: persisted,
+        edit: persisted,
+        save: !is_view,
+        revert: !is_view,
+        delete: persisted,
+        print: designer_ready,
+        back: true,
+    }
+}
+
+/// 空白详情模板：未持久化主键 0、未选引擎、无纸张/内容/备注。
+fn blank_detail_template() -> PrinterTpl {
+    PrinterTpl {
+        id: 0,
+        name: String::new(),
+        engine_type: None,
+        paper_width: None,
+        paper_height: None,
+        template_content: None,
+        remark: None,
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// 复制模式深拷贝：名称追加「（副本）」、主键归零并清空审计列，保留引擎/纸张/内容/备注。
+///
+/// 形参 `source`：源模板；缺失时返回空白模板。
+fn deep_copy_for_paste(source: Option<&PrinterTpl>) -> PrinterTpl {
+    let Some(source) = source else {
+        return blank_detail_template();
+    };
+    PrinterTpl {
+        id: 0,
+        name: copy_name(&source.name),
+        engine_type: source.engine_type,
+        paper_width: source.paper_width,
+        paper_height: source.paper_height,
+        template_content: source.template_content.clone(),
+        remark: source.remark.clone(),
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_by: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// 按模式从源实体生成详情预填模板。
+///
+/// 形参 `mode`：目标详情模式；
+/// 形参 `source`：源模板（新增为新建弹窗预填，可为 `None` 表示空白新增）。
+///
+/// 查看/编辑克隆源（缺失视为空白）；新增透传预填（缺失视为空白）；复制深拷贝源并追加
+/// 「（副本）」、清空主键。
+fn detail_prefill(mode: DetailMode, source: Option<&PrinterTpl>) -> PrinterTpl {
+    match mode {
+        DetailMode::Add => source.cloned().unwrap_or_else(blank_detail_template),
+        DetailMode::Copy => deep_copy_for_paste(source),
+        DetailMode::View | DetailMode::Edit => {
+            source.cloned().unwrap_or_else(blank_detail_template)
+        }
+    }
+}
+
+/// 详情进入/切换的准备结果：预填实体与已加载的设计器文档。
+#[derive(Debug)]
+struct PreparedDetail {
+    /// 写入设计器会话的预填实体（名称/引擎/纸张/备注/原内容）。
+    prefill: PrinterTpl,
+    /// 由预填内容加载的设计器文档。
+    doc: DesignerDoc,
+}
+
+/// 按模式准备详情预填实体并加载设计器文档。
+///
+/// 形参 `mode`：目标详情模式；
+/// 形参 `source`：源模板（新增为预填，可为 `None`）。
+///
+/// 模板内容解析失败返回带前缀的业务错误，由详情页提示并保持当前视图。
+fn prepare_detail_entry(
+    mode: DetailMode,
+    source: Option<&PrinterTpl>,
+) -> Result<PreparedDetail, AppError> {
+    let prefill = detail_prefill(mode, source);
+    let doc = printer_designer::load_designer_doc(&prefill)?;
+    Ok(PreparedDetail { prefill, doc })
+}
+
+/// 把列表行交互动作映射为详情模式（OPTI_LABEL 行查看/编辑/复制）。
+///
+/// 形参 `action`：行交互动作。
+fn row_detail_mode(action: RowAction) -> DetailMode {
+    match action {
+        RowAction::View => DetailMode::View,
+        RowAction::Edit => DetailMode::Edit,
+        RowAction::Copy => DetailMode::Copy,
+    }
+}
+
+/// 构造详情切换/返回确认弹窗规格（危险确认，「继续」在左，「取消」在右）。
+///
+/// 形参 `action`：动作名（「返回列表」「新增」「复制」），拼接在句尾。
+fn detail_leave_confirm(action: &str) -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "操作确认",
+        format!("确认放弃当前内容并{action}?"),
+        "继续",
+        "当前未保存的内容将丢失",
+    )
+}
+
+/// 按模式决定切换/返回是否需要确认弹窗；查看态只读无改动可丢失，直接执行。
+///
+/// 形参 `mode`：当前详情模式；
+/// 形参 `action`：动作名。
+fn detail_leave_guard_spec(mode: DetailMode, action: &str) -> Option<MessageSpec> {
+    if mode.is_view() {
+        None
+    } else {
+        Some(detail_leave_confirm(action))
+    }
+}
+
+/// 放弃确认弹窗规格：危险确认，「放弃」在左，「取消」在右。
+fn detail_revert_confirm() -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "放弃确认",
+        "确认放弃当前所有改动?",
+        "放弃",
+        "放弃后未保存的改动将丢失",
+    )
+}
+
+/// 详情删除确认弹窗规格：正文插值模板名称。
+///
+/// 形参 `name`：待删除模板名称。
+fn detail_delete_confirm(name: &str) -> MessageSpec {
+    MessageSpec::danger_confirm(
+        "删除确认",
+        format!("确认删除打印模板「{name}」?"),
+        "删除",
+        "此操作不可恢复",
+    )
+}
+
+/// 详情保存结构校验失败弹窗规格：逐行拼接全部错误明细。
+///
+/// 形参 `errors`：结构校验错误列表（按源顺序）。
+fn detail_validation_error_spec(errors: &[ValidationError]) -> MessageSpec {
+    let detail = errors
+        .iter()
+        .map(|error| error.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    MessageSpec::error(
+        DETAIL_VALIDATE_TITLE,
+        format!("{DETAIL_VALIDATE_PREFIX}{detail}"),
+    )
+}
+
+/// 放弃操作的回退目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevertOutcome {
+    /// 查看态无操作（按钮已禁用）。
+    Noop,
+    /// 新增无源实体可回退，返回列表。
+    BackToList,
+    /// 复制/编辑回到查看态源实体。
+    ViewSource,
+}
+
+/// 按模式决定放弃操作的回退目标。
+///
+/// 形参 `mode`：当前详情模式。
+fn revert_outcome(mode: DetailMode) -> RevertOutcome {
+    match mode {
+        DetailMode::View => RevertOutcome::Noop,
+        DetailMode::Add => RevertOutcome::BackToList,
+        DetailMode::Copy | DetailMode::Edit => RevertOutcome::ViewSource,
+    }
+}
+
+/// 校验保存字段：名称 → 引擎 → 内容（对齐源 `handleSave` 的检查顺序）。
+///
+/// 形参 `name`：模板名称；
+/// 形参 `engine`：打印引擎类型；
+/// 形参 `content`：序列化后的模板内容。
+///
+/// 名称与内容按 Java 空白语义判空；通过返回 `Ok(())`，否则返回首条 toast 文案。
+fn check_save_fields(
+    name: &str,
+    engine: Option<PrtToolType>,
+    content: Option<&str>,
+) -> Result<(), &'static str> {
+    if java_is_blank(name) {
+        return Err(DETAIL_NAME_EMPTY);
+    }
+    if engine.is_none() {
+        return Err(DETAIL_ENGINE_MISSING);
+    }
+    if content.is_none_or(java_is_blank) {
+        return Err(DETAIL_CONTENT_EMPTY);
+    }
+    Ok(())
+}
+
+/// 组装详情保存草稿：先序列化文档（失败返回带前缀错误），再按名称/引擎/内容校验字段，
+/// 最后由 [`model::save_template`] 生成草稿并补齐主键与备注。
+///
+/// 形参 `doc`：当前设计器文档；
+/// 形参 `prefill`：当前会话预填实体（提供名称/引擎/备注/主键）；
+/// 形参 `mode`：当前详情模式（仅编辑态携带已持久化主键走更新）。
+///
+/// 返回的错误字符串可直接作为错误通知展示；`model::save_template` 的错误已含
+/// 「模板序列化失败：」前缀，调用方不得重复追加。
+fn build_save_draft(
+    doc: &DesignerDoc,
+    prefill: &PrinterTpl,
+    mode: DetailMode,
+) -> Result<PrinterTplDraft, String> {
+    // 序列化先于字段校验：对齐源先由 getPrinterTpl 导出内容再检查名称/引擎/内容。
+    let serialized = model::serialize_panel(doc).map_err(|error| error.to_string())?;
+    check_save_fields(
+        &prefill.name,
+        prefill.engine_type,
+        Some(serialized.as_str()),
+    )
+    .map_err(str::to_owned)?;
+    let Some(engine) = prefill.engine_type else {
+        // check_save_fields 已拦截，此处仅作类型收窄兜底。
+        return Err(DETAIL_ENGINE_MISSING.to_owned());
+    };
+    let mut draft =
+        model::save_template(doc, &prefill.name, engine).map_err(|error| error.to_string())?;
+    // 编辑态且源模板已持久化才携带主键（保存后重进编辑继续走更新）；新增/复制走插入。
+    draft.id = if mode == DetailMode::Edit && prefill.id > 0 {
+        Some(prefill.id)
+    } else {
+        None
+    };
+    draft.remark = prefill.remark.clone();
+    Ok(draft)
+}
 
 /// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -707,7 +1036,23 @@ enum CopyTarget {
     File,
 }
 
-/// 打印模板管理页控制器：列表分页状态、当前页模板与三个弹窗会话。
+/// 设计器详情会话：当前模式、源实体、预填元信息、会话令牌与在途标记。
+struct DetailSession {
+    /// 会话令牌：用于丢弃被替换会话的旧保存/删除回调。
+    token: u64,
+    /// 当前详情模式。
+    mode: DetailMode,
+    /// 源实体（查看/编辑/复制的母本；新增为新建弹窗预填，可为 `None`）。
+    source: Option<PrinterTpl>,
+    /// 当前会话预填：提供名称/引擎/备注/主键与原模板内容。
+    prefill: PrinterTpl,
+    /// 是否有保存任务在途。
+    saving: bool,
+    /// 是否有详情删除任务在途。
+    deleting: bool,
+}
+
+/// 打印模板管理页控制器：列表分页状态、当前页模板、三个弹窗会话与设计器详情会话。
 pub struct PrinterTplPage {
     /// 启动流控制器弱引用，避免控制器与页面缓存形成引用环。
     controller: Weak<StartupController>,
@@ -729,33 +1074,28 @@ pub struct PrinterTplPage {
     print_session: RefCell<Option<PrintSession>>,
     /// 设计器控制器（首次打开详情时创建，页面重建时随页面释放）。
     designer: RefCell<Option<Rc<DesignerController>>>,
-    /// 设计器详情会话：来源模板与只读标记（保存/放弃状态机在后续任务消费）。
-    designer_session: RefCell<Option<DesignerSession>>,
-    /// 设计器详情是否可见。
-    detail_visible: Cell<bool>,
+    /// 当前设计器详情会话；显示列表时为 `None`，草稿随缓存页保留。
+    detail: RefCell<Option<DetailSession>>,
 }
 
 impl PrinterTplPage {
-    /// 打开 OPTI_LABEL 设计器详情：解析模板内容、创建/复用控制器并切换详情视图。
+    /// 按模式进入/切换详情：准备预填与文档、创建/复用设计器并刷新工具栏。
     ///
     /// 形参 `controller`：启动流控制器；
-    /// 形参 `template`：来源模板（新建/复制场景由调用方预填名称与纸张）；
-    /// 形参 `readonly`：是否以 VIEW 只读模式打开。
-    fn open_designer(
+    /// 形参 `mode`：目标详情模式；
+    /// 形参 `source`：源模板（新增为新建弹窗预填，可为 `None` 表示空白新增）。
+    ///
+    /// 模板内容加载失败返回错误且不改变当前会话，由调用方提示；成功时打开设计器并写回
+    /// 详情会话（新会话令牌使旧保存/删除回调失效）。
+    fn apply_detail_mode(
         &self,
         controller: &Rc<StartupController>,
-        template: PrinterTpl,
-        readonly: bool,
-    ) {
+        mode: DetailMode,
+        source: Option<PrinterTpl>,
+    ) -> Result<(), AppError> {
+        let prepared = prepare_detail_entry(mode, source.as_ref())?;
         let Some(window) = controller.window.upgrade() else {
-            return;
-        };
-        let doc = match printer_designer::load_designer_doc(&template) {
-            Ok(doc) => doc,
-            Err(error) => {
-                controller.toast(ToastKind::Error, error.to_string());
-                return;
-            }
+            return Ok(());
         };
         // 先复制现有句柄再按需创建，避免 RefCell 借用重叠。
         let existing = self.designer.borrow().clone();
@@ -764,28 +1104,77 @@ impl PrinterTplPage {
             *self.designer.borrow_mut() = Some(Rc::clone(&designer));
             designer
         });
-        designer.open_doc(doc, readonly);
-        *self.designer_session.borrow_mut() = Some(DesignerSession { template, readonly });
-        self.detail_visible.set(true);
-        window
-            .global::<PrinterTplPageState>()
-            .set_detail_visible(true);
+        designer.open_doc(prepared.doc, mode.is_view());
+        *self.detail.borrow_mut() = Some(DetailSession {
+            token: next_request_token(),
+            mode,
+            source,
+            prefill: prepared.prefill,
+            saving: false,
+            deleting: false,
+        });
+        self.render_detail_state(&window);
+        // 工具栏点击后焦点留在按钮上，把焦点交还设计器根使快捷键立即可用。
+        designer.request_focus();
+        Ok(())
     }
 
-    /// 关闭设计器详情：作废在途渲染并回到列表视图；设计器实例保留供再次打开复用。
-    fn close_designer(&self) {
-        self.detail_visible.set(false);
+    /// 回到列表视图：结束详情会话、关闭设计器（实例保留复用）并显式刷新列表。
+    ///
+    /// 形参 `controller`：启动流控制器。
+    ///
+    /// 缓存页 `activate` 首次加载后幂等，但源 `showList` 每次切回都刷新列表，因此详情
+    /// 返回/删除后在此显式重查；列表分页/排序/选中状态保存在控制器中不随切换丢失。
+    fn show_list(&self, controller: &Rc<StartupController>) {
+        *self.detail.borrow_mut() = None;
         if let Some(designer) = self.designer.borrow().as_ref() {
             designer.close();
         }
-        *self.designer_session.borrow_mut() = None;
-        if let Some(controller) = self.controller.upgrade()
-            && let Some(window) = controller.window.upgrade()
-        {
-            window
-                .global::<PrinterTplPageState>()
-                .set_detail_visible(false);
+        if let Some(window) = controller.window.upgrade() {
+            self.render_detail_state(&window);
         }
+        self.reload(controller);
+    }
+
+    /// 把详情工具栏可用态与只读提示同步到 Slint 全局。
+    ///
+    /// 形参 `window`：主窗口实例，用于访问 `PrinterTplPageState`。
+    ///
+    /// 保存/删除在途期间整体禁用工具栏：源为同步调用天然互斥，Rust 后台任务期间需阻止
+    /// 重复派发与切换导致的结果丢弃。
+    fn render_detail_state(&self, window: &AppWindow) {
+        let global = window.global::<PrinterTplPageState>();
+        let detail = self.detail.borrow();
+        let Some(session) = detail.as_ref() else {
+            global.set_detail_visible(false);
+            global.set_readonly_hint_visible(false);
+            global.set_add_enabled(false);
+            global.set_copy_enabled(false);
+            global.set_edit_enabled(false);
+            global.set_save_enabled(false);
+            global.set_revert_enabled(false);
+            global.set_delete_enabled(false);
+            global.set_print_enabled(false);
+            global.set_back_enabled(false);
+            return;
+        };
+        let busy = session.saving || session.deleting;
+        let designer_ready = self.designer.borrow().is_some();
+        let toolbar = detail_toolbar_state(
+            session.mode,
+            has_persisted_source(session.source.as_ref()),
+            designer_ready,
+        );
+        global.set_detail_visible(true);
+        global.set_readonly_hint_visible(session.mode.is_view());
+        global.set_add_enabled(toolbar.add && !busy);
+        global.set_copy_enabled(toolbar.copy && !busy);
+        global.set_edit_enabled(toolbar.edit && !busy);
+        global.set_save_enabled(toolbar.save && !busy);
+        global.set_revert_enabled(toolbar.revert && !busy);
+        global.set_delete_enabled(toolbar.delete && !busy);
+        global.set_print_enabled(toolbar.print && !busy);
+        global.set_back_enabled(toolbar.back && !busy);
     }
 
     /// 发起一次分页查询：在后台线程调用服务，结果回界面线程路由。
@@ -987,7 +1376,9 @@ impl PrinterTplPage {
 impl PageController for PrinterTplPage {
     /// 首次进入页面时刷新列表并重写列定义；后续激活幂等（cacheable 页契约）。
     ///
-    /// 保存/删除等本页操作会主动调用 [`PrinterTplPage::reload`] 刷新列表。
+    /// 详情切换/返回、保存与删除等本页操作会主动调用
+    /// [`PrinterTplPage::reload`]/[`PrinterTplPage::show_list`] 刷新列表；重新激活时按详情
+    /// 会话同步工具栏与可见态，草稿随缓存页保留。
     fn activate(&self) {
         let Some(controller) = self.controller.upgrade() else {
             return;
@@ -997,8 +1388,7 @@ impl PageController for PrinterTplPage {
         };
         let global = window.global::<PrinterTplPageState>();
         global.set_columns(ModelRc::new(VecModel::from(table_columns())));
-        // 页面实例重建后同步详情可见态：旧会话残留的详情视图不跨会话保留。
-        global.set_detail_visible(self.detail_visible.get());
+        self.render_detail_state(&window);
         if self.loaded.replace(true) {
             return;
         }
@@ -1026,8 +1416,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<PrinterTplPage> {
         file_session: RefCell::new(None),
         print_session: RefCell::new(None),
         designer: RefCell::new(None),
-        designer_session: RefCell::new(None),
-        detail_visible: Cell::new(false),
+        detail: RefCell::new(None),
     })
 }
 
@@ -1299,7 +1688,7 @@ fn request_test_print(controller: &Rc<StartupController>) {
     });
 }
 
-/// 行交互按引擎分流：OPTI_LABEL 显示设计器占位提示，其他引擎打开文件弹窗。
+/// 行交互按引擎分流：OPTI_LABEL 进入设计器详情，其他引擎打开文件弹窗。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `row_id`：界面回传的行编号；
@@ -1321,19 +1710,8 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, action: RowA
     };
     match row_target(template.engine_type) {
         RowTarget::Designer => {
-            // VIEW 只读；EDIT 可编辑；COPY 按源名称加「（副本）」并清空主键后进入编辑。
-            let readonly = action == RowAction::View;
-            let template = if action == RowAction::Copy {
-                let mut copy = template;
-                copy.name = copy_name(&copy.name);
-                copy.id = 0;
-                copy
-            } else {
-                template
-            };
-            let _ = with_printer_page(controller, |page: &PrinterTplPage| {
-                page.open_designer(controller, template, readonly);
-            });
+            // 查看/编辑直接进入对应模式；复制由详情预填深拷贝（名称加副本、id 清空）。
+            switch_detail_mode(controller, row_detail_mode(action), Some(template));
         }
         RowTarget::FileDialog => {
             let mode = FileMode::from_row_action(action);
@@ -1344,14 +1722,481 @@ fn open_row_action(controller: &Rc<StartupController>, row_id: i32, action: RowA
     }
 }
 
-/// 关闭设计器详情并回到列表视图。
+/// 按模式切换详情；加载失败时提示错误并保持当前视图。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `mode`：目标详情模式；
+/// 形参 `source`：源模板（新增为预填，可为 `None`）。
+fn switch_detail_mode(
+    controller: &Rc<StartupController>,
+    mode: DetailMode,
+    source: Option<PrinterTpl>,
+) -> bool {
+    let Some(result) = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.apply_detail_mode(controller, mode, source)
+    }) else {
+        return false;
+    };
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            controller.toast(ToastKind::Error, error.to_string());
+            false
+        }
+    }
+}
+
+/// 详情切换/返回目标动作，用于确认弹窗确认后执行。
+#[derive(Clone, Copy)]
+enum DetailLeaveIntent {
+    /// 返回列表。
+    Back,
+    /// 切换到新增模式。
+    Add,
+    /// 切换到复制模式。
+    Copy,
+}
+
+/// 非查看态执行切换/退出类操作前的统一确认；查看态直接执行。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `action`：动作名（「返回列表」「新增」「复制」）；
+/// 形参 `intent`：确认后执行的动作。
+fn run_detail_leave_guard(
+    controller: &Rc<StartupController>,
+    action: &str,
+    intent: DetailLeaveIntent,
+) {
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.detail.borrow().as_ref().map(|session| {
+            (
+                session.token,
+                session.mode,
+                session.saving,
+                session.deleting,
+            )
+        })
+    })
+    .flatten();
+    let Some((token, mode, saving, deleting)) = info else {
+        return;
+    };
+    // 后台保存在途期间不得切换（结果会落到已替换的会话上）。
+    if saving || deleting {
+        return;
+    }
+    let Some(spec) = detail_leave_guard_spec(mode, action) else {
+        execute_detail_leave_intent(controller, intent);
+        return;
+    };
+    open_message(
+        controller,
+        spec,
+        Some(Box::new(move |controller| {
+            let current = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.detail.borrow().as_ref().map(|session| session.token)
+            })
+            .flatten();
+            if current != Some(token) {
+                return;
+            }
+            execute_detail_leave_intent(controller, intent);
+        })),
+    );
+}
+
+/// 执行详情离开动作：返回列表、进入新增或进入复制。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `intent`：离开动作。
+fn execute_detail_leave_intent(controller: &Rc<StartupController>, intent: DetailLeaveIntent) {
+    match intent {
+        DetailLeaveIntent::Back => {
+            let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.show_list(controller);
+            });
+        }
+        DetailLeaveIntent::Add => {
+            switch_detail_mode(controller, DetailMode::Add, None);
+        }
+        DetailLeaveIntent::Copy => {
+            let source = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.detail
+                    .borrow()
+                    .as_ref()
+                    .and_then(|session| session.source.clone())
+            })
+            .flatten();
+            if let Some(source) = source
+                && has_persisted_source(Some(&source))
+            {
+                switch_detail_mode(controller, DetailMode::Copy, Some(source));
+            }
+        }
+    }
+}
+
+/// 详情工具栏「新增」：查看态直接进入新增，非查看态先确认放弃当前内容。
 ///
 /// 形参 `controller`：启动流控制器。
-fn close_designer(controller: &Rc<StartupController>) {
+fn detail_add(controller: &Rc<StartupController>) {
+    run_detail_leave_guard(controller, "新增", DetailLeaveIntent::Add);
+}
+
+/// 详情工具栏「复制」：仅查看态且存在持久化源时进入复制模式。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_copy(controller: &Rc<StartupController>) {
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.detail.borrow().as_ref().map(|session| {
+            (
+                session.mode,
+                session.saving,
+                session.deleting,
+                has_persisted_source(session.source.as_ref()),
+            )
+        })
+    })
+    .flatten();
+    let Some((mode, saving, deleting, persisted)) = info else {
+        return;
+    };
+    if mode != DetailMode::View || saving || deleting || !persisted {
+        return;
+    }
+    run_detail_leave_guard(controller, "复制", DetailLeaveIntent::Copy);
+}
+
+/// 详情工具栏「编辑」：查看态且存在持久化源时切换到编辑模式。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_edit(controller: &Rc<StartupController>) {
+    let source = with_printer_page(controller, |page: &PrinterTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode != DetailMode::View || session.saving || session.deleting {
+            return None;
+        }
+        let source = session.source.as_ref()?;
+        if !has_persisted_source(Some(source)) {
+            return None;
+        }
+        Some(source.clone())
+    })
+    .flatten();
+    let Some(source) = source else {
+        return;
+    };
+    switch_detail_mode(controller, DetailMode::Edit, Some(source));
+}
+
+/// 详情工具栏「返回」：经离开守卫回到列表并刷新。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_back(controller: &Rc<StartupController>) {
+    run_detail_leave_guard(controller, "返回列表", DetailLeaveIntent::Back);
+}
+
+/// 详情工具栏「放弃」：确认后新增返回列表，复制/编辑回到查看态源实体。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_revert(controller: &Rc<StartupController>) {
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.detail.borrow().as_ref().map(|session| {
+            (
+                session.token,
+                session.mode,
+                session.source.clone(),
+                session.saving,
+                session.deleting,
+            )
+        })
+    })
+    .flatten();
+    let Some((token, mode, source, saving, deleting)) = info else {
+        return;
+    };
+    if mode == DetailMode::View || saving || deleting {
+        return;
+    }
+    open_message(
+        controller,
+        detail_revert_confirm(),
+        Some(Box::new(move |controller| {
+            let current = with_printer_page(controller, |page: &PrinterTplPage| {
+                page.detail
+                    .borrow()
+                    .as_ref()
+                    .map(|session| (session.token, session.saving, session.deleting))
+            })
+            .flatten();
+            let Some((current_token, saving, deleting)) = current else {
+                return;
+            };
+            if current_token != token || saving || deleting {
+                return;
+            }
+            match revert_outcome(mode) {
+                RevertOutcome::Noop => {}
+                RevertOutcome::BackToList => {
+                    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                        page.show_list(controller);
+                    });
+                }
+                RevertOutcome::ViewSource => match source {
+                    Some(source) => {
+                        switch_detail_mode(controller, DetailMode::View, Some(source));
+                    }
+                    None => {
+                        let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                            page.show_list(controller);
+                        });
+                    }
+                },
+            }
+        })),
+    );
+}
+
+/// 详情工具栏「保存」：校验字段与模板结构后在后台保存，成功以保存实体重进编辑态。
+///
+/// 形参 `controller`：启动流控制器。
+///
+/// 校验顺序对齐源：序列化/字段（名称→引擎→内容）失败为 toast；`validate_save` 失败弹
+/// 「模板校验失败」并选中首个出错目标。保存期间禁用工具栏并锁会话令牌，避免重复提交。
+fn detail_save(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let Some(designer) = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.designer.borrow().clone()
+    })
+    .flatten() else {
+        return;
+    };
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.detail.borrow().as_ref().and_then(|session| {
+            if session.mode == DetailMode::View || session.saving || session.deleting {
+                return None;
+            }
+            Some((session.token, session.mode, session.prefill.clone()))
+        })
+    })
+    .flatten();
+    let Some((token, mode, prefill)) = info else {
+        return;
+    };
+    let doc = designer.current_doc();
+    let draft = match build_save_draft(&doc, &prefill, mode) {
+        Ok(draft) => draft,
+        Err(message) => {
+            controller.toast(ToastKind::Error, message);
+            return;
+        }
+    };
+    let errors = designer.validate_for_save();
+    if !errors.is_empty() {
+        open_message(controller, detail_validation_error_spec(&errors), None);
+        return;
+    }
+    let marked = with_printer_page(controller, |page: &PrinterTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        match detail.as_mut() {
+            Some(session) if session.token == token && !session.saving && !session.deleting => {
+                session.saving = true;
+                true
+            }
+            _ => false,
+        }
+    });
+    if marked != Some(true) {
+        return;
+    }
     let _ = with_printer_page(controller, |page: &PrinterTplPage| {
-        page.close_designer();
+        page.render_detail_state(&window);
+    });
+    let Some(service) = tpl_service(controller) else {
+        reset_detail_saving(controller, token);
+        return;
+    };
+    // 审计人在界面线程捕获，经 with_actor 带入后台线程（仓储按线程审计人写审计列）。
+    let actor = controller.audit_actor();
+    controller.spawn_task(
+        move || audit::with_actor(&actor, || service.save(draft)),
+        move |controller, result| match result {
+            Ok(saved) => {
+                controller.toast(ToastKind::Success, DETAIL_SAVED_TOAST);
+                let matched = with_printer_page(controller, |page: &PrinterTplPage| {
+                    page.detail
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|session| session.token == token && session.saving)
+                });
+                if matched != Some(true) {
+                    return;
+                }
+                // 保存成功后保持编辑态：以含 id/审计列的保存实体重进，后续保存走更新。
+                let applied = switch_detail_mode(controller, DetailMode::Edit, Some(saved));
+                if !applied {
+                    // 回读失败时退回列表，避免旧的未持久化会话在下次保存时重复插入。
+                    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                        page.show_list(controller);
+                    });
+                }
+            }
+            Err(error) => {
+                controller.toast(ToastKind::Error, error.to_string());
+                reset_detail_saving(controller, token);
+            }
+        },
+    );
+}
+
+/// 解除详情会话的保存在途标记并重绘工具栏（仅会话令牌仍匹配时生效）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起保存时的会话令牌。
+fn reset_detail_saving(controller: &Rc<StartupController>, token: u64) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+        let reset = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.token == token => {
+                    session.saving = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if reset {
+            page.render_detail_state(&window);
+        }
     });
 }
+
+/// 详情工具栏「删除」：查看态且存在持久化源时弹出删除确认。
+///
+/// 形参 `controller`：启动流控制器。
+fn detail_delete(controller: &Rc<StartupController>) {
+    let info = with_printer_page(controller, |page: &PrinterTplPage| {
+        let detail = page.detail.borrow();
+        let session = detail.as_ref()?;
+        if session.mode != DetailMode::View || session.saving || session.deleting {
+            return None;
+        }
+        let source = session.source.as_ref()?;
+        if !has_persisted_source(Some(source)) {
+            return None;
+        }
+        Some((session.token, source.id, source.name.clone()))
+    })
+    .flatten();
+    let Some((token, id, name)) = info else {
+        return;
+    };
+    open_message(
+        controller,
+        detail_delete_confirm(&name),
+        Some(Box::new(move |controller| {
+            delete_detail_template(controller, token, id);
+        })),
+    );
+}
+
+/// 在后台删除详情模板；成功后提示并回到列表并刷新，失败解除在途标记。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起删除时的详情会话令牌；
+/// 形参 `id`：待删除模板主键。
+fn delete_detail_template(controller: &Rc<StartupController>, token: u64, id: i64) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let marked = with_printer_page(controller, |page: &PrinterTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        match detail.as_mut() {
+            Some(session) if session.token == token && !session.saving && !session.deleting => {
+                session.deleting = true;
+                true
+            }
+            _ => false,
+        }
+    });
+    if marked != Some(true) {
+        return;
+    }
+    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+        page.render_detail_state(&window);
+    });
+    let Some(service) = tpl_service(controller) else {
+        reset_detail_deleting(controller, token);
+        return;
+    };
+    let actor = controller.audit_actor();
+    controller.spawn_task(
+        move || audit::with_actor(&actor, || service.delete(id)),
+        move |controller, result| match result {
+            Ok(()) => {
+                controller.toast(ToastKind::Success, DETAIL_DELETED_TOAST);
+                let matched = with_printer_page(controller, |page: &PrinterTplPage| {
+                    page.detail
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|session| session.token == token)
+                });
+                if matched == Some(true) {
+                    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                        page.show_list(controller);
+                    });
+                } else {
+                    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+                        page.reload(controller);
+                    });
+                }
+            }
+            Err(error) => {
+                controller.toast(ToastKind::Error, error.to_string());
+                reset_detail_deleting(controller, token);
+            }
+        },
+    );
+}
+
+/// 解除详情会话的删除在途标记并重绘工具栏（仅会话令牌仍匹配时生效）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起删除时的会话令牌。
+fn reset_detail_deleting(controller: &Rc<StartupController>, token: u64) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_printer_page(controller, |page: &PrinterTplPage| {
+        let reset = {
+            let mut detail = page.detail.borrow_mut();
+            match detail.as_mut() {
+                Some(session) if session.token == token => {
+                    session.deleting = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if reset {
+            page.render_detail_state(&window);
+        }
+    });
+}
+
+/// 详情工具栏「打印」：设计器打印弹窗占位回调。
+///
+/// 形参 `_controller`：启动流控制器。
+///
+/// 打印弹窗及其 VIEW 只读会话（参数不写回模板）由打印任务接入；在此之前入口保持可点
+/// 但不产生副作用。
+fn detail_print(_controller: &Rc<StartupController>) {}
 
 /// 清理新建模板弹窗会话。
 ///
@@ -1589,7 +2434,7 @@ fn confirm_create(controller: &Rc<StartupController>) {
         }
     };
     global.set_errors(empty_errors());
-    // OPTI_LABEL 由设计器接管：关闭弹窗并以表单预填打开空白设计器（保存由后续任务接线）。
+    // OPTI_LABEL 由设计器接管：关闭弹窗并以表单预填进入详情「新增」模式。
     if parsed.engine == PrtToolType::OptiLabel {
         let template = PrinterTpl {
             id: 0,
@@ -1606,9 +2451,7 @@ fn confirm_create(controller: &Rc<StartupController>) {
         };
         clear_create_session(controller);
         close_top_dialog(controller);
-        let _ = with_printer_page(controller, |page: &PrinterTplPage| {
-            page.open_designer(controller, template, false);
-        });
+        switch_detail_mode(controller, DetailMode::Add, Some(template));
         return;
     }
     let Some(content) = copied else {
@@ -1889,7 +2732,42 @@ pub fn bind(controller: &Rc<StartupController>) {
 
     {
         let controller = Rc::clone(controller);
-        page.on_detail_back(move || close_designer(&controller));
+        page.on_detail_add_clicked(move || detail_add(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_copy_clicked(move || detail_copy(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_edit_clicked(move || detail_edit(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_save_clicked(move || detail_save(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_revert_clicked(move || detail_revert(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_delete_clicked(move || detail_delete(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_print_clicked(move || detail_print(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_detail_back(move || detail_back(&controller));
     }
 
     let create = window.global::<PrinterTplCreateState>();
@@ -2001,6 +2879,16 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_loading(false);
     page.set_can_delete(false);
     page.set_can_test_print(false);
+    page.set_detail_visible(false);
+    page.set_readonly_hint_visible(false);
+    page.set_add_enabled(false);
+    page.set_copy_enabled(false);
+    page.set_edit_enabled(false);
+    page.set_save_enabled(false);
+    page.set_revert_enabled(false);
+    page.set_delete_enabled(false);
+    page.set_print_enabled(false);
+    page.set_back_enabled(false);
     reset_create_state(window);
     reset_file_state(window);
     reset_print_state(window);
@@ -2013,19 +2901,29 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use ol_core::model::{PrinterTpl, PrtToolType};
+    use ol_core::print::model::PrintModel;
+    use ol_core::print::validate::{ValidationError, ValidationTarget};
+    use ol_core::service::printer_tpl::PrinterTplService;
     use ol_print::engine::ContentValue;
     use slint::Model;
 
     use super::{
-        CreateForm, CreateParsed, FileForm, FileMode, FileParsed, FilePrefill, RowTarget,
-        TPL_ENGINE_MISSING, TPL_FILE_UNSELECTED, TPL_JSON_ERROR_PREFIX, TPL_PRINT_FAILED_PREFIX,
-        TPL_PRINT_RESULT_PREFIX, TPL_SAVED_TOAST, TPL_UPLOAD_ERROR_PREFIX,
-        build_test_print_request, can_test_print_entry, copy_name, copy_template_file,
-        delete_confirm, engine_from_index, engine_names, file_label, file_prefill,
-        parse_print_datas, print_dialog_title, row_target, rows_from_items, selected_test_printer,
-        sort_printers, table_columns, table_row, template_display_name, templates_dir,
-        validate_create_form, validate_file_form,
+        CreateForm, CreateParsed, DETAIL_CONTENT_EMPTY, DETAIL_DELETED_TOAST,
+        DETAIL_ENGINE_MISSING, DETAIL_NAME_EMPTY, DETAIL_SAVED_TOAST, DETAIL_VALIDATE_PREFIX,
+        DETAIL_VALIDATE_TITLE, DetailMode, DetailToolbarState, FileForm, FileMode, FileParsed,
+        FilePrefill, RevertOutcome, RowAction, RowTarget, TPL_ENGINE_MISSING, TPL_FILE_UNSELECTED,
+        TPL_JSON_ERROR_PREFIX, TPL_PRINT_FAILED_PREFIX, TPL_PRINT_RESULT_PREFIX, TPL_SAVED_TOAST,
+        TPL_UPLOAD_ERROR_PREFIX, blank_detail_template, build_save_draft, build_test_print_request,
+        can_test_print_entry, check_save_fields, copy_name, copy_template_file,
+        deep_copy_for_paste, delete_confirm, detail_delete_confirm, detail_leave_confirm,
+        detail_leave_guard_spec, detail_prefill, detail_revert_confirm, detail_toolbar_state,
+        detail_validation_error_spec, engine_from_index, engine_names, file_label, file_prefill,
+        parse_print_datas, prepare_detail_entry, print_dialog_title, revert_outcome,
+        row_detail_mode, row_target, rows_from_items, selected_test_printer, sort_printers,
+        table_columns, table_row, template_display_name, templates_dir, validate_create_form,
+        validate_file_form,
     };
+    use crate::designer::model::{self, DesignerDoc};
     use crate::dialog::MessageVariant;
     use crate::table::PagedTableState;
 
@@ -2560,5 +3458,403 @@ mod tests {
         assert_eq!(request.prt_tool_type, Some(4));
         assert_eq!(request.temp_path.as_deref(), Some("C:\\templates\\a.zpl"));
         assert!(request.json_data.is_none());
+    }
+
+    /// 构造详情保存测试用空白文档：纸张 80×60，含一个文本组件。
+    fn detail_doc_with_text() -> DesignerDoc {
+        let mut doc = DesignerDoc::new_blank();
+        doc.paper.width = 80;
+        doc.paper.height = 60;
+        doc.models.push(PrintModel {
+            classify: Some("text".to_owned()),
+            title: Some("文本".to_owned()),
+            code_text: Some("<div>文本</div>".to_owned()),
+            left: 5,
+            top: 5,
+            width: 20,
+            height: 10,
+            z_index: 2,
+            ..PrintModel::default()
+        });
+        doc
+    }
+
+    /// 构造新建模板弹窗预填的 OPTI_LABEL 模板（未持久化，id 为 0）。
+    fn detail_prefill_template() -> PrinterTpl {
+        PrinterTpl {
+            id: 0,
+            name: "标签A".to_owned(),
+            engine_type: Some(PrtToolType::OptiLabel),
+            paper_width: Some(80),
+            paper_height: Some(60),
+            template_content: None,
+            remark: Some("备注".to_owned()),
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn should_compute_detail_toolbar_matrix_by_mode_and_persisted_source() {
+        let view_persisted = detail_toolbar_state(DetailMode::View, true, true);
+        assert_eq!(
+            view_persisted,
+            DetailToolbarState {
+                add: true,
+                copy: true,
+                edit: true,
+                save: false,
+                revert: false,
+                delete: true,
+                print: true,
+                back: true,
+            }
+        );
+        // VIEW 且无持久化源：仅新增/打印/返回可用。
+        let view_new = detail_toolbar_state(DetailMode::View, false, true);
+        assert!(view_new.add);
+        assert!(!view_new.copy);
+        assert!(!view_new.edit);
+        assert!(!view_new.delete);
+        assert!(view_new.print);
+        assert!(view_new.back);
+        for mode in [DetailMode::Add, DetailMode::Copy, DetailMode::Edit] {
+            let state = detail_toolbar_state(mode, true, true);
+            assert!(!state.add, "mode={mode:?}");
+            assert!(!state.copy, "mode={mode:?}");
+            assert!(!state.edit, "mode={mode:?}");
+            assert!(state.save, "mode={mode:?}");
+            assert!(state.revert, "mode={mode:?}");
+            assert!(!state.delete, "mode={mode:?}");
+            assert!(state.print, "mode={mode:?}");
+            assert!(state.back, "mode={mode:?}");
+        }
+        // 设计器未就绪时打印禁用（源 designerPane == null）。
+        assert!(!detail_toolbar_state(DetailMode::Edit, true, false).print);
+    }
+
+    #[test]
+    fn should_keep_new_template_meta_when_applying_add_with_prefill() {
+        // 对齐源 PrinterTplDetailViewMetaPrefillTest：ADD 保留名称/引擎/纸张/备注且不带 id。
+        let prefill = detail_prefill_template();
+        let entry = prepare_detail_entry(DetailMode::Add, Some(&prefill)).expect("预填应可加载");
+        assert_eq!(entry.prefill, prefill);
+        assert_eq!((entry.doc.paper.width, entry.doc.paper.height), (80, 60));
+        assert!(entry.doc.models.is_empty());
+        let draft =
+            build_save_draft(&entry.doc, &entry.prefill, DetailMode::Add).expect("草稿应可组装");
+        assert_eq!(draft.id, None);
+        assert_eq!(draft.name, "标签A");
+        assert_eq!(draft.engine_type, PrtToolType::OptiLabel);
+        assert_eq!(draft.paper_width, Some(80));
+        assert_eq!(draft.paper_height, Some(60));
+        assert_eq!(draft.remark.as_deref(), Some("备注"));
+        assert!(draft.template_content.is_some());
+    }
+
+    #[test]
+    fn should_deep_copy_template_for_copy_mode_and_clear_identity() {
+        let source = sample_tpl(
+            42,
+            "标签",
+            Some(PrtToolType::OptiLabel),
+            Some(r#"{"modelList":[]}"#),
+        );
+        let copy = deep_copy_for_paste(Some(&source));
+        assert_eq!(copy.id, 0);
+        assert_eq!(copy.name, "标签（副本）");
+        assert_eq!(copy.engine_type, source.engine_type);
+        assert_eq!(copy.paper_width, source.paper_width);
+        assert_eq!(copy.paper_height, source.paper_height);
+        assert_eq!(copy.template_content, source.template_content);
+        assert_eq!(copy.remark, source.remark);
+        assert!(copy.created_by.is_empty());
+        assert!(copy.created_at.is_empty());
+        assert!(copy.updated_by.is_empty());
+        assert!(copy.updated_at.is_empty());
+
+        // 无源时返回空白模板。
+        let blank = deep_copy_for_paste(None);
+        assert_eq!(blank, blank_detail_template());
+        assert_eq!(blank.id, 0);
+        assert_eq!(blank.name, "");
+        assert_eq!(blank.engine_type, None);
+    }
+
+    #[test]
+    fn should_prefill_detail_by_mode() {
+        let source = sample_tpl(
+            7,
+            "模板",
+            Some(PrtToolType::OptiLabel),
+            Some(r#"{"modelList":[]}"#),
+        );
+        assert_eq!(detail_prefill(DetailMode::View, Some(&source)), source);
+        assert_eq!(detail_prefill(DetailMode::Edit, Some(&source)), source);
+        let copy = detail_prefill(DetailMode::Copy, Some(&source));
+        assert_eq!(copy.name, "模板（副本）");
+        assert_eq!(copy.id, 0);
+        let add = detail_prefill(DetailMode::Add, None);
+        assert_eq!(add, blank_detail_template());
+    }
+
+    #[test]
+    fn should_report_template_load_failure_for_detail_entry() {
+        let mut broken = detail_prefill_template();
+        broken.template_content = Some("{broken".to_owned());
+        let error =
+            prepare_detail_entry(DetailMode::Edit, Some(&broken)).expect_err("损坏模板应加载失败");
+        assert!(
+            error.to_string().contains("模板内容解析失败："),
+            "错误应带解析前缀：{error}"
+        );
+    }
+
+    #[test]
+    fn should_prepare_detail_entry_for_view_and_copy_modes() {
+        let source = sample_tpl(
+            9,
+            "模板A",
+            Some(PrtToolType::OptiLabel),
+            Some(
+                r#"{"modelList":[{"classify":"paper","width":60,"height":40},{"classify":"text","title":"文本"}]}"#,
+            ),
+        );
+        let view = prepare_detail_entry(DetailMode::View, Some(&source)).expect("查看应可加载");
+        assert_eq!(view.prefill, source);
+        assert_eq!(view.doc.models.len(), 1);
+        let copy = prepare_detail_entry(DetailMode::Copy, Some(&source)).expect("复制应可加载");
+        assert_eq!(copy.prefill.name, "模板A（副本）");
+        assert_eq!(copy.prefill.id, 0);
+        assert_eq!(copy.doc.models.len(), 1);
+    }
+
+    #[test]
+    fn should_map_row_actions_to_detail_modes() {
+        assert_eq!(row_detail_mode(RowAction::View), DetailMode::View);
+        assert_eq!(row_detail_mode(RowAction::Edit), DetailMode::Edit);
+        assert_eq!(row_detail_mode(RowAction::Copy), DetailMode::Copy);
+    }
+
+    #[test]
+    fn should_build_exact_detail_confirm_specs() {
+        // 查看态切换/返回无需确认；非查看态均需危险确认。
+        assert_eq!(detail_leave_guard_spec(DetailMode::View, "返回列表"), None);
+        for (mode, action, message) in [
+            (DetailMode::Add, "新增", "确认放弃当前内容并新增?"),
+            (DetailMode::Copy, "复制", "确认放弃当前内容并复制?"),
+            (DetailMode::Edit, "返回列表", "确认放弃当前内容并返回列表?"),
+        ] {
+            let spec = detail_leave_guard_spec(mode, action).expect("非查看态应确认");
+            assert_eq!(spec, detail_leave_confirm(action));
+            assert_eq!(spec.variant, MessageVariant::DangerConfirm);
+            assert_eq!(spec.title, "操作确认");
+            assert_eq!(spec.message, message);
+            assert_eq!(spec.confirm_button_text(), "继续");
+            assert_eq!(
+                spec.banner_text().as_deref(),
+                Some("当前未保存的内容将丢失")
+            );
+        }
+
+        let revert = detail_revert_confirm();
+        assert_eq!(revert.variant, MessageVariant::DangerConfirm);
+        assert_eq!(revert.title, "放弃确认");
+        assert_eq!(revert.message, "确认放弃当前所有改动?");
+        assert_eq!(revert.confirm_button_text(), "放弃");
+        assert_eq!(
+            revert.banner_text().as_deref(),
+            Some("放弃后未保存的改动将丢失")
+        );
+
+        let delete = detail_delete_confirm("标签A");
+        assert_eq!(delete.variant, MessageVariant::DangerConfirm);
+        assert_eq!(delete.title, "删除确认");
+        assert_eq!(delete.message, "确认删除打印模板「标签A」?");
+        assert_eq!(delete.confirm_button_text(), "删除");
+        assert_eq!(delete.banner_text().as_deref(), Some("此操作不可恢复"));
+
+        let errors = vec![
+            ValidationError {
+                target: ValidationTarget::Paper,
+                message: "纸张宽高必须大于 0".to_owned(),
+            },
+            ValidationError {
+                target: ValidationTarget::Model(1),
+                message: "模板只允许一个动态表格".to_owned(),
+            },
+        ];
+        let spec = detail_validation_error_spec(&errors);
+        assert_eq!(spec.variant, MessageVariant::Error);
+        assert_eq!(spec.title, DETAIL_VALIDATE_TITLE);
+        assert_eq!(
+            spec.message,
+            format!("{DETAIL_VALIDATE_PREFIX}纸张宽高必须大于 0\n模板只允许一个动态表格")
+        );
+        assert_eq!(spec.confirm_button_text(), "关闭");
+        assert_eq!(spec.cancel_button_text(), None);
+    }
+
+    #[test]
+    fn should_decide_revert_outcome_by_mode() {
+        assert_eq!(revert_outcome(DetailMode::View), RevertOutcome::Noop);
+        assert_eq!(revert_outcome(DetailMode::Add), RevertOutcome::BackToList);
+        assert_eq!(revert_outcome(DetailMode::Copy), RevertOutcome::ViewSource);
+        assert_eq!(revert_outcome(DetailMode::Edit), RevertOutcome::ViewSource);
+    }
+
+    #[test]
+    fn should_validate_save_fields_in_source_order() {
+        // 名称 → 引擎 → 内容。
+        assert_eq!(check_save_fields("  ", None, None), Err(DETAIL_NAME_EMPTY));
+        assert_eq!(
+            check_save_fields("标签", None, None),
+            Err(DETAIL_ENGINE_MISSING)
+        );
+        assert_eq!(
+            check_save_fields("标签", Some(PrtToolType::OptiLabel), None),
+            Err(DETAIL_CONTENT_EMPTY)
+        );
+        assert_eq!(
+            check_save_fields("标签", Some(PrtToolType::OptiLabel), Some("  ")),
+            Err(DETAIL_CONTENT_EMPTY)
+        );
+        assert_eq!(
+            check_save_fields("标签", Some(PrtToolType::OptiLabel), Some("{}")),
+            Ok(())
+        );
+        assert_eq!(DETAIL_NAME_EMPTY, "模板名称不能为空");
+        assert_eq!(DETAIL_ENGINE_MISSING, "请选择引擎类型");
+        assert_eq!(DETAIL_CONTENT_EMPTY, "模板内容不能为空");
+    }
+
+    #[test]
+    fn should_build_save_draft_with_id_and_remark_by_mode() {
+        let doc = detail_doc_with_text();
+        let mut prefill = detail_prefill_template();
+        let add = build_save_draft(&doc, &prefill, DetailMode::Add).expect("新增草稿应成功");
+        assert_eq!(add.id, None);
+        assert_eq!(add.paper_width, Some(80));
+        assert_eq!(add.paper_height, Some(60));
+        assert_eq!(add.remark.as_deref(), Some("备注"));
+        let content = add.template_content.clone().expect("模板内容应存在");
+        let loaded = model::load_template(&content).expect("保存内容应可回读");
+        assert_eq!((loaded.paper.width, loaded.paper.height), (80, 60));
+        assert_eq!(loaded.models.len(), 1);
+        assert_eq!(loaded.models[0].title.as_deref(), Some("文本"));
+
+        let copy = build_save_draft(&doc, &prefill, DetailMode::Copy).expect("复制草稿应成功");
+        assert_eq!(copy.id, None);
+
+        prefill.id = 42;
+        let edit = build_save_draft(&doc, &prefill, DetailMode::Edit).expect("编辑草稿应成功");
+        assert_eq!(edit.id, Some(42));
+        assert_eq!(edit.remark.as_deref(), Some("备注"));
+
+        // 备注缺失时保持 None；名称/引擎缺失在字段校验阶段失败。
+        prefill.remark = None;
+        let edit = build_save_draft(&doc, &prefill, DetailMode::Edit).expect("编辑草稿应成功");
+        assert_eq!(edit.remark, None);
+        prefill.name = " ".to_owned();
+        assert_eq!(
+            build_save_draft(&doc, &prefill, DetailMode::Edit),
+            Err(DETAIL_NAME_EMPTY.to_owned())
+        );
+        prefill.name = "标签".to_owned();
+        prefill.engine_type = None;
+        assert_eq!(
+            build_save_draft(&doc, &prefill, DetailMode::Edit),
+            Err(DETAIL_ENGINE_MISSING.to_owned())
+        );
+    }
+
+    #[test]
+    fn should_persist_and_reload_detail_draft_through_service() {
+        let dir = temp_dir();
+        let db_path = dir.join("detail.db");
+        let pool = ol_core::db::open_pool(&db_path, "detail-key").unwrap();
+        {
+            let mut conn = pool.get().unwrap();
+            ol_core::db::run_migrations(&mut conn).unwrap();
+        }
+        let service = PrinterTplService::new(pool);
+        let doc = detail_doc_with_text();
+        let prefill = detail_prefill_template();
+        let draft = build_save_draft(&doc, &prefill, DetailMode::Add).expect("新增草稿应可组装");
+        let saved = service.save(draft).expect("保存应成功");
+        assert!(saved.id > 0);
+        assert_eq!(saved.name, "标签A");
+        assert_eq!(saved.engine_type, Some(PrtToolType::OptiLabel));
+        assert_eq!(
+            (saved.paper_width, saved.paper_height),
+            (Some(80), Some(60))
+        );
+        assert_eq!(saved.remark.as_deref(), Some("备注"));
+        let reloaded = model::load_template(saved.template_content.as_deref().unwrap_or_default())
+            .expect("保存内容应可回读");
+        assert_eq!((reloaded.paper.width, reloaded.paper.height), (80, 60));
+        assert_eq!(reloaded.models.len(), 1);
+        assert_eq!(reloaded.models[0].title.as_deref(), Some("文本"));
+
+        // 保存后以保存实体重进编辑：草稿带源主键走更新而非重复插入，审计与备注保留。
+        let mut edit_prefill = saved.clone();
+        edit_prefill.name = "标签B".to_owned();
+        edit_prefill.template_content = None;
+        let edit_draft =
+            build_save_draft(&reloaded, &edit_prefill, DetailMode::Edit).expect("编辑草稿应可组装");
+        assert_eq!(edit_draft.id, Some(saved.id));
+        let updated = service.save(edit_draft).expect("更新应成功");
+        assert_eq!(updated.id, saved.id);
+        assert_eq!(updated.name, "标签B");
+        assert_eq!(updated.created_by, saved.created_by);
+        assert_eq!(updated.created_at, saved.created_at);
+        assert_eq!(updated.remark, saved.remark);
+        let all = service.find_all().expect("列表应可查询");
+        assert_eq!(all.len(), 1);
+        drop(service);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_render_detail_toolbar_and_readonly_hint_in_slint() {
+        let source = include_str!("../../ui/pages/printer_tpl.slint");
+        let detail = source
+            .split("if PrinterTplPageState.detail-visible : VerticalLayout")
+            .nth(1)
+            .expect("应存在详情视图分支");
+        assert!(
+            detail.contains("只读模式：点击工具栏「编辑」后可修改模板"),
+            "详情应包含 VIEW 只读提示文案"
+        );
+        // 按钮顺序 [新增][复制][编辑][保存][放弃][删除] ... [打印] ... [返回]。
+        let mut cursor = 0;
+        for label in ["新增", "复制", "编辑", "保存", "放弃", "删除"] {
+            let needle = format!("text: \"{label}\"");
+            let position = detail[cursor..]
+                .find(&needle)
+                .unwrap_or_else(|| panic!("详情工具栏缺少按钮 {label}"));
+            cursor += position + needle.len();
+        }
+        for label in ["打印", "返回"] {
+            let needle = format!("text: \"{label}\"");
+            let position = detail[cursor..]
+                .find(&needle)
+                .unwrap_or_else(|| panic!("详情工具栏缺少按钮 {label}"));
+            cursor += position + needle.len();
+        }
+        for forbidden in ["撤销", "放弃修改", "打印设置", "打印预览"] {
+            assert!(
+                !detail.contains(forbidden),
+                "详情工具栏不应出现旧文案 {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_detail_toast_wording() {
+        assert_eq!(DETAIL_SAVED_TOAST, "模板保存成功，可继续编辑");
+        assert_eq!(DETAIL_DELETED_TOAST, "已删除打印模板");
     }
 }

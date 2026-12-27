@@ -24,7 +24,7 @@
 > - **会话域**：登出/授权到期采用单窗口清空全部会话态（页面缓存、编辑态、弹窗栈、Toast、待处理任务、会话代际、Shell 状态、页面全局 `reset_page_globals`、`watch_port.stop_async()`），不销毁重建窗口；导航树按新会话角色重建（见 `06-ui-capabilities.md` §9）。
 > - **P1 裁决（配置域，2026-12-21）**：页面切换淡入由原 500 毫秒调整为 150–300ms（实现 200ms）；导航搜索匹配标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母（Rust 使用 `pinyin`，未包含源 Java 全限定类名）；弹窗按钮顺序为从左到右确认/编辑在前、取消/关闭在后，危险确认危险按钮在左、取消在右且取消为默认/初始焦点，查看可编辑 Enter=编辑，ImagePreview `persistent=true` 仅头部关闭按钮可关闭（Esc/遮罩不关闭）；供应商物料库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 按行级错误阻止整批导入（见 A5）；可空文本仅零长度空串写 NULL，表达式/标识/特征不 trim（见 A5）。
 > - **P2 识别中心/识别日志实现细节（2026-12-21；打印部分 2026-12-26 由 P3c 更新）**：打印已改走真实链路 `PrintServices::RealPrintPort → PrintDispatcher`，校验顺序与文案逐字对齐源 `onPrint`（打印机→模板→引擎→内容→文件存在→字段值，P-37 已关闭）；打印模板下拉显示 `名称（ENGINE_TYPE）`，库中引擎值非法时仅显示名称（P-38 已关闭，见 P-154）；识别完成事件对识别中心缓存页统一应用，页面不在前台也刷新并提示失败（P-39）；二维码输入框回车提交后未全选，下一枪覆盖体验不同（P-43）；识别日志表格仅「打印时间」列可排序（P-42）；日志详情只读字段不参与 Tab 焦点循环（P-51）；打印机与打印模板选项同任务加载，任一失败两者一起留空（P-50）。
-> - **P3c 打印链（2026-12-26）**：`ol-print::engine` 承载请求/错误/渲染策略/任务/回调/队列/Dispatcher 与五类 Provider，`ol-app::winspool` 提供 RAW/GDI/Doc 后端；识别中心与打印模板页均经真实链路打印。入口上限（模板 10 MiB、内容 50 MiB，含 `filePath`/`tempPath` 元数据；请求体 64 MiB、YAML 别名 50）由 `PrintDispatcher::print` 在路由前统一执行；线协议差异见 `docs/specs/03-print-domain.md` 与 parity P-124～P-167；打印模板设计器画布/工具箱已接入（P4 Task 7；属性/图层/数据面板与详情状态机见 parity P-194，原 P-157 部分关闭）。
+> - **P3c 打印链（2026-12-26）**：`ol-print::engine` 承载请求/错误/渲染策略/任务/回调/队列/Dispatcher 与五类 Provider，`ol-app::winspool` 提供 RAW/GDI/Doc 后端；识别中心与打印模板页均经真实链路打印。入口上限（模板 10 MiB、内容 50 MiB，含 `filePath`/`tempPath` 元数据；请求体 64 MiB、YAML 别名 50）由 `PrintDispatcher::print` 在路由前统一执行；线协议差异见 `docs/specs/03-print-domain.md` 与 parity P-124～P-167；打印模板设计器画布/工具箱与详情状态机已接入（P4 Task 7/9；属性/图层/数据面板见 parity P-194，详情状态机见 P-202～P-204，P-157 已关闭）。
 > - **快捷键/UI 缩放/控件契约**：见 `06-ui-capabilities.md`。
 > - **从图生成工作台**：见 `07-rulegen-workbench.md`（footer 为 测试/恢复/添加/取消/确认；viewOnly 仅 测试+关闭）。
 
@@ -147,11 +147,11 @@
 
 ### B4 打印业务页
 - **PrinterTplView（cacheable）**：StackPane 列表+详情。
-  - ListView：toolbar [新增][删除][测试打印(选 1 行才启用)] Spacer；列：勾选、模板名称、引擎类型、纸张宽度(mm)、纸张高度(mm)、备注、审计。OPTI_LABEL 双击/右键→设计器（P3c 曾为占位提示「打印模板设计器将在后续版本提供」；P4 Task 7 已接入画布/工具箱与详情打开/返回壳，P-157 部分关闭；属性/图层/数据面板与详情保存/放弃/模式切换状态机见 P-194）；其他引擎→文件弹窗。
+  - ListView：toolbar [新增][删除][测试打印(选 1 行才启用)] Spacer；列：勾选、模板名称、引擎类型、纸张宽度(mm)、纸张高度(mm)、备注、审计。OPTI_LABEL 双击/右键→设计器详情（VIEW/EDIT/COPY）；P4 Task 9 已补齐详情四态状态机、工具栏、保存/放弃/删除与列表接线（P-157 已关闭，打印入口占位见 parity P-204）；其他引擎→文件弹窗。
   - 新建弹窗「新建模板」(宽 520)：引擎类型下拉(7 枚举)、模板名称、纸张宽度/高度(整数)、模板文件(仅非 OPTI_LABEL：复制到 `./data/templates/{name}` 返回路径)、备注；非 OPTI_LABEL 必选文件且直接保存；OPTI_LABEL 带预填对象进详情 ADD。
   - 文件弹窗（VIEW/EDIT/COPY，宽 520）：引擎类型只读、模板名称、纸张宽高、模板文件、备注；COPY 名称加 `（副本）`；toast `模板保存成功`。
   - 测试打印弹窗 `测试打印 - 名称`：打印机下拉、打印数据 JSON TextArea（提示 `打印数据 JSON 数组(可选)，如 [{"name":"test"}]`）；toast `打印结果: ...`/`打印失败: ...`。P3c：确认后立即关闭弹窗并在后台任务调度（P-161）；打印数据 JSON 的空值/顶层 null 边界见 P-159。
-  - DetailView：toolbar [新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]；VIEW 只读提示条 `只读模式：点击工具栏「编辑」后可修改模板`；放弃确认 `确认放弃当前内容并X?`；保存校验（名称空/引擎空/内容空/`validateForSave`：纸张宽高、动态表格唯一、inTable 与 `$T{}` 表变量包含关系）失败弹窗「模板校验失败」；成功 toast `模板保存成功，可继续编辑`；删除确认 `确认删除打印模板「名称」?`。
+  - DetailView：toolbar [新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]；VIEW 只读提示条 `只读模式：点击工具栏「编辑」后可修改模板`；放弃确认 `确认放弃当前内容并X?`；保存校验（名称空/引擎空/内容空/`validateForSave`：纸张宽高、动态表格唯一、inTable 与 `$T{}` 表变量包含关系）失败弹窗「模板校验失败」；成功 toast `模板保存成功，可继续编辑`；删除确认 `确认删除打印模板「名称」?`。P4 Task 9 已按上表接线（parity P-202～P-204）。
   - 设计器布局：Top=工具栏（撤销/重做/编辑/对齐/文本/层级分组）；Left=TabPane[控件|图层] 固定 218px；Center=画布+底部状态栏（缩放%/坐标/选中信息+缩放控件）；Right=TabPane[属性|数据] 固定 240px。加载时迁移 `rect→box`、`roundedRect→circleRectangle`；无 paper 自动补 paper(默认 60×50mm)；单纸张、表格全局唯一；text 内容存储为 `<div>净文本</div>`；保存：纸张宽高取 paper 模型、modelList=[paper]+models 并回写 zIndex 1..n、序列化 PrintPanel JSON 到 templateContent。打印按钮→打印弹窗（Chrome 式：左参数右预览；EDIT 时参数写回 printAttribute；VIEW 只读会话打印不落模板）。
 - **PrinterQueryView**：toolbar [刷新(ACCENT)]；上表「本机打印机」单列 `本机打印机名称`（占位 `未发现本机打印机`）；下表「远程打印机」列 `客户端名称/IP 地址/端口/打印机列表`（占位 `发现模块未启用或无远程打印机`）；刷新成功 `已刷新:本机 N 台,远程 M 台` / 无发现 `已刷新:本机 N 台(远程发现未启用)`。P3c：首次加载与刷新在后台执行，加载期间「刷新」禁用、空表显示「加载中...」，离开页面或重建实例后迟到结果丢弃（P-163）；远程列表来自 `DiscoveryPeersPort` 占位实现（P-164）。
 

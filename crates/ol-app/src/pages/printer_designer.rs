@@ -27,6 +27,7 @@ use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
 use ol_core::print::context::PdfPrintContext;
 use ol_core::print::model::{PanelDataset, PrintModel};
+use ol_core::print::validate::{ValidationError, ValidationTarget, validate_save};
 use ol_print::fonts::{FontConfig, FontRegistry};
 use ol_print::preview::render_preview_with_background;
 use slint::{
@@ -65,15 +66,6 @@ use crate::pages::StartupController;
 use crate::shell;
 use crate::toast::ToastKind;
 
-/// 打印模板详情的设计器会话：来源模板（保存/放弃状态机在后续任务消费）与只读标记。
-#[allow(dead_code, reason = "保存/放弃/模式切换状态机在打印模板详情任务消费")]
-pub struct DesignerSession {
-    /// 打开设计器时使用的模板预填（名称/引擎/纸张/备注/原内容）。
-    pub template: PrinterTpl,
-    /// 是否只读（VIEW 模式）。
-    pub readonly: bool,
-}
-
 /// 把打印模板内容加载为设计器文档：空白内容创建空白文档（纸张取模板宽高），
 /// 非空内容按模板 JSON 解析（失败返回业务错误供宿主提示）。
 ///
@@ -90,6 +82,22 @@ pub fn load_designer_doc(template: &PrinterTpl) -> Result<DesignerDoc, AppError>
             template.paper_height,
         )),
     }
+}
+
+/// 对设计器文档执行保存前结构校验（纸张宽高、动态表格唯一、表格内组件边界）。
+///
+/// 形参 `doc`：待校验的设计器文档。
+///
+/// 错误目标下标对应 `doc.models`（不含纸张），与源设计器上下文一致；纸张级错误使用
+/// [`ValidationTarget::Paper`]。
+pub fn validate_designer_doc(doc: &DesignerDoc) -> Vec<ValidationError> {
+    validate_save(
+        Some(&doc.panel),
+        Some(&doc.paper),
+        &doc.models,
+        doc.paper.width as f32,
+        doc.paper.height as f32,
+    )
 }
 
 /// 空白首击平移手势：按下点与按下时的滚动偏移（视口像素）。
@@ -178,7 +186,10 @@ struct FxTarget {
 }
 
 /// 设计器控制器：单一设计器实例的 UI 桥与后台渲染调度。
-#[allow(dead_code, reason = "保存/放弃/模式切换状态机在打印模板详情任务调用")]
+#[allow(
+    dead_code,
+    reason = "设计器宿主接口供详情页与后续打印任务使用，部分入口暂未消费"
+)]
 pub struct DesignerController {
     /// 宿主启动控制器弱引用（窗口、后台任务与通知）。
     host: Weak<StartupController>,
@@ -236,7 +247,10 @@ pub struct DesignerController {
     self_weak: OnceCell<Weak<DesignerController>>,
 }
 
-#[allow(dead_code, reason = "保存/放弃/模式切换状态机在打印模板详情任务调用")]
+#[allow(
+    dead_code,
+    reason = "设计器宿主接口供详情页与后续打印任务使用，部分入口暂未消费"
+)]
 impl DesignerController {
     /// 创建设计器控制器并绑定 Slint 全局回调。
     ///
@@ -382,6 +396,42 @@ impl DesignerController {
     /// 标记当前内容已保存（清除未保存标记）。
     pub fn mark_saved(&self) {
         self.ctx.borrow_mut().mark_saved();
+    }
+
+    /// 请求设计器根 FocusScope 取得键盘焦点（模式切换/对话框关闭后调用）。
+    pub fn request_focus(&self) {
+        self.request_designer_focus();
+    }
+
+    /// 执行保存前结构校验；失败时把首个出错目标设为选中集唯一项并同步各视图。
+    ///
+    /// 返回全部错误供宿主展示「模板校验失败」；纸张级错误选中纸张，组件级错误选中
+    /// `doc.models`（不含纸张）对应下标，画布高亮/图层/属性面板随之定位。
+    pub fn validate_for_save(&self) -> Vec<ValidationError> {
+        let (errors, first) = {
+            let ctx = self.ctx.borrow();
+            let doc = ctx.doc();
+            let errors = validate_designer_doc(doc);
+            let first = errors.first().map(|error| error.target);
+            (errors, first)
+        };
+        if let Some(target) = first {
+            let changed = {
+                let mut ctx = self.ctx.borrow_mut();
+                match target {
+                    ValidationTarget::Paper => ctx.select_paper(),
+                    ValidationTarget::Model(index) => ctx.select_model_only(index),
+                }
+            };
+            if changed {
+                *self.property_expanded.borrow_mut() = None;
+                self.sync_overlay_ui();
+                self.sync_layers_ui();
+                self.sync_status_ui();
+                self.sync_property_pane();
+            }
+        }
+        errors
     }
 
     /// 注册文档变更回调（新增/删除/移动/属性/撤销等编辑成功后触发）。
@@ -3846,9 +3896,13 @@ fn geometry_handle_y(paper: &PrintModel, layout: &CanvasLayout) -> f32 {
 #[cfg(test)]
 mod tests {
     use ol_core::model::{PrinterTpl, PrtToolType};
+    use ol_core::print::model::PrintModel;
+    use ol_core::print::validate::ValidationTarget;
 
-    use super::{load_designer_doc, shortcut_key};
-    use crate::designer::model::{DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, LOAD_ERROR_PREFIX};
+    use super::{load_designer_doc, shortcut_key, validate_designer_doc};
+    use crate::designer::model::{
+        DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, DesignerDoc, LOAD_ERROR_PREFIX,
+    };
     use crate::designer::shortcuts::ShortcutKey;
 
     /// 构造打印模板。
@@ -3929,5 +3983,90 @@ mod tests {
         assert_eq!(shortcut_key(0), None);
         assert_eq!(shortcut_key(12), None);
         assert_eq!(shortcut_key(-1), None);
+    }
+
+    /// 构造指定分类与几何的组件。
+    ///
+    /// 形参 `classify`：组件分类；
+    /// 形参 `left`：左边距（毫米）；
+    /// 形参 `top`：上边距（毫米）；
+    /// 形参 `width`：宽度（毫米）；
+    /// 形参 `height`：高度（毫米）。
+    fn model(classify: &str, left: i32, top: i32, width: i32, height: i32) -> PrintModel {
+        PrintModel {
+            classify: Some(classify.to_owned()),
+            title: Some(classify.to_owned()),
+            left,
+            top,
+            width,
+            height,
+            ..PrintModel::default()
+        }
+    }
+
+    #[test]
+    fn should_report_structured_validation_errors_with_model_indices() {
+        // 两个动态表格：第二个表格（models 下标 1）报错并定位。
+        let doc = DesignerDoc {
+            panel: Default::default(),
+            paper: PrintModel {
+                classify: Some("paper".to_owned()),
+                width: 60,
+                height: 40,
+                ..PrintModel::default()
+            },
+            models: vec![model("table", 0, 0, 20, 10), model("table", 0, 20, 20, 10)],
+        };
+        let errors = validate_designer_doc(&doc);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].target, ValidationTarget::Model(1));
+        assert_eq!(errors[0].message, "模板只允许一个动态表格");
+
+        // 非正纸张宽高：纸张级错误优先（orders 首位）。
+        let doc = DesignerDoc {
+            panel: Default::default(),
+            paper: PrintModel {
+                classify: Some("paper".to_owned()),
+                width: 0,
+                height: 0,
+                ..PrintModel::default()
+            },
+            models: vec![model("table", 0, 0, 20, 10), model("table", 0, 20, 20, 10)],
+        };
+        let errors = validate_designer_doc(&doc);
+        assert_eq!(errors[0].target, ValidationTarget::Paper);
+        assert!(
+            errors[0].message.starts_with("纸张宽高必须大于 0"),
+            "error={:?}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn should_select_first_error_component_when_validate_for_save() {
+        use std::rc::Weak;
+
+        let controller = super::DesignerController::create(Weak::new());
+        let doc = DesignerDoc {
+            panel: Default::default(),
+            paper: PrintModel {
+                classify: Some("paper".to_owned()),
+                width: 60,
+                height: 40,
+                ..PrintModel::default()
+            },
+            models: vec![model("table", 0, 0, 20, 10), model("table", 0, 20, 20, 10)],
+        };
+        controller.open_doc(doc, false);
+        let errors = controller.validate_for_save();
+        assert!(!errors.is_empty());
+        assert_eq!(errors[0].target, ValidationTarget::Model(1));
+        let ctx = controller.ctx.borrow();
+        assert_eq!(
+            ctx.selection().models().indices(),
+            &[1],
+            "首个出错组件应成为唯一选中项"
+        );
+        assert!(!ctx.selection().paper());
     }
 }

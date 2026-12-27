@@ -19,6 +19,7 @@
 
 use ol_core::error::AppError;
 use ol_core::print::model::PrintModel;
+use ol_core::print::validate::ValidationTarget;
 
 use super::commands::{self, AlignAction, Clipboard, Selection, ZOrderAction};
 use super::geometry::{Handle, ZOOM_MAX, ZOOM_MIN};
@@ -333,6 +334,18 @@ impl DesignerContext {
         let mut next = DesignerSelection::new();
         next.paper = true;
         self.replace_selection(next)
+    }
+
+    /// 按保存校验错误目标设置选中集：纸张级选中纸张，组件级单选该下标。
+    ///
+    /// 形参 `target`：校验错误目标（组件下标对应当前 `doc.models`，不含纸张）。
+    ///
+    /// 返回选中集是否发生变化。
+    pub fn select_validation_target(&mut self, target: ValidationTarget) -> bool {
+        match target {
+            ValidationTarget::Paper => self.select_paper(),
+            ValidationTarget::Model(index) => self.select_model_only(index),
+        }
     }
 
     /// 清空选中集；返回是否发生变化。
@@ -1531,5 +1544,24 @@ mod tests {
         assert_eq!(ctx.selection().focus(), Some(SelectionFocus::Model(0)));
         assert_eq!(ctx.selection().focus_model(), Some(0));
         assert!(ctx.selection().contains_model(1));
+    }
+
+    #[test]
+    fn should_select_validation_target_for_paper_and_model() {
+        use ol_core::print::validate::ValidationTarget;
+
+        let mut ctx = context_with(vec![text("A"), text("B")]);
+        assert!(ctx.select_validation_target(ValidationTarget::Model(1)));
+        assert_eq!(ctx.selection().models().indices(), &[1]);
+        assert!(!ctx.selection().paper());
+        // 同一下标重复选中无变化。
+        assert!(!ctx.select_validation_target(ValidationTarget::Model(1)));
+        assert!(ctx.select_validation_target(ValidationTarget::Paper));
+        assert!(ctx.selection().paper());
+        assert!(ctx.selection().models().is_empty());
+        // 越界下标清空组件选中（纸张选中同时取消）。
+        assert!(ctx.select_validation_target(ValidationTarget::Model(9)));
+        assert!(!ctx.selection().paper());
+        assert!(ctx.selection().models().is_empty());
     }
 }

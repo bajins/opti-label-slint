@@ -1,7 +1,8 @@
-// 打印模板页：工具栏（新增/删除/测试打印）+ 分页表格（引擎类型与审计列）。
-// 页面、弹窗状态全部由 Rust 视图模型驱动：PrinterTplPageState 承载分页表格与选中联动，
-// PrinterTplCreateState/PrinterTplFileState/PrinterTplPrintState 分别承载新建模板、文件弹窗与
-// 测试打印弹窗的表单草稿与错误列表；本文件只负责渲染与转发。
+// 打印模板页：列表（工具栏 + 分页表格）与设计器详情（工具栏 + VIEW 只读提示 + 可滚动
+// 设计器五区）双视图。页面、弹窗与详情状态全部由 Rust 视图模型驱动：PrinterTplPageState
+// 承载分页表格、详情工具栏可用态与只读提示；PrinterTplCreateState/PrinterTplFileState/
+// PrinterTplPrintState 分别承载新建模板、文件弹窗与测试打印弹窗的表单草稿与错误列表；
+// 本文件只负责渲染与转发。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
@@ -37,8 +38,19 @@ export global PrinterTplPageState {
     in-out property <bool> can-delete: false;
     // 测试打印按钮是否可用（仅选中一行时可用）。
     in-out property <bool> can-test-print: false;
-    // 是否显示 OPTI_LABEL 设计器详情（宿主详情占位已由设计器替换，状态机在后续任务完善）。
+    // 是否显示 OPTI_LABEL 设计器详情（列表状态保留在缓存页控制器中）。
     in-out property <bool> detail-visible: false;
+    // 详情工具栏：新增/复制/编辑/保存/放弃/删除/打印/返回可用态。
+    in-out property <bool> add-enabled: false;
+    in-out property <bool> copy-enabled: false;
+    in-out property <bool> edit-enabled: false;
+    in-out property <bool> save-enabled: false;
+    in-out property <bool> revert-enabled: false;
+    in-out property <bool> delete-enabled: false;
+    in-out property <bool> print-enabled: false;
+    in-out property <bool> back-enabled: false;
+    // VIEW 只读提示条是否显示（非 VIEW 不占布局空间）。
+    in-out property <bool> readonly-hint-visible: false;
 
     // 工具栏：新增。
     callback add-clicked();
@@ -64,7 +76,21 @@ export global PrinterTplPageState {
     callback row-edit(int);
     // 右键菜单复制。
     callback row-copy(int);
-    // 设计器详情：返回列表。
+    // 详情工具栏：新增（新增模式/查看态入口）。
+    callback detail-add-clicked();
+    // 详情工具栏：复制。
+    callback detail-copy-clicked();
+    // 详情工具栏：编辑。
+    callback detail-edit-clicked();
+    // 详情工具栏：保存。
+    callback detail-save-clicked();
+    // 详情工具栏：放弃。
+    callback detail-revert-clicked();
+    // 详情工具栏：删除。
+    callback detail-delete-clicked();
+    // 详情工具栏：打印。
+    callback detail-print-clicked();
+    // 详情工具栏：返回列表。
     callback detail-back();
 }
 
@@ -243,11 +269,11 @@ export component PrinterTplPage inherits Rectangle {
         }
     }
 
-    // 详情视图：宿主工具栏（保存/放弃/模式切换由详情状态机补齐）+ 设计器五区布局。
+    // 详情视图：工具栏 + VIEW 只读提示条 + 可滚动设计器五区布局。
     if PrinterTplPageState.detail-visible : VerticalLayout {
         spacing: 0;
 
-        // 细节工具栏：当前仅提供返回；保存/放弃/模式切换由后续任务补齐。
+        // 详情工具栏：[新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]。
         Rectangle {
             width: 100%;
             height: 36px;
@@ -269,22 +295,141 @@ export component PrinterTplPage inherits Rectangle {
                 cross-axis-alignment: center;
 
                 Button {
-                    text: "返回";
+                    text: "新增";
+                    small: true;
+                    enabled: PrinterTplPageState.add-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-add-clicked();
+                    }
+                }
+
+                Button {
+                    text: "复制";
                     small: true;
                     variant: 2;
+                    enabled: PrinterTplPageState.copy-enabled;
                     clicked => {
-                        PrinterTplPageState.detail-back();
+                        PrinterTplPageState.detail-copy-clicked();
+                    }
+                }
+
+                Button {
+                    text: "编辑";
+                    small: true;
+                    variant: 2;
+                    enabled: PrinterTplPageState.edit-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-edit-clicked();
+                    }
+                }
+
+                Button {
+                    text: "保存";
+                    small: true;
+                    enabled: PrinterTplPageState.save-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-save-clicked();
+                    }
+                }
+
+                Button {
+                    text: "放弃";
+                    small: true;
+                    variant: 2;
+                    enabled: PrinterTplPageState.revert-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-revert-clicked();
+                    }
+                }
+
+                Button {
+                    text: "删除";
+                    small: true;
+                    variant: 3;
+                    enabled: PrinterTplPageState.delete-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-delete-clicked();
                     }
                 }
 
                 Rectangle {
                     horizontal-stretch: 1;
                 }
+
+                Button {
+                    text: "打印";
+                    small: true;
+                    variant: 2;
+                    enabled: PrinterTplPageState.print-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-print-clicked();
+                    }
+                }
+
+                // 竖直分割线隔离打印（模板操作）与返回（视图导航）。
+                Rectangle {
+                    width: 1px;
+                    height: 18px;
+                    background: Theme.border;
+                    accessible-role: none;
+                }
+
+                Button {
+                    text: "返回";
+                    small: true;
+                    variant: 2;
+                    enabled: PrinterTplPageState.back-enabled;
+                    clicked => {
+                        PrinterTplPageState.detail-back();
+                    }
+                }
             }
         }
 
-        PrinterDesignerPane {
+        // VIEW 只读提示条：位于设计器外层，不随设计器整体禁用变灰。
+        if PrinterTplPageState.readonly-hint-visible : Rectangle {
+            width: 100%;
+            height: 28px;
+            background: Theme.surface;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: 100%;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                x: 12px;
+                y: 0;
+                width: parent.width - 24px;
+                height: parent.height - 1px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "只读模式：点击工具栏「编辑」后可修改模板";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                }
+            }
+        }
+
+        // 可滚动设计器：小窗口下按设计器默认尺寸（1100×640）滚动，大窗口下填满视口
+        // （等价源 ScrollPane fitToWidth/fitToHeight 与内容最小尺寸）。
+        detail-flick := Flickable {
+            width: 100%;
             vertical-stretch: 1;
+            interactive: true;
+            content-width: max(self.width, Theme.designer-default-width);
+            content-height: max(self.height, Theme.designer-default-height);
+
+            PrinterDesignerPane {
+                width: detail-flick.content-width;
+                height: detail-flick.content-height;
+            }
         }
     }
 }
