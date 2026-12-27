@@ -103,9 +103,10 @@ export component RuleGenEscapeDialog inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
 
                     close-button := Button {
-                        text: "关闭";
+                        text: "✕";
+                        accessible-text: "关闭";
                         small: true;
-                        variant: 2;
+                        variant: 4;
                         clicked => {
                             RuleGenEscapeState.close();
                         }
@@ -199,7 +200,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
                         target-combo := SearchableComboBox {
                             width: 100%;
                             items: RuleGenEscapeState.target-items;
-                            text: RuleGenEscapeState.target-text;
+                            text <=> RuleGenEscapeState.target-text;
                             placeholder: "输入目标格式";
                             label: "目标格式";
                             query-changed(text) => {

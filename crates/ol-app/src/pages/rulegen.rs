@@ -12,14 +12,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::slice::from_ref;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
 use chrono::Local;
+use ol_core::error::AppError;
 use ol_core::javacompat::datetime::JavaTz;
 use ol_core::javacompat::regex::{JavaRegex, MatchSnapshot, replace_group_refs_snapshot};
-use ol_core::javacompat::str::{Utf16Str, java_is_blank, java_trim, split_java_lines};
-use ol_core::model::{OcrLabelField, OcrLabelTplRule};
+use ol_core::javacompat::str::{
+    Utf16Str, java_is_blank, java_is_whitespace, java_trim, split_java_lines,
+};
+use ol_core::model::{OcrLabelField, OcrLabelTpl, OcrLabelTplRule};
 use ol_core::qrtext::{
     escape_control_for_display, sanitize_qr_content, unescape_control_from_display,
 };
@@ -41,13 +46,20 @@ use ol_ocr::rulegen::{
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::app::{
-    AppWindow, ComboItem as SlintComboItem, RuleGenConfirmState, RuleGenEscapeState,
-    RuleGenMessageState, RuleGenQrInputState, RuleGenState, RuleGenTestState,
+    AppWindow, ComboItem as SlintComboItem, RuleGenChar, RuleGenConfirmState, RuleGenEscapeState,
+    RuleGenEscapeTemplate, RuleGenIgnoredRow, RuleGenLine, RuleGenMessageState, RuleGenOverlay,
+    RuleGenQrCard, RuleGenQrInputState, RuleGenResultRow, RuleGenSegmentRow, RuleGenState,
+    RuleGenTestInput, RuleGenTestResult, RuleGenTestState,
 };
 use crate::dialog::DialogLayer;
+use crate::nav::PageId;
 use crate::pages::StartupController;
-use crate::pages::label_tpl::{DetailDraft, DetailMode, LabelTplPage, apply_mode};
-use crate::shell::{close_top_dialog, open_layer};
+use crate::pages::label_tpl::{
+    DetailDraft, DetailMode, LabelTplPage, apply_mode, rulegen_apply_plan,
+};
+use crate::shell::{
+    close_top_dialog, open_image_preview, open_layer, with_cached_page, with_current_page,
+};
 use crate::toast::ToastKind;
 
 /// 工作台标题（与 Slint 弹窗标题一致；入口测试引用）。
@@ -373,6 +385,8 @@ pub struct RuleGenSession {
     pub cache_key: Option<RecognitionCacheKey>,
     /// 最近一次成功识别（两轨均成功时保留），供测试弹窗预填。
     pub recognition: Option<(Vec<OcrTextBlock>, Vec<WorkbenchQr>)>,
+    /// 最近一次成功的二维码识别结果（不依赖文字轨成败），供画布二维码叠层绘制。
+    pub qr_result: Option<Vec<WorkbenchQr>>,
     /// 当前 Tab：0 识别文本、1 二维码文本。
     pub tab: usize,
     /// 文字轨「忽略通配」拖选模式。
@@ -464,6 +478,7 @@ impl RuleGenSession {
             qr_error: None,
             cache_key: None,
             recognition: None,
+            qr_result: None,
             tab: 0,
             line_ignored_mode: false,
             qr_ignored_mode: false,
@@ -534,8 +549,7 @@ pub fn normalize_manual_qr_content(text: &str, sanitize: bool) -> Option<String>
 /// 形参 `text`：待清理文本。
 pub fn trim_visible_blank(text: &str) -> &str {
     let is_visible_blank = |ch: char| {
-        ol_core::javacompat::str::java_is_whitespace(ch)
-            && !matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
+        java_is_whitespace(ch) && !matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
     };
     let start = text
         .char_indices()
@@ -1773,7 +1787,7 @@ pub fn qr_hit_marks(
                 if expression.is_none_or(java_is_blank) {
                     return false;
                 }
-                extract_qr_test_value(expression, qr_master, std::slice::from_ref(content))
+                extract_qr_test_value(expression, qr_master, from_ref(content))
                     .is_some_and(|value| !java_is_blank(&value))
             })
         })
@@ -1782,13 +1796,8 @@ pub fn qr_hit_marks(
 
 /// 把回测原始结果转换为显示行（控制字符转义，空值留空）。
 ///
-/// 形参 `rows`：原始回测结果；
-/// 形参 `field_names`：字段编码到展示名映射。
-pub fn display_test_results(
-    rows: &[RawTestResultRow],
-    field_names: &BTreeMap<String, String>,
-) -> Vec<TestResultRow> {
-    let _ = field_names;
+/// 形参 `rows`：原始回测结果。
+pub fn display_test_results(rows: &[RawTestResultRow]) -> Vec<TestResultRow> {
     rows.iter()
         .map(|row| TestResultRow {
             field: row.field.clone(),
@@ -2228,7 +2237,7 @@ pub fn system_tz() -> JavaTz {
 pub fn open_input_from_draft(
     draft: &DetailDraft,
     mode: DetailMode,
-    source: Option<&ol_core::model::OcrLabelTpl>,
+    source: Option<&OcrLabelTpl>,
 ) -> Option<RuleGenOpenInput> {
     let image_path = match draft.pending_image.clone() {
         Some(path) => path,
@@ -2287,16 +2296,15 @@ pub fn open(controller: &Rc<StartupController>, page: &LabelTplPage, input: Rule
     open_layer(controller, DialogLayer::RuleGenWorkbench);
     let _ = window;
     start_recognition(controller, page);
+    request_workbench_focus(controller);
 }
 
 /// 进程级会话令牌序列。
-static SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 分配下一个非零会话令牌。
 fn next_token() -> u64 {
-    SESSION_SEQ
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        .wrapping_add(1)
+    SESSION_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
 }
 
 /// 加载参考图到会话（失败仅告警，不阻断文字工作台）。
@@ -2353,12 +2361,9 @@ pub fn start_recognition(controller: &Rc<StartupController>, page: &LabelTplPage
             let path = session.input.image_path.clone();
             let sanitize = session.input.sanitize;
             match controller.context.ocr_services.get() {
-                Some(services) => Some((
-                    token,
-                    path,
-                    sanitize,
-                    std::sync::Arc::clone(&services.pipeline),
-                )),
+                Some(services) => {
+                    Some((token, key, path, sanitize, Arc::clone(&services.pipeline)))
+                }
                 None => {
                     session.lines_loading = false;
                     session.qr_loading = false;
@@ -2370,27 +2375,50 @@ pub fn start_recognition(controller: &Rc<StartupController>, page: &LabelTplPage
         }
     };
     render_all(controller, page);
-    if let Some((token, path, sanitize, pipeline)) = task {
+    if let Some((token, key, path, sanitize, pipeline)) = task {
         controller.spawn_task(
             move || Ok(pipeline.recognize_for_workbench(&path, sanitize)),
             move |controller, result| {
-                deliver_recognition(controller, token, result);
+                deliver_recognition(controller, token, key, result);
             },
         );
     }
 }
 
-/// 递交识别结果：令牌不匹配时丢弃，按轨应用并写回缓存。
+/// 两轨均成功时返回可写入缓存的识别结果（任一侧失败不缓存）。
+///
+/// 形参 `result`：后台识别结果。
+pub fn cacheable_recognition(
+    result: &Result<WorkbenchRecognition, AppError>,
+) -> Option<(&Vec<OcrTextBlock>, &Vec<WorkbenchQr>)> {
+    match result {
+        Ok(WorkbenchRecognition {
+            blocks: Ok(blocks),
+            qr: Ok(qr),
+        }) => Some((blocks, qr)),
+        _ => None,
+    }
+}
+
+/// 递交识别结果：先按双轨成功写缓存（会话已关闭同样保留缓存，对齐源 worker），
+/// 再按令牌匹配把结果应用到当前会话。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `token`：会话令牌；
+/// 形参 `key`：本次识别的缓存键；
 /// 形参 `result`：后台识别结果。
 fn deliver_recognition(
     controller: &Rc<StartupController>,
     token: u64,
-    result: Result<WorkbenchRecognition, ol_core::error::AppError>,
+    key: Option<RecognitionCacheKey>,
+    result: Result<WorkbenchRecognition, AppError>,
 ) {
-    let delivered = crate::shell::with_current_page(controller, |page: &LabelTplPage| {
+    if let Some(key) = key
+        && let Some((blocks, qr)) = cacheable_recognition(&result)
+    {
+        cache_store(key, blocks.clone(), qr.clone());
+    }
+    let delivered = with_current_page(controller, |page: &LabelTplPage| {
         let mut session = page.rulegen.borrow_mut();
         let Some(session) = session.as_mut() else {
             return false;
@@ -2408,20 +2436,11 @@ fn deliver_recognition(
                 return true;
             }
         };
-        let blocks_ok = blocks.is_ok();
-        let qr_ok = qr.is_ok();
-        if blocks_ok
-            && qr_ok
-            && let (Ok(blocks), Ok(qr)) = (&blocks, &qr)
-            && let Some(key) = session.cache_key.clone()
-        {
-            cache_store(key, blocks.clone(), qr.clone());
-        }
         apply_recognition(session, blocks, qr);
         true
     });
     if delivered == Some(true) {
-        let _ = crate::shell::with_current_page(controller, |page: &LabelTplPage| {
+        let _ = with_current_page(controller, |page: &LabelTplPage| {
             render_all(controller, page);
         });
     }
@@ -2434,8 +2453,8 @@ fn deliver_recognition(
 /// 形参 `qr`：码轨结果。
 fn apply_recognition(
     session: &mut RuleGenSession,
-    blocks: Result<Vec<OcrTextBlock>, ol_core::error::AppError>,
-    qr: Result<Vec<WorkbenchQr>, ol_core::error::AppError>,
+    blocks: Result<Vec<OcrTextBlock>, AppError>,
+    qr: Result<Vec<WorkbenchQr>, AppError>,
 ) {
     session.lines_loading = false;
     session.qr_loading = false;
@@ -2458,9 +2477,11 @@ fn apply_recognition(
         Ok(qr) => {
             let contents: Vec<String> = qr.iter().map(|entry| entry.content.clone()).collect();
             session.model.load_qr_contents(&contents);
+            session.qr_result = Some(qr.clone());
             qr_ok = Some(qr);
         }
         Err(error) => {
+            session.qr_result = None;
             session.qr_error = Some(format!("二维码识别失败:{error}"));
         }
     }
@@ -2526,7 +2547,6 @@ pub fn request_close(controller: &Rc<StartupController>, page: &LabelTplPage) {
             if window_ok {
                 render_message(
                     controller,
-                    page,
                     ABANDON_TITLE,
                     &abandon_message(count),
                     "放弃",
@@ -2747,7 +2767,6 @@ fn build_test_state(session: &RuleGenSession, plan: &ConfirmPlan) -> TestDialogS
         &rules,
         ocr_master.as_deref(),
         qr_master.as_deref(),
-        &session.field_names,
     );
     state
 }
@@ -2757,14 +2776,12 @@ fn build_test_state(session: &RuleGenSession, plan: &ConfirmPlan) -> TestDialogS
 /// 形参 `state`：回测状态；
 /// 形参 `rules`：计划规则；
 /// 形参 `ocr_master`：识别主规则；
-/// 形参 `qr_master`：二维码主规则；
-/// 形参 `field_names`：字段展示名映射。
+/// 形参 `qr_master`：二维码主规则。
 fn refresh_test_state(
     state: &mut TestDialogState,
     rules: &[PlannedRule],
     ocr_master: Option<&str>,
     qr_master: Option<&str>,
-    field_names: &BTreeMap<String, String>,
 ) {
     let qr_contents: Vec<String> = state
         .qr_displays
@@ -2776,8 +2793,28 @@ fn refresh_test_state(
         qr_contents: qr_contents.clone(),
     };
     let raw = build_test_results(rules, &inputs, ocr_master, qr_master, system_tz());
-    state.results = display_test_results(&raw, field_names);
+    state.results = display_test_results(&raw);
     state.qr_hits = qr_hit_marks(rules, qr_master, &qr_contents);
+}
+
+/// 打开测试弹窗前的前置校验：返回确认计划，或在违规/无可试跑规则时给出提示类型与文案。
+///
+/// 形参 `session`：工作台会话。
+fn prepare_test_dialog_plan(session: &RuleGenSession) -> Result<ConfirmPlan, (ToastKind, String)> {
+    let violations = confirm_violations(&session.model);
+    if !violations.is_empty() {
+        return Err((ToastKind::Error, violation_message(&violations)));
+    }
+    let plan = build_confirm_plan(
+        &session.model,
+        &session.input.existing_rules,
+        &session.input.existing_ocr_master,
+        &session.input.existing_qr_master,
+    );
+    if plan.new_rules.is_empty() {
+        return Err((ToastKind::Info, RULEGEN_NO_TEST_RULES_INFO.to_owned()));
+    }
+    Ok(plan)
 }
 
 /// 打开测试弹窗（配置违规/无规则时留在工作台）。
@@ -2790,22 +2827,8 @@ pub fn open_test_dialog(controller: &Rc<StartupController>, page: &LabelTplPage)
         let Some(session) = session.as_mut() else {
             return;
         };
-        if session.input.view_only {
-            // 查看模式仅保留「测试」入口：只读回测同样允许。
-        }
-        let violations = confirm_violations(&session.model);
-        if !violations.is_empty() {
-            Err((ToastKind::Error, violation_message(&violations)))
-        } else {
-            let plan = build_confirm_plan(
-                &session.model,
-                &session.input.existing_rules,
-                &session.input.existing_ocr_master,
-                &session.input.existing_qr_master,
-            );
-            if plan.new_rules.is_empty() {
-                Err((ToastKind::Info, RULEGEN_NO_TEST_RULES_INFO.to_owned()))
-            } else {
+        match prepare_test_dialog_plan(session) {
+            Ok(plan) => {
                 let state = build_test_state(session, &plan);
                 let has_ocr_track = plan
                     .new_rules
@@ -2824,6 +2847,7 @@ pub fn open_test_dialog(controller: &Rc<StartupController>, page: &LabelTplPage)
                 session.sub_dialog = SubDialog::Test;
                 Ok(())
             }
+            Err(error) => Err(error),
         }
     };
     match prepared {
@@ -2876,7 +2900,7 @@ pub fn open_escape_dialog(controller: &Rc<StartupController>, page: &LabelTplPag
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例。
 pub fn apply_escape_dialog(controller: &Rc<StartupController>, page: &LabelTplPage) {
-    let (outcome, feedback, identity) = {
+    let feedback = {
         let mut session = page.rulegen.borrow_mut();
         let Some(session) = session.as_mut() else {
             return;
@@ -2911,12 +2935,31 @@ pub fn apply_escape_dialog(controller: &Rc<StartupController>, page: &LabelTplPa
         let feedback = escape_feedback(outcome.as_ref());
         session.escape = None;
         session.sub_dialog = SubDialog::None;
-        (outcome.is_some(), feedback, state.target_identity)
+        feedback
     };
-    let _ = identity;
     render_all(controller, page);
     controller.toast(ToastKind::Success, feedback);
-    let _ = outcome;
+}
+
+/// 打开确认配置结果弹窗前的前置校验：返回确认计划，或无标记/违规时给出提示类型与文案。
+///
+/// 形参 `session`：工作台会话。
+fn prepare_confirm_result_plan(
+    session: &RuleGenSession,
+) -> Result<ConfirmPlan, (ToastKind, String)> {
+    if session.model.segment_count() == 0 {
+        return Err((ToastKind::Info, RULEGEN_NO_MARKS_INFO.to_owned()));
+    }
+    let violations = confirm_violations(&session.model);
+    if !violations.is_empty() {
+        return Err((ToastKind::Error, violation_message(&violations)));
+    }
+    Ok(build_confirm_plan(
+        &session.model,
+        &session.input.existing_rules,
+        &session.input.existing_ocr_master,
+        &session.input.existing_qr_master,
+    ))
 }
 
 /// 打开确认配置结果弹窗（配置违规/无标记时留在工作台）。
@@ -2929,19 +2972,8 @@ pub fn open_confirm_result(controller: &Rc<StartupController>, page: &LabelTplPa
         let Some(session) = session.as_mut() else {
             return;
         };
-        if session.model.segment_count() == 0 {
-            Err((ToastKind::Info, RULEGEN_NO_MARKS_INFO.to_owned()))
-        } else {
-            let violations = confirm_violations(&session.model);
-            if !violations.is_empty() {
-                Err((ToastKind::Error, violation_message(&violations)))
-            } else {
-                let plan = build_confirm_plan(
-                    &session.model,
-                    &session.input.existing_rules,
-                    &session.input.existing_ocr_master,
-                    &session.input.existing_qr_master,
-                );
+        match prepare_confirm_result_plan(session) {
+            Ok(plan) => {
                 let state = confirm_result_state(
                     &plan,
                     &session.field_names,
@@ -2952,6 +2984,7 @@ pub fn open_confirm_result(controller: &Rc<StartupController>, page: &LabelTplPa
                 session.sub_dialog = SubDialog::ConfirmResult;
                 Ok(())
             }
+            Err(error) => Err(error),
         }
     };
     match prepared {
@@ -2984,7 +3017,7 @@ pub fn apply_confirm_result(controller: &Rc<StartupController>, page: &LabelTplP
     match prepared {
         Err(errors) => controller.toast(ToastKind::Error, confirm_apply_error(&errors)),
         Ok((plan, baseline)) => {
-            let applied = crate::pages::label_tpl::rulegen_apply_plan(controller, &baseline, &plan);
+            let applied = rulegen_apply_plan(controller, &baseline, &plan);
             if applied {
                 close_now(controller, page);
             }
@@ -3021,7 +3054,6 @@ pub fn request_delete_qr(controller: &Rc<StartupController>, page: &LabelTplPage
         }
         render_message(
             controller,
-            page,
             QR_DELETE_TITLE,
             QR_DELETE_MESSAGE,
             "删除",
@@ -3093,6 +3125,50 @@ pub fn line_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32
     render_drag(controller, page);
 }
 
+/// 提交行轨拖选区间：忽略模式注册忽略区间，否则注册段。返回是否至少写入一项。
+///
+/// 形参 `model`：工作台模型；
+/// 形参 `ranges`：按行序排列的 `(行索引, 起始偏移, 结束偏移)`；
+/// 形参 `ignored_mode`：是否「忽略通配」模式。
+fn commit_line_release_ranges(
+    model: &mut WorkbenchModel,
+    ranges: &[(usize, usize, usize)],
+    ignored_mode: bool,
+) -> bool {
+    let mut changed = false;
+    for &(line, start, end) in ranges {
+        let applied = if ignored_mode {
+            model.register_ignored_range(line, start, end)
+        } else {
+            model.add_segment_range(line, start, end)
+        };
+        changed |= applied;
+    }
+    changed
+}
+
+/// 提交码轨拖选区间：忽略模式注册忽略区间，否则注册码段。返回是否写入。
+///
+/// 形参 `model`：工作台模型；
+/// 形参 `start`：起始偏移；
+/// 形参 `end`：结束偏移（需大于起始）；
+/// 形参 `ignored_mode`：是否「忽略通配」模式。
+fn commit_qr_release_range(
+    model: &mut WorkbenchModel,
+    start: usize,
+    end: usize,
+    ignored_mode: bool,
+) -> bool {
+    if end <= start {
+        return false;
+    }
+    if ignored_mode {
+        model.register_qr_ignored_range(start, end)
+    } else {
+        model.add_qr_segment(start, end)
+    }
+}
+
 /// 行轨拖选释放：按忽略模式分派注册区间并重建。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -3122,20 +3198,14 @@ pub fn line_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: 
             .collect();
         let current_text = texts.get(current_line).cloned().unwrap_or_default();
         let current_offset = offset_at_x(&current_text, x);
-        let ignored_mode = session.line_ignored_mode;
-        for (line, start, end) in cross_line_ranges(
+        let ranges = cross_line_ranges(
             &texts,
             drag.anchor_line,
             drag.anchor_offset,
             current_line,
             current_offset,
-        ) {
-            if ignored_mode {
-                session.model.register_ignored_range(line, start, end);
-            } else {
-                session.model.add_segment_range(line, start, end);
-            }
-        }
+        );
+        commit_line_release_ranges(&mut session.model, &ranges, session.line_ignored_mode);
     }
     render_all(controller, page);
 }
@@ -3216,13 +3286,7 @@ pub fn qr_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: f3
         let current_offset = offset_at_x(&content, x);
         let start = drag.anchor_offset.min(current_offset);
         let end = drag.anchor_offset.max(current_offset);
-        if end > start {
-            if session.qr_ignored_mode {
-                session.model.register_qr_ignored_range(start, end);
-            } else {
-                session.model.add_qr_segment(start, end);
-            }
-        }
+        commit_qr_release_range(&mut session.model, start, end, session.qr_ignored_mode);
     }
     render_all(controller, page);
 }
@@ -3280,6 +3344,23 @@ pub fn clear_line_marks(controller: &Rc<StartupController>, page: &LabelTplPage)
     render_all(controller, page);
 }
 
+/// 切换文字轨「忽略未标」批量标记：无记录时批量标记并记录行索引，再次点击恢复记录行。
+///
+/// 形参 `model`：工作台模型；
+/// 形参 `tracked`：本次批量标记的行索引集合（空 = 未应用）。
+/// 返回是否发生变更。
+fn toggle_line_unmarked_marks(model: &mut WorkbenchModel, tracked: &mut Vec<usize>) -> bool {
+    if tracked.is_empty() {
+        let marked = model.mark_unmarked_lines_as_ignored();
+        *tracked = marked.clone();
+        !marked.is_empty()
+    } else {
+        let lines = std::mem::take(tracked);
+        model.remove_ignored_ranges_of_lines(&lines);
+        true
+    }
+}
+
 /// 切换文字轨「忽略未标」批量标记。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -3290,15 +3371,7 @@ pub fn toggle_line_ignore_unmarked(controller: &Rc<StartupController>, page: &La
         let Some(session) = session.as_mut() else {
             return;
         };
-        if session.line_ignore_unmarked_lines.is_empty() {
-            let marked = session.model.mark_unmarked_lines_as_ignored();
-            session.line_ignore_unmarked_lines = marked.clone();
-            !marked.is_empty()
-        } else {
-            let lines = std::mem::take(&mut session.line_ignore_unmarked_lines);
-            session.model.remove_ignored_ranges_of_lines(&lines);
-            true
-        }
+        toggle_line_unmarked_marks(&mut session.model, &mut session.line_ignore_unmarked_lines)
     };
     if changed {
         render_all(controller, page);
@@ -3322,6 +3395,26 @@ pub fn clear_qr_marks(controller: &Rc<StartupController>, page: &LabelTplPage) {
     render_all(controller, page);
 }
 
+/// 切换选中码「忽略未标」批量标记：未应用时批量标记并记录区间，再次点击移除记录区间。
+///
+/// 形参 `model`：工作台模型；
+/// 形参 `tracked`：本次批量新增的忽略区间（`None` = 未应用）。
+/// 返回是否发生变更。
+fn toggle_qr_unmarked_marks(
+    model: &mut WorkbenchModel,
+    tracked: &mut Option<Vec<FoldedRange>>,
+) -> bool {
+    if let Some(ranges) = tracked.take() {
+        model.remove_qr_ignored_ranges_contained_in(&ranges);
+        true
+    } else {
+        let added = model.mark_qr_unmarked_as_ignored();
+        let non_empty = !added.is_empty();
+        *tracked = non_empty.then_some(added);
+        non_empty
+    }
+}
+
 /// 切换选中码「忽略未标」批量标记。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -3332,16 +3425,7 @@ pub fn toggle_qr_ignore_unmarked(controller: &Rc<StartupController>, page: &Labe
         let Some(session) = session.as_mut() else {
             return;
         };
-        if session.qr_ignore_unmarked_ranges.is_some() {
-            let ranges = session.qr_ignore_unmarked_ranges.take().unwrap_or_default();
-            session.model.remove_qr_ignored_ranges_contained_in(&ranges);
-            true
-        } else {
-            let added = session.model.mark_qr_unmarked_as_ignored();
-            let non_empty = !added.is_empty();
-            session.qr_ignore_unmarked_ranges = non_empty.then_some(added);
-            non_empty
-        }
+        toggle_qr_unmarked_marks(&mut session.model, &mut session.qr_ignore_unmarked_ranges)
     };
     if changed {
         render_all(controller, page);
@@ -3388,6 +3472,7 @@ fn render_selection(controller: &Rc<StartupController>, page: &LabelTplPage) {
             .map_or(-1, |identity| i32::try_from(identity).unwrap_or(i32::MAX)),
     );
     state.set_lines(ModelRc::new(VecModel::from(build_lines(session))));
+    state.set_qr_cards(ModelRc::new(VecModel::from(build_qr_cards(session))));
 }
 
 /// 双击色块取消段（行/码共用）。
@@ -3635,36 +3720,28 @@ pub fn master_blur(
     track: usize,
     text: &str,
 ) {
-    let mut warned = false;
-    {
-        let mut session = page.rulegen.borrow_mut();
-        let Some(session) = session.as_mut() else {
-            return;
-        };
-        if track == 1 {
-            let committed = session.model.compose_qr_master_rule();
-            let warned_on_commit = std::mem::take(&mut session.qr_warned_on_commit);
-            if should_warn_ref_mismatch_on_focus_lost(Some(text), &committed, warned_on_commit) {
-                if let Some(message) = format_ref_mismatch_warning(
-                    "二维码",
-                    &session.model.qr_ref_mismatch(&committed),
-                ) {
-                    controller.toast(ToastKind::Warning, message);
-                }
-                warned = true;
-            }
-        } else {
-            let committed = session.model.compose_ocr_master_rule();
-            let warned_on_commit = std::mem::take(&mut session.ocr_warned_on_commit);
-            if should_warn_ref_mismatch_on_focus_lost(Some(text), &committed, warned_on_commit) {
-                if let Some(message) = format_ocr_ref_mismatch_warning(&session.model, &committed) {
-                    controller.toast(ToastKind::Warning, message);
-                }
-                warned = true;
-            }
+    let mut session = page.rulegen.borrow_mut();
+    let Some(session) = session.as_mut() else {
+        return;
+    };
+    if track == 1 {
+        let committed = session.model.compose_qr_master_rule();
+        let warned_on_commit = std::mem::take(&mut session.qr_warned_on_commit);
+        if should_warn_ref_mismatch_on_focus_lost(Some(text), &committed, warned_on_commit)
+            && let Some(message) =
+                format_ref_mismatch_warning("二维码", &session.model.qr_ref_mismatch(&committed))
+        {
+            controller.toast(ToastKind::Warning, message);
+        }
+    } else {
+        let committed = session.model.compose_ocr_master_rule();
+        let warned_on_commit = std::mem::take(&mut session.ocr_warned_on_commit);
+        if should_warn_ref_mismatch_on_focus_lost(Some(text), &committed, warned_on_commit)
+            && let Some(message) = format_ocr_ref_mismatch_warning(&session.model, &committed)
+        {
+            controller.toast(ToastKind::Warning, message);
         }
     }
-    let _ = warned;
 }
 
 /// 恢复主规则到自动合成（清手改锁，不清段）。
@@ -3902,27 +3979,21 @@ pub fn confirm_master_restore(
 /// 形参 `window`：主窗口实例。
 pub fn reset_window_state(window: &AppWindow) {
     let state = window.global::<RuleGenState>();
-    state.set_lines(ModelRc::new(VecModel::from(
-        Vec::<crate::app::RuleGenLine>::new(),
-    )));
-    state.set_line_segments(ModelRc::new(VecModel::from(Vec::<
-        crate::app::RuleGenSegmentRow,
-    >::new())));
-    state.set_line_ignored(ModelRc::new(VecModel::from(Vec::<
-        crate::app::RuleGenIgnoredRow,
-    >::new())));
-    state.set_qr_cards(ModelRc::new(VecModel::from(
-        Vec::<crate::app::RuleGenQrCard>::new(),
-    )));
-    state.set_qr_segments(ModelRc::new(VecModel::from(Vec::<
-        crate::app::RuleGenSegmentRow,
-    >::new())));
-    state.set_qr_ignored(ModelRc::new(VecModel::from(Vec::<
-        crate::app::RuleGenIgnoredRow,
-    >::new())));
-    state.set_overlays(ModelRc::new(VecModel::from(Vec::<
-        crate::app::RuleGenOverlay,
-    >::new())));
+    state.set_lines(ModelRc::new(VecModel::from(Vec::<RuleGenLine>::new())));
+    state.set_line_segments(ModelRc::new(
+        VecModel::from(Vec::<RuleGenSegmentRow>::new()),
+    ));
+    state.set_line_ignored(ModelRc::new(
+        VecModel::from(Vec::<RuleGenIgnoredRow>::new()),
+    ));
+    state.set_qr_cards(ModelRc::new(VecModel::from(Vec::<RuleGenQrCard>::new())));
+    state.set_qr_segments(ModelRc::new(
+        VecModel::from(Vec::<RuleGenSegmentRow>::new()),
+    ));
+    state.set_qr_ignored(ModelRc::new(
+        VecModel::from(Vec::<RuleGenIgnoredRow>::new()),
+    ));
+    state.set_overlays(ModelRc::new(VecModel::from(Vec::<RuleGenOverlay>::new())));
     state.set_image(Image::default());
     state.set_sub_dialog(0);
     state.set_lines_loading(false);
@@ -3940,6 +4011,8 @@ pub fn reset_window_state(window: &AppWindow) {
     state.set_qr_ignored_mode(false);
     state.set_line_ignore_unmarked(false);
     state.set_qr_ignore_unmarked(false);
+    state.set_master_sync_seq(0);
+    state.set_focus_seq(0);
 }
 
 /// 重置工作台界面全局状态（会话结束/登出）。
@@ -3952,6 +4025,62 @@ pub fn reset_state(controller: &StartupController) {
 }
 
 // ===== Slint 渲染 =====
+
+/// 判断主规则显示值是否变化：返回 `(文字轨变化, 码轨变化)`。
+///
+/// 形参 `current_ocr`：界面当前文字轨显示值；
+/// 形参 `current_qr`：界面当前码轨显示值；
+/// 形参 `next_ocr`：模型最新文字轨显示值；
+/// 形参 `next_qr`：模型最新码轨显示值。
+pub fn master_display_changed(
+    current_ocr: &str,
+    current_qr: &str,
+    next_ocr: &str,
+    next_qr: &str,
+) -> (bool, bool) {
+    (current_ocr != next_ocr, current_qr != next_qr)
+}
+
+/// 写入双主规则显示值；仅在显示值变化时递增 `master-sync-seq`。
+///
+/// 只在变化时递增，保证用户在输入框内未提交的草稿不会被普通重绘覆盖，而提交/恢复
+/// 等导致模型显示值变化的路径即使输入框仍持焦也会强制回写草稿。
+///
+/// 形参 `state`：工作台 Slint 全局状态；
+/// 形参 `ocr`：模型最新文字轨显示值；
+/// 形参 `qr`：模型最新码轨显示值。
+fn publish_master_displays(state: &RuleGenState, ocr: String, qr: String) {
+    let current_ocr = state.get_ocr_master_display();
+    let current_qr = state.get_qr_master_display();
+    let (ocr_changed, qr_changed) = master_display_changed(&current_ocr, &current_qr, &ocr, &qr);
+    if ocr_changed {
+        state.set_ocr_master_display(ocr.into());
+    }
+    if qr_changed {
+        state.set_qr_master_display(qr.into());
+    }
+    if ocr_changed || qr_changed {
+        state.set_master_sync_seq(state.get_master_sync_seq().wrapping_add(1));
+    }
+}
+
+/// 请求把焦点送回工作台默认按钮（打开或二级弹窗关闭后由 `focus-seq` 响应）。
+///
+/// 形参 `controller`：启动流控制器。
+fn request_workbench_focus(controller: &Rc<StartupController>) {
+    if let Some(window) = controller.window.upgrade() {
+        let state = window.global::<RuleGenState>();
+        state.set_focus_seq(state.get_focus_seq().wrapping_add(1));
+    }
+}
+
+/// 二级弹窗从展开切回无（关闭）时是否应归还工作台焦点。
+///
+/// 形参 `previous`：变更前的二级弹窗下标；
+/// 形参 `next`：变更后的二级弹窗下标。
+pub fn should_restore_workbench_focus(previous: i32, next: i32) -> bool {
+    previous != 0 && next == 0
+}
 
 /// 渲染全部工作台界面状态（主区 + 二级弹窗 + 拖选预览）。
 ///
@@ -3978,8 +4107,11 @@ pub fn render_all(controller: &Rc<StartupController>, page: &LabelTplPage) {
         state.set_line_ignore_unmarked(!session.line_ignore_unmarked_lines.is_empty());
         state.set_qr_ignore_unmarked(session.qr_ignore_unmarked_ranges.is_some());
         state.set_anchor_mode(session.model.is_ocr_anchor_mode());
-        state.set_ocr_master_display(session.model.compose_ocr_master_rule().into());
-        state.set_qr_master_display(session.model.compose_qr_master_rule().into());
+        publish_master_displays(
+            &state,
+            session.model.compose_ocr_master_rule(),
+            session.model.compose_qr_master_rule(),
+        );
         state.set_qr_ambiguity(qr_ambiguity_text(&session.model).into());
         state.set_empty_lines_hint(RULEGEN_EMPTY_LINES_HINT.into());
         state.set_image(session.image.clone().unwrap_or_default());
@@ -4038,8 +4170,11 @@ pub fn render_state(controller: &Rc<StartupController>, page: &LabelTplPage) {
         state.set_line_ignore_unmarked(!session.line_ignore_unmarked_lines.is_empty());
         state.set_qr_ignore_unmarked(session.qr_ignore_unmarked_ranges.is_some());
         state.set_anchor_mode(session.model.is_ocr_anchor_mode());
-        state.set_ocr_master_display(session.model.compose_ocr_master_rule().into());
-        state.set_qr_master_display(session.model.compose_qr_master_rule().into());
+        publish_master_displays(
+            &state,
+            session.model.compose_ocr_master_rule(),
+            session.model.compose_qr_master_rule(),
+        );
         state.set_qr_ambiguity(qr_ambiguity_text(&session.model).into());
     }
     render_sub_dialog_and_kind(controller, page);
@@ -4090,7 +4225,12 @@ fn render_sub_dialog_and_kind(controller: &Rc<StartupController>, page: &LabelTp
     };
     render_sub_dialog(controller, page);
     if let Some(window) = controller.window.upgrade() {
-        window.global::<RuleGenState>().set_sub_dialog(index);
+        let state = window.global::<RuleGenState>();
+        let previous = state.get_sub_dialog();
+        state.set_sub_dialog(index);
+        if should_restore_workbench_focus(previous, index) {
+            request_workbench_focus(controller);
+        }
     }
 }
 
@@ -4127,7 +4267,7 @@ fn render_escape_data_only(controller: &Rc<StartupController>, page: &LabelTplPa
     let Some(session) = session.as_ref() else {
         return;
     };
-    render_escape_data(&window, session);
+    render_escape_values(&window, session);
 }
 
 /// 渲染回测弹窗数据。
@@ -4137,12 +4277,12 @@ fn render_escape_data_only(controller: &Rc<StartupController>, page: &LabelTplPa
 fn render_test_data(window: &AppWindow, session: &RuleGenSession) {
     let state = window.global::<RuleGenTestState>();
     state.set_ocr_text(session.test.ocr_text.clone().into());
-    let inputs: Vec<crate::app::RuleGenTestInput> = session
+    let inputs: Vec<RuleGenTestInput> = session
         .test
         .qr_displays
         .iter()
         .enumerate()
-        .map(|(index, text)| crate::app::RuleGenTestInput {
+        .map(|(index, text)| RuleGenTestInput {
             index: index as i32,
             text: text.clone().into(),
         })
@@ -4159,11 +4299,11 @@ fn render_test_results_data(window: &AppWindow, session: &RuleGenSession) {
     let state = window.global::<RuleGenTestState>();
     let hits: Vec<bool> = session.test.qr_hits.clone();
     state.set_qr_hits(ModelRc::new(VecModel::from(hits)));
-    let results: Vec<crate::app::RuleGenTestResult> = session
+    let results: Vec<RuleGenTestResult> = session
         .test
         .results
         .iter()
-        .map(|row| crate::app::RuleGenTestResult {
+        .map(|row| RuleGenTestResult {
             field: row.field.clone().into(),
             ocr_value: row.ocr_value.clone().into(),
             qr_value: row.qr_value.clone().into(),
@@ -4172,23 +4312,32 @@ fn render_test_results_data(window: &AppWindow, session: &RuleGenSession) {
     state.set_results(ModelRc::new(VecModel::from(results)));
 }
 
-/// 渲染格式转换模板弹窗数据。
+/// 渲染格式转换模板弹窗数据（模板列表仅在打开弹窗/全量渲染时重建）。
 ///
 /// 形参 `window`：主窗口实例；
 /// 形参 `session`：工作台会话。
 fn render_escape_data(window: &AppWindow, session: &RuleGenSession) {
-    let Some(state_data) = session.escape.as_ref() else {
-        return;
-    };
     let state = window.global::<RuleGenEscapeState>();
-    let templates: Vec<crate::app::RuleGenEscapeTemplate> = ESCAPE_TEMPLATES
+    let templates: Vec<RuleGenEscapeTemplate> = ESCAPE_TEMPLATES
         .iter()
-        .map(|template| crate::app::RuleGenEscapeTemplate {
+        .map(|template| RuleGenEscapeTemplate {
             name: template.name.into(),
             hint: template.hint.into(),
         })
         .collect();
     state.set_templates(ModelRc::new(VecModel::from(templates)));
+    render_escape_values(window, session);
+}
+
+/// 刷新格式转换模板弹窗的取值类状态（不重建模板列表模型，保留勾选/下拉组件与焦点）。
+///
+/// 形参 `window`：主窗口实例；
+/// 形参 `session`：工作台会话。
+fn render_escape_values(window: &AppWindow, session: &RuleGenSession) {
+    let Some(state_data) = session.escape.as_ref() else {
+        return;
+    };
+    let state = window.global::<RuleGenEscapeState>();
     let checks: Vec<bool> = state_data.checked.clone();
     state.set_checked(ModelRc::new(VecModel::from(checks)));
     let sources: Vec<SlintComboItem> = state_data
@@ -4223,10 +4372,10 @@ fn render_confirm_data(window: &AppWindow, session: &RuleGenSession) {
         return;
     };
     let state = window.global::<RuleGenConfirmState>();
-    let rows: Vec<crate::app::RuleGenResultRow> = state_data
+    let rows: Vec<RuleGenResultRow> = state_data
         .entries
         .iter()
-        .map(|entry| crate::app::RuleGenResultRow {
+        .map(|entry| RuleGenResultRow {
             field: entry.planned.target_field.clone().into(),
             ocr_text: entry.ocr_text.clone().into(),
             escape_text: entry.escape_text.clone().into(),
@@ -4296,7 +4445,6 @@ pub fn qr_input_edited(controller: &Rc<StartupController>, page: &LabelTplPage, 
 /// 渲染工作台重试/错误等轻量消息层。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `page`：标签模板页实例；
 /// 形参 `title`：标题；
 /// 形参 `message`：正文；
 /// 形参 `accept_text`：确认按钮文案；
@@ -4304,14 +4452,12 @@ pub fn qr_input_edited(controller: &Rc<StartupController>, page: &LabelTplPage, 
 /// 形参 `danger`：是否危险确认。
 pub fn render_message(
     controller: &Rc<StartupController>,
-    page: &LabelTplPage,
     title: &str,
     message: &str,
     accept_text: &str,
     banner: &str,
     danger: bool,
 ) {
-    let _ = page;
     let Some(window) = controller.window.upgrade() else {
         return;
     };
@@ -4352,7 +4498,7 @@ fn sub_dialog_index(dialog: &SubDialog) -> i32 {
 /// 构造行轨字符与段模型（含选择/忽略/拖选预览样式）。
 ///
 /// 形参 `session`：工作台会话。
-fn build_lines(session: &RuleGenSession) -> Vec<crate::app::RuleGenLine> {
+fn build_lines(session: &RuleGenSession) -> Vec<RuleGenLine> {
     let snapshot = session.model.snapshot();
     snapshot
         .lines
@@ -4371,7 +4517,7 @@ fn build_lines(session: &RuleGenSession) -> Vec<crate::app::RuleGenLine> {
                 paint_range(&mut styles, range.start, range.end, 2);
             }
             let chars = build_chars(&line.text, &styles);
-            crate::app::RuleGenLine {
+            RuleGenLine {
                 index: line.index as i32,
                 text: line.text.clone().into(),
                 chars: ModelRc::new(VecModel::from(chars)),
@@ -4390,12 +4536,12 @@ fn build_lines(session: &RuleGenSession) -> Vec<crate::app::RuleGenLine> {
 ///
 /// 形参 `text`：行文本；
 /// 形参 `styles`：按 UTF-16 码元对齐的样式（0 普通、1 段、2 忽略、3 选中段）。
-fn build_chars(text: &str, styles: &[i32]) -> Vec<crate::app::RuleGenChar> {
+fn build_chars(text: &str, styles: &[i32]) -> Vec<RuleGenChar> {
     let mut chars = Vec::new();
     let mut offset = 0usize;
     for ch in text.chars() {
         let style = styles.get(offset).copied().unwrap_or(0);
-        chars.push(crate::app::RuleGenChar {
+        chars.push(RuleGenChar {
             ch: ch.to_string().into(),
             width: char_cell_width(ch),
             style,
@@ -4425,10 +4571,7 @@ fn paint_range(styles: &mut [i32], start: usize, end: usize, style: i32) {
 ///
 /// 形参 `session`：工作台会话；
 /// 形参 `source`：段来源轨。
-fn build_segment_rows(
-    session: &RuleGenSession,
-    source: SegSource,
-) -> Vec<crate::app::RuleGenSegmentRow> {
+fn build_segment_rows(session: &RuleGenSession, source: SegSource) -> Vec<RuleGenSegmentRow> {
     let segments: Vec<&SegmentEntry> = match source {
         SegSource::Line => session.model.all_line_segments(),
         SegSource::Qr => session.model.qr_segments().iter().collect(),
@@ -4445,8 +4588,8 @@ fn build_segment_rows(
             let field_label = segment
                 .field()
                 .map(|code| field_name(&session.field_names, code))
-                .unwrap_or_else(|| "选择目标字段".to_owned());
-            crate::app::RuleGenSegmentRow {
+                .unwrap_or_else(|| "选目标字段".to_owned());
+            RuleGenSegmentRow {
                 source: if source == SegSource::Qr { 1 } else { 0 },
                 identity: segment.identity() as i32,
                 line: if source == SegSource::Qr {
@@ -4474,22 +4617,19 @@ fn build_segment_rows(
 ///
 /// 形参 `session`：工作台会话；
 /// 形参 `source`：段来源轨。
-fn build_ignored_rows(
-    session: &RuleGenSession,
-    source: SegSource,
-) -> Vec<crate::app::RuleGenIgnoredRow> {
+fn build_ignored_rows(session: &RuleGenSession, source: SegSource) -> Vec<RuleGenIgnoredRow> {
     let mut rows = Vec::new();
     match source {
         SegSource::Line => {
             for line in session.model.snapshot().lines {
                 for range in line.ignored_ranges {
                     let text = Utf16Str::from_str(&line.text).slice(range.start, range.end);
-                    rows.push(crate::app::RuleGenIgnoredRow {
+                    rows.push(RuleGenIgnoredRow {
                         source: 0,
                         line: line.index as i32,
                         start: range.start as i32,
                         end: range.end as i32,
-                        text: SegmentEntry::truncate_display(&text).into(),
+                        text: text.into(),
                     });
                 }
             }
@@ -4500,12 +4640,12 @@ fn build_ignored_rows(
             ranges.sort_by_key(|range| range.start);
             for range in ranges {
                 let text = Utf16Str::from_str(&content).slice(range.start, range.end);
-                rows.push(crate::app::RuleGenIgnoredRow {
+                rows.push(RuleGenIgnoredRow {
                     source: 1,
                     line: -1,
                     start: range.start as i32,
                     end: range.end as i32,
-                    text: SegmentEntry::truncate_display(&text).into(),
+                    text: text.into(),
                 });
             }
         }
@@ -4516,7 +4656,7 @@ fn build_ignored_rows(
 /// 构造二维码卡片模型（仅选中卡渲染段标记样式）。
 ///
 /// 形参 `session`：工作台会话。
-fn build_qr_cards(session: &RuleGenSession) -> Vec<crate::app::RuleGenQrCard> {
+fn build_qr_cards(session: &RuleGenSession) -> Vec<RuleGenQrCard> {
     let selected = session.model.selected_qr_index();
     session
         .model
@@ -4539,7 +4679,7 @@ fn build_qr_cards(session: &RuleGenSession) -> Vec<crate::app::RuleGenQrCard> {
                     paint_range(&mut styles, range.start, range.end, 2);
                 }
             }
-            crate::app::RuleGenQrCard {
+            RuleGenQrCard {
                 index: index as i32,
                 content: content.into(),
                 chars: ModelRc::new(VecModel::from(build_chars(content, &styles))),
@@ -4572,13 +4712,13 @@ fn build_field_items(
 /// 构造图片叠层矩形（行框/段/忽略/二维码标记，像素坐标）。
 ///
 /// 形参 `session`：工作台会话。
-fn build_overlays(session: &RuleGenSession) -> Vec<crate::app::RuleGenOverlay> {
+fn build_overlays(session: &RuleGenSession) -> Vec<RuleGenOverlay> {
     let mut overlays = Vec::new();
     for line in session.model.snapshot().lines {
         let Some(bounds) = line.bounds else {
             continue;
         };
-        overlays.push(crate::app::RuleGenOverlay {
+        overlays.push(RuleGenOverlay {
             x: bounds.x,
             y: bounds.y,
             width: bounds.width,
@@ -4591,7 +4731,7 @@ fn build_overlays(session: &RuleGenSession) -> Vec<crate::app::RuleGenOverlay> {
         let unit_width = bounds.width / unit_len;
         for segment in &line.segments {
             let selected = session.selected_segment == Some(segment.identity());
-            overlays.push(crate::app::RuleGenOverlay {
+            overlays.push(RuleGenOverlay {
                 x: bounds.x + segment.start() as f32 * unit_width,
                 y: bounds.y,
                 width: (segment.end() - segment.start()) as f32 * unit_width,
@@ -4602,7 +4742,7 @@ fn build_overlays(session: &RuleGenSession) -> Vec<crate::app::RuleGenOverlay> {
             });
         }
         for range in &line.ignored_ranges {
-            overlays.push(crate::app::RuleGenOverlay {
+            overlays.push(RuleGenOverlay {
                 x: bounds.x + range.start as f32 * unit_width,
                 y: bounds.y,
                 width: range.len() as f32 * unit_width,
@@ -4613,12 +4753,12 @@ fn build_overlays(session: &RuleGenSession) -> Vec<crate::app::RuleGenOverlay> {
             });
         }
     }
-    if let Some((_, qr)) = &session.recognition {
+    if let Some(qr) = &session.qr_result {
         for (index, entry) in qr.iter().enumerate() {
             let Some(bbox) = &entry.bbox else {
                 continue;
             };
-            overlays.push(crate::app::RuleGenOverlay {
+            overlays.push(RuleGenOverlay {
                 x: bbox.left as f32,
                 y: bbox.top as f32,
                 width: bbox.width as f32,
@@ -4680,7 +4820,7 @@ pub fn bind(controller: &Rc<StartupController>) {
             })
             .flatten();
             if let Some(path) = path {
-                crate::shell::open_image_preview(&controller, &path);
+                open_image_preview(&controller, &path);
             }
         });
     }
@@ -5077,7 +5217,7 @@ fn with_page<R>(
     controller: &Rc<StartupController>,
     f: impl FnOnce(&LabelTplPage) -> R,
 ) -> Option<R> {
-    crate::shell::with_cached_page(controller, crate::nav::PageId::OcrLabelTpl, f)
+    with_cached_page(controller, PageId::OcrLabelTpl, f)
 }
 
 /// 在标签模板页缓存上执行无返回闭包（忽略页面未缓存）。
@@ -5133,7 +5273,6 @@ pub fn test_run(controller: &Rc<StartupController>, page: &LabelTplPage) {
             &session.test_rules,
             session.test_ocr_master.as_deref(),
             session.test_qr_master.as_deref(),
-            &session.field_names,
         );
     }
     render_test_data_only(controller, page);
@@ -5154,6 +5293,21 @@ fn render_test_data_only(controller: &Rc<StartupController>, page: &LabelTplPage
     render_test_results_data(&window, session);
 }
 
+/// 按图片像素坐标命中所属行与段，返回命中段的身份（无段命中返回 `None`）。
+///
+/// 形参 `model`：工作台模型；
+/// 形参 `x`：图片像素 x；
+/// 形参 `y`：图片像素 y。
+fn segment_identity_at(model: &WorkbenchModel, x: f32, y: f32) -> Option<u64> {
+    let hit = model.line_track().hit_test(x, y)?;
+    model
+        .segments_of(hit.line_index)
+        .unwrap_or_default()
+        .iter()
+        .find(|segment| segment.start() <= hit.char_offset && hit.char_offset < segment.end())
+        .map(SegmentEntry::identity)
+}
+
 /// 图片画布点击：按图片像素坐标命中所属行与段（命中段则选中，否则清空选中）。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -5166,18 +5320,7 @@ pub fn image_clicked(controller: &Rc<StartupController>, page: &LabelTplPage, x:
         let Some(session) = session.as_ref() else {
             return;
         };
-        match session.model.line_track().hit_test(x, y) {
-            Some(hit) => session
-                .model
-                .segments_of(hit.line_index)
-                .unwrap_or_default()
-                .iter()
-                .find(|segment| {
-                    segment.start() <= hit.char_offset && hit.char_offset < segment.end()
-                })
-                .map(SegmentEntry::identity),
-            None => None,
-        }
+        segment_identity_at(&session.model, x, y)
     };
     select_segment(controller, page, identity);
 }
@@ -5700,7 +5843,7 @@ mod tests {
         // 文字轨失败：只记文字轨错误，不清空已有行；码轨仍可应用。
         apply_recognition(
             &mut session,
-            Err(ol_core::error::AppError::internal("引擎异常")),
+            Err(AppError::internal("引擎异常")),
             Ok(Vec::new()),
         );
         assert_eq!(
@@ -5736,7 +5879,7 @@ mod tests {
         draft.image_path = Some(persisted.display().to_string());
         draft.qr_sanitize = true;
         draft.mark_dirty();
-        let source = ol_core::model::OcrLabelTpl {
+        let source = OcrLabelTpl {
             id: 5,
             code: "ENTITY".to_owned(),
             name: "N".to_owned(),
@@ -5767,6 +5910,15 @@ mod tests {
         let view = open_input_from_draft(&draft, DetailMode::View, Some(&source)).unwrap();
         assert_eq!(view.template_code, "ENTITY");
         assert!(view.view_only);
+
+        // 新增/复制模式清空编码，空白输入框回退为空串且不可写查看态。
+        draft.code = String::new();
+        let add = open_input_from_draft(&draft, DetailMode::Add, Some(&source)).unwrap();
+        assert_eq!(add.template_code, "");
+        assert!(!add.view_only);
+        let copy = open_input_from_draft(&draft, DetailMode::Copy, Some(&source)).unwrap();
+        assert_eq!(copy.template_code, "");
+        assert!(!copy.view_only);
 
         // 图片不存在：返回 None（入口提示选图）。
         draft.pending_image = Some(dir.join("missing.png"));
@@ -6078,5 +6230,365 @@ mod tests {
             false
         ));
         assert!(!should_warn_ref_mismatch_on_focus_lost(None, "A", false));
+    }
+
+    /// 构造最小打开输入。
+    fn open_input(view_only: bool) -> RuleGenOpenInput {
+        RuleGenOpenInput {
+            template_code: "T".to_owned(),
+            image_path: PathBuf::from("C:/fake/label.png"),
+            existing_rules: Vec::new(),
+            existing_ocr_master: String::new(),
+            existing_qr_master: String::new(),
+            sanitize: false,
+            view_only,
+        }
+    }
+
+    /// 构造最小目标字段。
+    fn field(code: &str, name: &str) -> OcrLabelField {
+        OcrLabelField {
+            id: 0,
+            field_code: code.to_owned(),
+            field_name: name.to_owned(),
+            enabled: true,
+            remark: None,
+            created_by: String::new(),
+            created_at: String::new(),
+            updated_by: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn should_present_saved_qr_rule_and_reproduce_marks_on_manual_entry() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC"], "");
+        model.load_qr_contents(&["OTHER"]);
+        let saved = r"\*(?<sn>[^*]*)\*";
+        // 空白主规则不建占位卡。
+        present_saved_qr_rule_for_manual_entry(&mut model, "   ");
+        assert_eq!(model.qr_count(), 1);
+
+        present_saved_qr_rule_for_manual_entry(&mut model, saved);
+        assert_eq!(model.qr_count(), 2, "无码命中时补一张空手动码卡");
+        let index = model.selected_qr_index().expect("空手动码卡选中");
+        assert!(model.is_qr_manual(index));
+        assert_eq!(model.selected_qr_content(), "");
+        assert_eq!(model.manual_qr_rule(), Some(saved));
+
+        // 补录内容后按已存主规则恢复段配置与字段绑定。
+        let rules = vec![rule("sn", None, Some("$sn"))];
+        assert!(model.replace_qr_content(index, "*SN123*"));
+        reproduce_saved_qr_marks_on_selected(&mut model, &rules, saved);
+        let segment = model
+            .qr_segments()
+            .iter()
+            .find(|segment| segment.group_name() == "sn")
+            .expect("按已存规则回显码段");
+        assert_eq!(segment.text(), "SN123");
+        assert_eq!(segment.field(), Some("sn"));
+        assert_eq!(segment.extraction_ref(), "$sn");
+
+        // 已有码命中已存规则时不再追加空占位卡。
+        let mut matched = WorkbenchModel::new();
+        matched.load_lines(&["PN: ABC"], "");
+        matched.load_qr_contents(&["*SN123*"]);
+        present_saved_qr_rule_for_manual_entry(&mut matched, saved);
+        assert_eq!(matched.qr_count(), 1);
+    }
+
+    #[test]
+    fn should_reproduce_existing_anchor_mode_segments() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC", "LOT: 2026"], "");
+        let first = r"PN[:：]\s*(?<pn>\S+)";
+        let second = r"LOT[:：]\s*(?<lot>\S+)";
+        let master = format!("{first}{ANCHOR_GAP}{second}");
+        let rules = vec![
+            rule("pn", Some("$pn"), None),
+            rule("lot", Some("$lot"), None),
+        ];
+        reproduce_existing(&mut model, &rules, &master, "");
+        assert!(model.is_ocr_anchor_mode());
+        assert_eq!(model.manual_ocr_rule(), Some(master.as_str()));
+        assert_eq!(model.segments_of(0).unwrap()[0].text(), "ABC");
+        assert_eq!(model.segments_of(0).unwrap()[0].field(), Some("pn"));
+        assert_eq!(model.segments_of(1).unwrap()[0].text(), "2026");
+        assert_eq!(model.segments_of(1).unwrap()[0].field(), Some("lot"));
+    }
+
+    #[test]
+    fn should_prefill_test_state_from_recognition_cache() {
+        let mut session = RuleGenSession::new(3, open_input(false), vec![field("pn", "料号")]);
+        session.model.load_ocr_blocks(&[OcrTextBlock {
+            text: "PN: ABC".to_owned(),
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 20,
+            confidence: 0.9,
+        }]);
+        assert!(session.model.add_segment_range(0, 4, 7));
+        let segment = session.model.segments_of(0).unwrap()[0].clone();
+        assert!(session.model.set_segment_field(&segment, Some("pn")));
+        let plan = build_confirm_plan(&session.model, &[], "", "");
+
+        // 无缓存：空文本与一条空码输入行，结果行无提取值。
+        let empty = build_test_state(&session, &plan);
+        assert_eq!(empty.ocr_text, "");
+        assert_eq!(empty.qr_displays, vec![String::new()]);
+        assert_eq!(empty.results.len(), 1);
+        assert_eq!(empty.results[0].field, "pn");
+        assert_eq!(empty.results[0].ocr_value, "");
+        assert_eq!(empty.results[0].qr_value, "");
+
+        // 有双轨缓存：预填 OCR 全文与码内容并立即回测。
+        session.recognition = Some((
+            vec![OcrTextBlock {
+                text: "PN: ABC".to_owned(),
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 20,
+                confidence: 0.9,
+            }],
+            vec![WorkbenchQr {
+                content: "*SN123*".to_owned(),
+                bbox: None,
+            }],
+        ));
+        let filled = build_test_state(&session, &plan);
+        assert_eq!(filled.ocr_text, "PN: ABC");
+        assert_eq!(filled.qr_displays, vec!["*SN123*".to_owned()]);
+        assert_eq!(filled.results.len(), 1);
+        assert_eq!(filled.results[0].field, "pn");
+        assert_eq!(filled.results[0].ocr_value, "ABC");
+    }
+
+    #[test]
+    fn should_report_qr_hit_miss() {
+        let rules = vec![PlannedRule {
+            target_field: "sn".to_owned(),
+            ocr_expression: None,
+            escape: None,
+            qrcode_expression: Some("$seg1".to_owned()),
+            source_label: "二维码".to_owned(),
+            anomaly: None,
+        }];
+        assert_eq!(
+            qr_hit_marks(
+                &rules,
+                Some(r"\*(?<seg1>[^\*]*)\*"),
+                &["NO-MARKER".to_owned()]
+            ),
+            vec![false]
+        );
+    }
+
+    #[test]
+    fn should_guard_test_and_confirm_dialogs() {
+        // 无标记：测试提示无可试跑规则，确认提示先标记内容。
+        let empty = RuleGenSession::new(1, open_input(false), Vec::new());
+        assert_eq!(
+            prepare_test_dialog_plan(&empty),
+            Err((ToastKind::Info, RULEGEN_NO_TEST_RULES_INFO.to_owned()))
+        );
+        assert_eq!(
+            prepare_confirm_result_plan(&empty),
+            Err((ToastKind::Info, RULEGEN_NO_MARKS_INFO.to_owned()))
+        );
+
+        // 有段但未选字段：两入口均报违规。
+        let mut invalid = RuleGenSession::new(2, open_input(false), Vec::new());
+        invalid.model.load_lines(&["PN: ABC"], "");
+        assert!(invalid.model.add_segment_range(0, 4, 7));
+        let violations = confirm_violations(&invalid.model);
+        let expected = (ToastKind::Error, violation_message(&violations));
+        assert_eq!(prepare_test_dialog_plan(&invalid), Err(expected.clone()));
+        assert_eq!(prepare_confirm_result_plan(&invalid), Err(expected));
+
+        // 合法段：返回带规则的确认计划。
+        let mut valid = RuleGenSession::new(3, open_input(false), vec![field("pn", "料号")]);
+        valid.model.load_lines(&["PN: ABC"], "");
+        assert!(valid.model.add_segment_range(0, 4, 7));
+        let segment = valid.model.segments_of(0).unwrap()[0].clone();
+        assert!(valid.model.set_segment_field(&segment, Some("pn")));
+        let plan = prepare_test_dialog_plan(&valid).expect("测试计划可构建");
+        assert_eq!(plan.new_rules.len(), 1);
+        let confirm = prepare_confirm_result_plan(&valid).expect("确认计划可构建");
+        assert_eq!(confirm.new_rules.len(), 1);
+    }
+
+    #[test]
+    fn should_toggle_ignore_unmarked_and_restore_on_second_click() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC", "LOT: 2026"], "");
+        assert!(model.add_segment_range(0, 4, 7));
+        let mut tracked_lines = Vec::new();
+        assert!(toggle_line_unmarked_marks(&mut model, &mut tracked_lines));
+        assert_eq!(tracked_lines, vec![1]);
+        assert_eq!(
+            model.ignored_ranges_of(1).unwrap(),
+            &[FoldedRange::new(0, 9)]
+        );
+        assert!(toggle_line_unmarked_marks(&mut model, &mut tracked_lines));
+        assert!(tracked_lines.is_empty());
+        assert!(model.ignored_ranges_of(1).unwrap().is_empty());
+
+        let mut qr_model = WorkbenchModel::new();
+        qr_model.load_qr_contents(&["ABCDEF"]);
+        assert!(qr_model.add_qr_segment(0, 2));
+        let mut tracked_qr = None;
+        assert!(toggle_qr_unmarked_marks(&mut qr_model, &mut tracked_qr));
+        assert!(tracked_qr.is_some());
+        assert!(!qr_model.qr_ignored_ranges().is_empty());
+        assert!(toggle_qr_unmarked_marks(&mut qr_model, &mut tracked_qr));
+        assert!(tracked_qr.is_none());
+        assert!(qr_model.qr_ignored_ranges().is_empty());
+    }
+
+    #[test]
+    fn should_commit_drag_release_in_segment_and_ignore_modes() {
+        let mut line_model = WorkbenchModel::new();
+        line_model.load_lines(&["ABCD"], "");
+        assert!(commit_line_release_ranges(
+            &mut line_model,
+            &[(0, 1, 3)],
+            false
+        ));
+        assert_eq!(line_model.segments_of(0).unwrap()[0].text(), "BC");
+        assert!(commit_line_release_ranges(
+            &mut line_model,
+            &[(0, 0, 1)],
+            true
+        ));
+        assert_eq!(
+            line_model.ignored_ranges_of(0).unwrap(),
+            &[FoldedRange::new(0, 1)]
+        );
+        assert!(!commit_line_release_ranges(&mut line_model, &[], true));
+
+        let mut qr_model = WorkbenchModel::new();
+        qr_model.load_qr_contents(&["ABCD"]);
+        assert!(commit_qr_release_range(&mut qr_model, 0, 2, false));
+        assert_eq!(qr_model.qr_segments()[0].text(), "AB");
+        assert!(commit_qr_release_range(&mut qr_model, 2, 4, true));
+        assert_eq!(qr_model.qr_ignored_ranges(), &[FoldedRange::new(2, 4)]);
+        assert!(!commit_qr_release_range(&mut qr_model, 2, 2, true));
+    }
+
+    #[test]
+    fn should_select_segment_on_image_click() {
+        let mut model = WorkbenchModel::new();
+        model.load_ocr_blocks(&[OcrTextBlock {
+            text: "ABCD".to_owned(),
+            x: 10,
+            y: 20,
+            width: 80,
+            height: 20,
+            confidence: 0.9,
+        }]);
+        assert!(model.add_segment_range(0, 1, 3));
+        let identity = model.segments_of(0).unwrap()[0].identity();
+        assert_eq!(segment_identity_at(&model, 35.0, 25.0), Some(identity));
+        assert_eq!(segment_identity_at(&model, 12.0, 25.0), None);
+        assert_eq!(segment_identity_at(&model, 35.0, 100.0), None);
+    }
+
+    #[test]
+    fn should_cache_only_when_both_recognition_tracks_succeed() {
+        let both = Ok(WorkbenchRecognition {
+            blocks: Ok(vec![OcrTextBlock {
+                text: "PN: A".to_owned(),
+                x: 0,
+                y: 0,
+                width: 30,
+                height: 10,
+                confidence: 0.9,
+            }]),
+            qr: Ok(vec![WorkbenchQr {
+                content: "SN".to_owned(),
+                bbox: None,
+            }]),
+        });
+        assert!(cacheable_recognition(&both).is_some());
+        let partial = Ok(WorkbenchRecognition {
+            blocks: Ok(Vec::new()),
+            qr: Err(AppError::internal("码轨失败")),
+        });
+        assert!(cacheable_recognition(&partial).is_none());
+        let failed: Result<WorkbenchRecognition, AppError> = Err(AppError::internal("整体失败"));
+        assert!(cacheable_recognition(&failed).is_none());
+    }
+
+    #[test]
+    fn should_draw_qr_overlay_when_only_qr_track_succeeds() {
+        use ol_core::model::ocr::BarcodeBbox;
+
+        let mut session = RuleGenSession::new(5, open_input(false), Vec::new());
+        apply_recognition(
+            &mut session,
+            Err(AppError::internal("OCR 异常")),
+            Ok(vec![WorkbenchQr {
+                content: "QR".to_owned(),
+                bbox: Some(BarcodeBbox {
+                    left: 5,
+                    top: 6,
+                    width: 7,
+                    height: 8,
+                }),
+            }]),
+        );
+        assert!(session.recognition.is_none(), "两轨未均成功不写回测上下文");
+        let overlays = build_overlays(&session);
+        assert!(overlays.iter().any(|overlay| {
+            overlay.kind == 3 && overlay.x == 5.0 && overlay.y == 6.0 && overlay.width == 7.0
+        }));
+    }
+
+    #[test]
+    fn should_keep_full_text_for_ignored_rows() {
+        let mut session = RuleGenSession::new(6, open_input(false), Vec::new());
+        let long_text = "012345678901234567890123456789";
+        session.model.load_lines(&[long_text], "");
+        session.model.register_ignored_range(0, 0, 30);
+        let rows = build_ignored_rows(&session, SegSource::Line);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].text, long_text,
+            "忽略色块交 Slint 按宽度省略，不预截断"
+        );
+    }
+
+    #[test]
+    fn should_refresh_master_display_only_when_composed_rule_changes() {
+        let mut model = WorkbenchModel::new();
+        model.load_lines(&["PN: ABC"], "");
+        assert!(model.add_segment_range(0, 4, 7));
+        let auto = model.compose_ocr_master_rule();
+        assert_eq!(master_display_changed("", "", &auto, ""), (true, false));
+        // 输入框内未提交草稿不改变模型显示值：不得触发镜像同步覆盖草稿。
+        assert_eq!(master_display_changed(&auto, "", &auto, ""), (false, false));
+        // 清空输入并回车：手改锁释放回自动合成，显示值变化触发持焦强制回写。
+        model.manual_edit_ocr_rule(Some("MANUAL"));
+        let manual = model.compose_ocr_master_rule();
+        assert_eq!(manual, "MANUAL");
+        model.reset_ocr_master_rule_to_auto();
+        let restored = model.compose_ocr_master_rule();
+        assert_eq!(restored, auto);
+        assert_eq!(
+            master_display_changed(&manual, "", &restored, ""),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn should_restore_workbench_focus_only_when_sub_dialog_closes() {
+        assert!(should_restore_workbench_focus(1, 0));
+        assert!(should_restore_workbench_focus(5, 0));
+        assert!(!should_restore_workbench_focus(0, 0));
+        assert!(!should_restore_workbench_focus(0, 2));
+        assert!(!should_restore_workbench_focus(2, 3));
     }
 }

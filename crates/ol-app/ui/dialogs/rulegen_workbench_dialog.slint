@@ -140,6 +140,8 @@ export global RuleGenState {
     in-out property <int> selected-segment: -1;
     // 主规则强制同步序号：提交后即使输入框仍持焦也把显示值回写草稿。
     in-out property <int> master-sync-seq: 0;
+    // 焦点请求序号：打开工作台或二级弹窗关闭后递增，把焦点送回工作台默认按钮。
+    in-out property <int> focus-seq: 0;
     // 二级弹窗类别：0 无、1 消息确认、2 测试、3 格式转换模板、4 确认配置结果、5 二维码内容输入。
     in-out property <int> sub-dialog: 0;
     // 拖选预览：类别（0 行轨、1 码轨）、锚点/当前行与偏移。
@@ -804,7 +806,16 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
     function last-control-focused() -> bool {
         return RuleGenState.view-only
             ? close-footer-button.has-focus
-            : confirm-button.has-focus;
+            : cancel-button.has-focus;
+    }
+
+    // 默认按钮：编辑态「确认」（回车提交确认链），查看态「测试」（只读回测入口）。
+    function focus-default-control() {
+        if RuleGenState.view-only {
+            test-button.take-focus();
+        } else {
+            confirm-button.take-focus();
+        }
     }
 
     dialog-scope := FocusScope {
@@ -827,7 +838,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                     if RuleGenState.view-only {
                         close-footer-button.take-focus();
                     } else {
-                        confirm-button.take-focus();
+                        cancel-button.take-focus();
                     }
                     return accept;
                 }
@@ -1139,6 +1150,13 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                     height: 26px;
                                     spacing: 6px;
 
+                                    if RuleGenState.view-only : Text {
+                                        text: "查看模式(只读)";
+                                        color: Theme.muted;
+                                        font-size: Theme.font-size-sm;
+                                        vertical-alignment: center;
+                                    }
+
                                     if !RuleGenState.view-only : Button {
                                         text: "清除标记";
                                         small: true;
@@ -1353,6 +1371,17 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         }
                     }
 
+                    confirm-button := Button {
+                        visible: !RuleGenState.view-only;
+                        min-width: !RuleGenState.view-only ? 72px : 0px;
+                        preferred-width: !RuleGenState.view-only ? 72px : 0px;
+                        text: "确认";
+                        small: true;
+                        clicked => {
+                            RuleGenState.confirm-requested();
+                        }
+                    }
+
                     cancel-button := Button {
                         visible: !RuleGenState.view-only;
                         min-width: !RuleGenState.view-only ? 72px : 0px;
@@ -1362,17 +1391,6 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         variant: 2;
                         clicked => {
                             RuleGenState.close();
-                        }
-                    }
-
-                    confirm-button := Button {
-                        visible: !RuleGenState.view-only;
-                        min-width: !RuleGenState.view-only ? 72px : 0px;
-                        preferred-width: !RuleGenState.view-only ? 72px : 0px;
-                        text: "确认";
-                        small: true;
-                        clicked => {
-                            RuleGenState.confirm-requested();
                         }
                     }
                 }
@@ -1399,8 +1417,18 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             accessible-label: RuleGenMessageState.title;
 
             capture-key-pressed(event) => {
+                // Tab/Shift+Tab 在「危险按钮」与「取消」之间循环，二者构成完整焦点域。
                 if event.text == Key.Tab || event.text == Key.Backtab {
-                    cancel-message.take-focus();
+                    if danger-button.has-focus {
+                        cancel-message.take-focus();
+                    } else {
+                        danger-button.take-focus();
+                    }
+                    return accept;
+                }
+                // 回车恒触发默认按钮「取消」，危险操作必须显式点击。
+                if event.text == Key.Return {
+                    RuleGenState.message-resolve(false);
                     return accept;
                 }
                 if event.text == Key.Escape {
@@ -1499,7 +1527,18 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
         }
     }
 
+    // 焦点请求序号镜像：Rust 递增全局序号后触发默认按钮聚焦。
+    property <int> focus-mirror: RuleGenState.focus-seq;
+
+    // 打开工作台/二级弹窗关闭后由 Rust 递增焦点请求序号：二级层已退场时把焦点
+    // 送回工作台默认按钮（编辑态「确认」、查看态「测试」），避免焦点悬空。
+    changed focus-mirror => {
+        if RuleGenState.sub-dialog == 0 {
+            root.focus-default-control();
+        }
+    }
+
     init => {
-        close-button.take-focus();
+        root.focus-default-control();
     }
 }

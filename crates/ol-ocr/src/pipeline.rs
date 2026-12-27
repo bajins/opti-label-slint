@@ -2940,4 +2940,50 @@ mod tests {
         assert!(logs.logs().is_empty(), "工作台识别不得写识别日志");
         assert!(sink.events().is_empty(), "工作台识别不得发布识别事件");
     }
+
+    #[test]
+    fn should_scan_decoded_original_image_for_workbench_recognition() {
+        let dir = temp_dir("workbench-png");
+        let path = dir.join("tiny.png");
+        let mut image = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
+        image.put_pixel(1, 1, Rgba([255, 255, 255, 255]));
+        image.save(&path).expect("写入临时 PNG");
+
+        let logs = Arc::new(FakeLogStore::new());
+        let sink = Arc::new(RecordingSink::new());
+        let barcode = Arc::new(FakeBarcode::new(vec![vec![Barcode {
+            r#type: "QR_CODE".to_owned(),
+            content: "AB".to_owned(),
+            matrix: true,
+            bbox: None,
+        }]]));
+        let pipeline = OcrPipeline::new(OcrDependencies {
+            templates: Arc::new(FakeCatalog {
+                templates: Vec::new(),
+            }),
+            mtrl: Arc::new(FakeMtrl::new(Vec::new())),
+            logs,
+            config: Arc::new(FakeConfig::paddle()),
+            engine: Arc::new(FakeRouter::new(RouterOutcome::Blocks(vec![line(
+                "PN: A1", 0, 0, 80, 20,
+            )]))),
+            barcode: barcode.clone(),
+            events: sink,
+            clock: fixed_clock(),
+            tz: fixed_tz(),
+            actor: Arc::new(|| "tester".to_owned()),
+            barcode_join_timeout: Duration::from_secs(5),
+        });
+
+        let recognition = pipeline.recognize_for_workbench(&path, false);
+        assert!(recognition.blocks.is_ok());
+        assert_eq!(
+            recognition.qr.expect("码轨应成功")[0].content,
+            "AB",
+            "原图解码成功后走内存图像扫描入口"
+        );
+        assert_eq!(barcode.image_calls(), vec![(2, 2)]);
+        assert_eq!(barcode.calls.load(Ordering::SeqCst), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

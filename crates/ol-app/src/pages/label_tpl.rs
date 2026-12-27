@@ -1364,7 +1364,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
 
 /// 从详情页内存态构造工作台打开输入；编码以输入框为准，图片暂存文件优先。
 impl LabelTplPage {
-    /// 构造打开输入并同步净化策略到草稿内存。
+    /// 从详情页当前内存态构造工作台打开输入（净化策略取草稿下拉当前值）。
     ///
     /// 返回 `None` 表示无详情会话或参考图不可用。
     pub(crate) fn rulegen_open_input(&self) -> Option<RuleGenOpenInput> {
@@ -2484,6 +2484,11 @@ pub(crate) fn rulegen_apply_plan(
                     .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
             );
             global.set_rule_flash_seq(global.get_rule_flash_seq().wrapping_add(1));
+            global.set_rule_selected_row(
+                outcome
+                    .first_changed_index
+                    .map_or(-1, |index| i32::try_from(index).unwrap_or(i32::MAX)),
+            );
         }
     });
     for warning in &outcome.warnings {
@@ -2730,6 +2735,12 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     global.set_rule_columns(ModelRc::new(VecModel::from(rule_columns())));
     global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(&draft.rules))));
     global.set_rule_empty_text(RULE_EMPTY_TEXT.into());
+    // 详情重建时复位上一会话的回填滚动/闪烁目标，避免旧行号在新模板上重放。
+    global.set_rule_flash_row(-1);
+    global.set_rule_flash_seq(0);
+    global.set_rule_scroll_row(-1);
+    global.set_rule_scroll_seq(0);
+    global.set_rule_selected_row(-1);
     global.set_sup_columns(ModelRc::new(VecModel::from(sup_columns())));
     global.set_sup_empty_text(SUP_EMPTY_TEXT.into());
     sync_sup_table_global(window, session);
@@ -3665,6 +3676,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_rule_flash_seq(0);
     page.set_rule_scroll_row(-1);
     page.set_rule_scroll_seq(0);
+    page.set_rule_selected_row(-1);
     reset_rule_view_state(window);
     reset_sup_rel_state(window);
     rulegen::reset_window_state(window);

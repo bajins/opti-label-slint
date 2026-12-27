@@ -194,9 +194,10 @@ export component RuleGenConfirmDialog inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
 
                     header-back := Button {
-                        text: "返回";
+                        text: "✕";
+                        accessible-text: "返回";
                         small: true;
-                        variant: 2;
+                        variant: 4;
                         clicked => {
                             RuleGenConfirmState.back();
                         }
@@ -218,7 +219,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                     ocr-master-input := Input {
                         horizontal-stretch: 1;
                         text <=> ocr-master-draft;
-                        placeholder: "识别匹配规则正则(可编辑)";
+                        placeholder: "识别匹配规则正则(可编辑,识别时用于文字轨匹配与提取)";
                         label: "识别匹配规则";
                         edited(text) => {
                             RuleGenConfirmState.master-edited(0, text);
@@ -253,7 +254,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                     qr-master-input := Input {
                         horizontal-stretch: 1;
                         text <=> qr-master-draft;
-                        placeholder: "二维码匹配规则正则(可编辑)";
+                        placeholder: "二维码匹配规则正则(可编辑,识别时用于选定二维码)";
                         label: "二维码匹配规则";
                         edited(text) => {
                             RuleGenConfirmState.master-edited(1, text);

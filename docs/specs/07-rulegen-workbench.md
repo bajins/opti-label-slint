@@ -25,19 +25,19 @@
 - 文本轨：拖选连续文本（行内/跨行）；“锚点模式”标注字段值；同段复制；清除标记；忽略未标；追加/删除字段绑定；值档位与提取引用选择；替换规则编辑；主规则手改输入 + 「恢复」按钮（回到自动合成）；忽略通配区间标记。
 - 码轨：手动输入/编辑/删除多个二维码内容（`QrContentInputDialog`）；拖选动态区间；忽略区间；折叠/嵌套段（FoldedRange）；双击色块取消；同段复制；字符档位显示。
 - 段色块叠加在文本/二维码内容上；色块点击选中，双击取消；`SegmentSelectText` 控件语义（文本范围不可编辑，仅选择与高亮）。
-- 二级弹窗：`RuleGenTestDialog`（用当前合成规则对 OCR 文本/二维码做回测，显示命中与提取结果）、`EscapeTemplateDialog`（替换规则模板选择/插入 `@date:` 指令）、`ConfirmResultDialog`（确认计划汇总：新增/覆盖/冲突条数，确认后回填）、`QrContentInputDialog`。
-- 底部操作栏：`测试`、`恢复`（主规则行）、`添加`（码区）、`取消`、`确认`；`viewOnly` 时仅 `测试` + `关闭`，其余全部禁用。
+- 二级弹窗：`RuleGenTestDialog`（用当前合成规则对 OCR 文本/二维码做回测，显示命中与提取结果）、`EscapeTemplateDialog`（替换规则模板选择/插入 `@date:` 指令）、`ConfirmResultDialog`（可编辑计划：双主规则 + 四列规则行 + 异常警示，不显示统计条数，确认后回填）、`QrContentInputDialog`。
+- 底部操作栏：从左到右 `测试`、`确认`、`取消`；`恢复` 位于各主规则输入行尾，`添加` 位于码内容区右上（无码卡且非识别中显示）；`viewOnly` 时仅 `测试` + `关闭`，其余全部禁用或隐藏。
 - 关闭/ESC/取消：有未保存改动时确认放弃；无改动直接关闭。
 - 二进制/源码中每个按钮的准确启用条件与文案以 `RuleGenWorkbenchDialog.java` 为准（实现前逐函数核对）。
 
 ## 4. 确认与回填（applyPlan）
 
-- 确认时 `ConfirmCollector` 汇总 `ConfirmPlan`（新规则列表 + `ocrMatchRule`/`qrcodeMatchRule` 回填或清除意图）；确认弹窗展示汇总。
+- 确认时 `ConfirmCollector` 汇总 `ConfirmPlan`（新规则列表 + `ocrMatchRule`/`qrcodeMatchRule` 回填或清除意图）；确认弹窗展示可编辑计划（不显示统计条数）。
 - 回填详情页内存：
   - 按 `targetField` 字段级覆盖：`ocrExpression` 非空覆盖；`qrcodeExpression` 非空覆盖；`escapeExpression` 非空覆盖；
   - 新字段新增规则；未生成的字段保留；备注保留；
   - 回填双主规则（`ocrMatchRule`/`qrcodeMatchRule`），重算引用校验并逐条 warning；
-  - 置 dirty = true；toast `已生成/覆盖 N 条规则并回填主规则,尚未保存,请点击「保存」生效`；滚动并闪烁首个变更行；
+  - 置 dirty = true；toast `已生成/覆盖 N 条规则并回填主规则,尚未保存,请点击「保存」生效`；滚动、选中并闪烁首个变更行；
   - **不落库**，须用户在详情页点「保存」才持久化。
 - 净化策略下拉的变化即时写回 `workingTemplate`。
 

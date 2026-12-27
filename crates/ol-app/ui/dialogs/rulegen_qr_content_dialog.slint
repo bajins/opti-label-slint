@@ -38,14 +38,19 @@ export component RuleGenQrContentDialog inherits Rectangle {
                 RuleGenQrInputState.cancel();
                 return accept;
             }
+            // 回车恒触发默认按钮「确认」（源输入框回车提交）。
+            if event.text == Key.Return {
+                RuleGenQrInputState.confirm();
+                return accept;
+            }
             if event.text == Key.Tab || event.text == Key.Backtab {
                 let backwards = event.text == Key.Backtab || event.modifiers.shift;
-                if !backwards && confirm-button.has-focus {
-                    content-input.take-focus();
+                if !backwards && cancel-button.has-focus {
+                    close-button.take-focus();
                     return accept;
                 }
-                if backwards && content-input.has-focus {
-                    confirm-button.take-focus();
+                if backwards && close-button.has-focus {
+                    cancel-button.take-focus();
                     return accept;
                 }
             }
@@ -68,11 +73,28 @@ export component RuleGenQrContentDialog inherits Rectangle {
                 width: parent.width - 40px;
                 spacing: 10px;
 
-                Text {
-                    text: RuleGenQrInputState.title;
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 8px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: RuleGenQrInputState.title;
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    close-button := Button {
+                        text: "✕";
+                        accessible-text: "关闭";
+                        small: true;
+                        variant: 4;
+                        clicked => {
+                            RuleGenQrInputState.cancel();
+                        }
+                    }
                 }
 
                 content-input := Input {
@@ -98,18 +120,18 @@ export component RuleGenQrContentDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    Button {
-                        text: "取消";
-                        variant: 2;
-                        clicked => {
-                            RuleGenQrInputState.cancel();
-                        }
-                    }
-
                     confirm-button := Button {
                         text: "确认";
                         clicked => {
                             RuleGenQrInputState.confirm();
+                        }
+                    }
+
+                    cancel-button := Button {
+                        text: "取消";
+                        variant: 2;
+                        clicked => {
+                            RuleGenQrInputState.cancel();
                         }
                     }
                 }

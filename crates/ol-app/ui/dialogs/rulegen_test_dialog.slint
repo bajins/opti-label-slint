@@ -117,9 +117,10 @@ export component RuleGenTestDialog inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
 
                     close-button := Button {
-                        text: "关闭";
+                        text: "✕";
+                        accessible-text: "关闭";
                         small: true;
-                        variant: 2;
+                        variant: 4;
                         clicked => {
                             RuleGenTestState.close();
                         }

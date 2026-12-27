@@ -120,6 +120,8 @@ export global LabelTplPageState {
     // 规则子表滚动目标行（-1 无）与触发序号。
     in-out property <int> rule-scroll-row: -1;
     in-out property <int> rule-scroll-seq: 0;
+    // 规则子表回填后首个变更行的视觉选中态（源 applyPlan 同时 select 首个变更行）。
+    in-out property <int> rule-selected-row: -1;
     // 规则子表闪烁目标行（-1 无）与触发序号。
     in-out property <int> rule-flash-row: -1;
     in-out property <int> rule-flash-seq: 0;
@@ -283,9 +285,11 @@ component SubTable inherits Rectangle {
     // 闪烁目标行（-1 无）与触发序号：序号变化时执行双脉冲高亮。
     in property <int> flash-row: -1;
     in property <int> flash-seq: 0;
+    // 选中行下标（-1 无；仅无勾选列的子表用于回填后定位首个变更行）。
+    in property <int> selected-row: -1;
     // 双脉冲高亮当前是否点亮。
     property <bool> flash-on: false;
-    // 已完成的脉冲切换次数（亮-灭-亮-灭共四次）。
+    // 已完成的脉冲切换次数（400ms 灭、650ms 亮、1050ms 灭）。
     property <int> flash-tick: 0;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
@@ -330,22 +334,31 @@ component SubTable inherits Rectangle {
         }
     }
 
-    // 闪烁目标变化：启动 200ms 间隔的双脉冲（亮-灭-亮-灭）。
+    // 闪烁目标变化：按源 applyPlan 的 0/400/650/1050ms 关键帧启动双脉冲。
     changed flash-seq => {
         if root.flash-row >= 0 {
             root.flash-tick = 0;
             root.flash-on = true;
+            flash-timer.interval = 400ms;
             flash-timer.restart();
         }
     }
 
     flash-timer := Timer {
-        interval: 200ms;
+        interval: 400ms;
         running: false;
         triggered => {
             root.flash-tick += 1;
-            root.flash-on = !root.flash-on;
-            if root.flash-tick >= 4 {
+            if root.flash-tick == 1 {
+                // 400ms：首脉冲熄灭。
+                root.flash-on = false;
+                flash-timer.interval = 250ms;
+            } else if root.flash-tick == 2 {
+                // 650ms：第二脉冲点亮。
+                root.flash-on = true;
+                flash-timer.interval = 400ms;
+            } else {
+                // 1050ms：第二脉冲熄灭。
                 root.flash-on = false;
                 flash-timer.running = false;
             }
@@ -363,6 +376,7 @@ component SubTable inherits Rectangle {
         if root.flash-row >= 0 {
             root.flash-tick = 0;
             root.flash-on = true;
+            flash-timer.interval = 400ms;
             flash-timer.restart();
         }
     }
@@ -438,7 +452,9 @@ component SubTable inherits Rectangle {
                     height: 32px;
                     background: index == root.flash-row && root.flash-on
                         ? Theme.primary.with-alpha(0.20)
-                        : row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
+                        : row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08)
+                        : root.checkbox-column < 0 && index == root.selected-row ? Theme.primary.with-alpha(0.12)
+                        : (row-touch.has-hover ? Theme.surface : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
                     accessible-role: list-item;
                     accessible-label: root.row-label(index);
                     accessible-action-default => {
@@ -1177,6 +1193,7 @@ export component LabelTplPage inherits Rectangle {
                         scroll-seq: LabelTplPageState.rule-scroll-seq;
                         flash-row: LabelTplPageState.rule-flash-row;
                         flash-seq: LabelTplPageState.rule-flash-seq;
+                        selected-row: LabelTplPageState.rule-selected-row;
                         row-activated(id) => {
                             LabelTplPageState.rule-row-activated(id);
                         }
