@@ -228,7 +228,7 @@ component DesignerDataRowView inherits Rectangle {
         y: 0;
         width: parent.width - 4px;
         height: 100%;
-        spacing: 4px;
+        spacing: Theme.spacing-4;
         cross-axis-alignment: center;
 
         // 空态。
@@ -320,7 +320,7 @@ component DesignerDataRowView inherits Rectangle {
         // 字段/系统变量：标识 + 名称。
         if root.entry.kind == 3 || root.entry.kind == 7 : HorizontalLayout {
             horizontal-stretch: 1;
-            spacing: 4px;
+            spacing: Theme.spacing-4;
             cross-axis-alignment: center;
 
             Text {
@@ -472,12 +472,12 @@ export component DesignerDataPane inherits Rectangle {
             x: 0;
             y: 0;
             width: parent.width;
-            padding: 6px;
-            spacing: 2px;
+            padding: Theme.spacing-6;
+            spacing: Theme.spacing-2;
 
             for group[group-index] in DesignerDataState.groups : VerticalLayout {
                 width: 100%;
-                spacing: 1px;
+                spacing: Theme.spacing-1;
 
                 // 分组头：折叠箭头 + 标题 + 计数。
                 group-header := Rectangle {
@@ -556,7 +556,7 @@ export component DesignerDataPane inherits Rectangle {
                 // 可见数据行：按分组过滤（折叠分组不产生行）。
                 if group.expanded : VerticalLayout {
                     width: 100%;
-                    spacing: 1px;
+                    spacing: Theme.spacing-1;
 
                     for row in DesignerDataState.rows : DesignerDataRowView {
                         visible: row.group == group-index;

@@ -12,7 +12,7 @@ component AboutRow inherits HorizontalLayout {
     // 行取值。
     in property <string> value;
 
-    spacing: 8px;
+    spacing: Theme.spacing-8;
     cross-axis-alignment: start;
 
     Text {
@@ -76,7 +76,7 @@ export component AboutDialog inherits Rectangle {
                 y: 20px;
                 width: parent.width - 40px;
                 height: parent.height - 40px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 Text {
                     text: "关于";

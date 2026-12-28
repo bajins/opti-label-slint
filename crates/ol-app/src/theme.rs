@@ -29,6 +29,11 @@ const BASE_FONT_SIZE_MD: f32 = 14.0;
 /// 100% 档位下的小号基础字号。
 const BASE_FONT_SIZE_SM: f32 = 12.0;
 
+/// 间距/内边距基准档位（像素，对应 Theme.spacing-0/1/2/4/…/32）。
+const SPACING_STEPS: [f32; 13] = [
+    0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0,
+];
+
 /// 中号圆角半径（像素），不随 UI 缩放变化。
 const RADIUS_MD: f32 = 6.0;
 
@@ -190,6 +195,19 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_success(tokens.success);
     theme.set_warning(tokens.warning);
     theme.set_radius_md(tokens.radius_md);
+    theme.set_spacing_0(tokens.spacing[0]);
+    theme.set_spacing_1(tokens.spacing[1]);
+    theme.set_spacing_2(tokens.spacing[2]);
+    theme.set_spacing_4(tokens.spacing[3]);
+    theme.set_spacing_6(tokens.spacing[4]);
+    theme.set_spacing_8(tokens.spacing[5]);
+    theme.set_spacing_10(tokens.spacing[6]);
+    theme.set_spacing_12(tokens.spacing[7]);
+    theme.set_spacing_14(tokens.spacing[8]);
+    theme.set_spacing_16(tokens.spacing[9]);
+    theme.set_spacing_20(tokens.spacing[10]);
+    theme.set_spacing_24(tokens.spacing[11]);
+    theme.set_spacing_32(tokens.spacing[12]);
     theme.set_font_size_md(tokens.font_size_md);
     theme.set_on_primary(tokens.on_primary);
     theme.set_scrim(SCRIM);
@@ -239,13 +257,15 @@ pub struct ThemeTokens {
     pub warning: Rgba,
     /// 中等圆角半径（像素）。
     pub radius_md: f32,
+    /// 间距/内边距令牌（像素，按 UI 缩放折算；顺序对应 spacing-0/1/2/…/32）。
+    pub spacing: [f32; 13],
     /// 中号基础字号（像素，已按 UI 缩放折算）。
     pub font_size_md: f32,
     /// 主色/危险色按钮前景色。
     pub on_primary: Rgba,
     /// 小号字号（像素，已按 UI 缩放折算）。
     pub font_size_sm: f32,
-    /// 表格/列表行高（像素，不随 UI 缩放变化）。
+    /// 表格/列表行高（像素，已按 UI 缩放折算）。
     pub row_height: f32,
     /// 设计器工作区底色。
     pub designer_canvas_bg: Rgba,
@@ -389,6 +409,7 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         success: palette.success,
         warning: palette.warning,
         radius_md: RADIUS_MD,
+        spacing: SPACING_STEPS.map(|value| scale_metric(value, scale_percent)),
         font_size_md: scale_metric(BASE_FONT_SIZE_MD, scale_percent),
         on_primary: ON_PRIMARY,
         font_size_sm: scale_metric(BASE_FONT_SIZE_SM, scale_percent),
@@ -476,6 +497,22 @@ mod tests {
         assert_eq!(scale_index(60), 0);
         assert_eq!(scale_index(99), 3);
         assert_eq!(scale_index(300), 9);
+    }
+
+    #[test]
+    fn should_scale_spacing_tokens() {
+        let normal = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(
+            normal.spacing,
+            [
+                0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0
+            ]
+        );
+
+        let scaled = compute_theme(false, AccentColor::Blue, 150);
+        assert_eq!(scaled.spacing[5], 12.0);
+        assert_eq!(scaled.spacing[7], 18.0);
+        assert_eq!(scaled.spacing[11], 36.0);
     }
 
     #[test]

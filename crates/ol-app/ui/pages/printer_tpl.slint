@@ -178,13 +178,13 @@ export component PrinterTplPage inherits Rectangle {
 
     // 列表视图：工具栏 + 分页表格。
     if !PrinterTplPageState.detail-visible : VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：新增、删除、测试打印与弹性空白。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {
@@ -271,7 +271,7 @@ export component PrinterTplPage inherits Rectangle {
 
     // 详情视图：工具栏 + VIEW 只读提示条 + 可滚动设计器五区布局。
     if PrinterTplPageState.detail-visible : VerticalLayout {
-        spacing: 0;
+        spacing: Theme.spacing-0;
 
         // 详情工具栏：[新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]。
         Rectangle {
@@ -291,7 +291,7 @@ export component PrinterTplPage inherits Rectangle {
                 y: 0;
                 width: parent.width - 24px;
                 height: parent.height - 1px;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
                 cross-axis-alignment: center;
 
                 Button {
@@ -404,7 +404,7 @@ export component PrinterTplPage inherits Rectangle {
                 y: 0;
                 width: parent.width - 24px;
                 height: parent.height - 1px;
-                spacing: 6px;
+                spacing: Theme.spacing-6;
                 cross-axis-alignment: center;
 
                 Text {

@@ -107,9 +107,9 @@ export component HeaderBar inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            spacing: 6px;
+            padding-left: Theme.spacing-8;
+            padding-right: Theme.spacing-8;
+            spacing: Theme.spacing-6;
 
             Text {
                 text: "◉";
@@ -246,7 +246,7 @@ export component HeaderBar inherits Rectangle {
             y: 12px;
             width: parent.width - 24px;
             height: parent.height - 24px;
-            spacing: 6px;
+            spacing: Theme.spacing-6;
 
             Text {
                 text: root.username;

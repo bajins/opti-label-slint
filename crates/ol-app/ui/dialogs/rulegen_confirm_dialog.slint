@@ -70,7 +70,7 @@ component RuleGenResultRowView inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        spacing: 8px;
+        spacing: Theme.spacing-8;
 
         Text {
             width: 170px;
@@ -179,11 +179,11 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 y: 16px;
                 width: parent.width - 40px;
                 height: parent.height - 32px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 HorizontalLayout {
                     height: 32px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "确认配置结果";
@@ -207,7 +207,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 }
 
                 if RuleGenConfirmState.ocr-visible : HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
                     height: 32px;
 
                     Text {
@@ -242,7 +242,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 }
 
                 if RuleGenConfirmState.qr-visible : HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
                     height: 32px;
 
                     Text {
@@ -279,7 +279,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 // 四列表头。
                 HorizontalLayout {
                     height: 24px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         width: 170px;
@@ -331,7 +331,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                     rows-layout := VerticalLayout {
                         width: parent.width;
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         for result-row[index] in RuleGenConfirmState.rows : RuleGenResultRowView {
                             result-row: result-row;
@@ -359,7 +359,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                         anomalies-layout := VerticalLayout {
                             width: parent.width;
-                            spacing: 4px;
+                            spacing: Theme.spacing-4;
 
                             for text in RuleGenConfirmState.anomalies : Text {
                                 text: text;
@@ -373,7 +373,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Button {
                         text: "返回";

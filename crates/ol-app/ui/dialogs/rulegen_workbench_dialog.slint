@@ -339,11 +339,11 @@ component RuleGenTextStrip inherits Rectangle {
     strip := VerticalLayout {
         x: 0;
         y: 0;
-        spacing: 0px;
+        spacing: Theme.spacing-0;
 
         for row in root.rows : HorizontalLayout {
             height: 26px;
-            spacing: 0px;
+            spacing: Theme.spacing-0;
 
             for ch in row.chars : Rectangle {
                 width: ch.width * 1px;
@@ -423,7 +423,7 @@ component RuleGenSegmentView inherits Rectangle {
         y: 4px;
         width: parent.width - 12px;
         height: parent.height - 8px;
-        spacing: 6px;
+        spacing: Theme.spacing-6;
         cross-axis-alignment: center;
 
         chip := Rectangle {
@@ -543,7 +543,7 @@ component RuleGenIgnoredView inherits Rectangle {
         y: 2px;
         width: parent.width - 12px;
         height: parent.height - 4px;
-        spacing: 6px;
+        spacing: Theme.spacing-6;
         cross-axis-alignment: center;
 
         ignored-chip := Rectangle {
@@ -620,7 +620,7 @@ component RuleGenMasterRow inherits Rectangle {
         y: 0;
         width: parent.width;
         height: parent.height;
-        spacing: 6px;
+        spacing: Theme.spacing-6;
         cross-axis-alignment: center;
 
         Text {
@@ -699,12 +699,12 @@ component RuleGenQrCardView inherits Rectangle {
         y: 6px;
         width: parent.width - 12px;
         height: parent.height - 12px;
-        spacing: 6px;
+        spacing: Theme.spacing-6;
 
         HorizontalLayout {
             width: 100%;
             height: 26px;
-            spacing: 6px;
+            spacing: Theme.spacing-6;
             cross-axis-alignment: center;
 
             RuleGenTextStrip {
@@ -781,7 +781,7 @@ component RuleGenQrCardView inherits Rectangle {
 
         if root.data.selected : VerticalLayout {
             width: 100%;
-            spacing: 4px;
+            spacing: Theme.spacing-4;
 
             for segment in root.segments : RuleGenSegmentView {
                 segment: segment;
@@ -896,12 +896,12 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                 y: 12px;
                 width: parent.width - 32px;
                 height: parent.height - 24px;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
 
                 // 头部：标题 + 关闭。
                 HorizontalLayout {
                     height: 30px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "从图生成 · 规则配置";
@@ -927,7 +927,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                 // 标签页行：识别文本 / 二维码文本 | 忽略通配 | 参考图。
                 HorizontalLayout {
                     height: 30px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     text-tab := Button {
                         text: "识别文本";
@@ -977,7 +977,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                 // 主体：左侧图片画布 + 右侧双轨内容。
                 HorizontalLayout {
                     vertical-stretch: 1;
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
 
                     // 左侧画布：参考图与行/段/二维码叠层。
                     Rectangle {
@@ -1090,7 +1090,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         height: 100%;
-                        spacing: 6px;
+                        spacing: Theme.spacing-6;
 
                         if RuleGenState.lines-error != "" && RuleGenState.active-tab == 0 : Rectangle {
                             height: 28px;
@@ -1104,7 +1104,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                 y: 0;
                                 width: parent.width - 16px;
                                 height: parent.height;
-                                spacing: 8px;
+                                spacing: Theme.spacing-8;
 
                                 Text {
                                     horizontal-stretch: 1;
@@ -1138,7 +1138,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                 y: 0;
                                 width: parent.width - 16px;
                                 height: parent.height;
-                                spacing: 8px;
+                                spacing: Theme.spacing-8;
 
                                 Text {
                                     horizontal-stretch: 1;
@@ -1163,15 +1163,15 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         // 识别文本标签页：左全文拖选 + 右匹配规则/段配置。
                         if RuleGenState.active-tab == 0 : HorizontalLayout {
                             vertical-stretch: 1;
-                            spacing: 8px;
+                            spacing: Theme.spacing-8;
 
                             VerticalLayout {
                                 width: 46%;
-                                spacing: 6px;
+                                spacing: Theme.spacing-6;
 
                                 HorizontalLayout {
                                     height: 26px;
-                                    spacing: 6px;
+                                    spacing: Theme.spacing-6;
 
                                     if RuleGenState.view-only : Text {
                                         text: "查看模式(只读)";
@@ -1209,7 +1209,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                                     lines-layout := VerticalLayout {
                                         width: parent.content-width;
-                                        spacing: 4px;
+                                        spacing: Theme.spacing-4;
 
                                         for line in RuleGenState.lines : RuleGenTextStrip {
                                             rows: line.rows;
@@ -1249,7 +1249,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 6px;
+                                spacing: Theme.spacing-6;
 
                                 RuleGenMasterRow {
                                     title: "匹配规则";
@@ -1269,7 +1269,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                                     line-config-layout := VerticalLayout {
                                         width: parent.width;
-                                        spacing: 4px;
+                                        spacing: Theme.spacing-4;
 
                                         for segment in RuleGenState.line-segments : RuleGenSegmentView {
                                             segment: segment;
@@ -1294,7 +1294,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         // 二维码文本标签页：无码时添加入口 + 码卡列表。
                         if RuleGenState.active-tab == 1 : VerticalLayout {
                             vertical-stretch: 1;
-                            spacing: 6px;
+                            spacing: Theme.spacing-6;
 
                             if !RuleGenState.view-only && RuleGenState.qr-cards.length == 0
                                 && !RuleGenState.qr-loading : HorizontalLayout {
@@ -1319,7 +1319,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                                 qr-layout := VerticalLayout {
                                     width: parent.width;
-                                    spacing: 8px;
+                                    spacing: Theme.spacing-8;
 
                                     for qr-card in RuleGenState.qr-cards : RuleGenQrCardView {
                                         data: qr-card;
@@ -1372,7 +1372,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                 // 底部操作栏。
                 HorizontalLayout {
                     height: 32px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
                     alignment: end;
 
                     test-button := Button {
@@ -1479,7 +1479,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                     x: 20px;
                     y: 16px;
                     width: parent.width - 40px;
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
 
                     Text {
                         text: RuleGenMessageState.title;
@@ -1515,7 +1515,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: end;
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
 
                         danger-button := Button {
                             text: RuleGenMessageState.accept-text;

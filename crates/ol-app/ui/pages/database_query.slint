@@ -346,13 +346,13 @@ export component DatabaseQueryPage inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：仅刷新（描边按钮）。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {
@@ -397,8 +397,8 @@ export component DatabaseQueryPage inherits Rectangle {
                 clip: true;
 
                 VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
+                    padding: Theme.spacing-12;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "数据表";
@@ -463,7 +463,7 @@ export component DatabaseQueryPage inherits Rectangle {
 
                                 list-content := VerticalLayout {
                                     width: list-flick.width;
-                                    spacing: 0px;
+                                    spacing: Theme.spacing-0;
 
                                     for item[index] in DatabaseQueryState.tables : Rectangle {
                                         height: Theme.row-height;
@@ -538,8 +538,8 @@ export component DatabaseQueryPage inherits Rectangle {
                 clip: true;
 
                 VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
+                    padding: Theme.spacing-12;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "字段详情";
@@ -606,7 +606,7 @@ export component DatabaseQueryPage inherits Rectangle {
                                 y: 0;
                                 width: 100%;
                                 height: 100%;
-                                spacing: 0px;
+                                spacing: Theme.spacing-0;
 
                                 // 表头：六列标题由 Rust 按固定顺序写入。
                                 Rectangle {
@@ -618,7 +618,7 @@ export component DatabaseQueryPage inherits Rectangle {
                                         y: 0;
                                         width: 100%;
                                         height: 100%;
-                                        spacing: 0px;
+                                        spacing: Theme.spacing-0;
 
                                         HeaderCell {
                                             title: DatabaseQueryState.headers[0];
@@ -673,7 +673,7 @@ export component DatabaseQueryPage inherits Rectangle {
 
                                         rows-layout := VerticalLayout {
                                             width: table-flick.width;
-                                            spacing: 0px;
+                                            spacing: Theme.spacing-0;
 
                                             for row[row-index] in DatabaseQueryState.columns : Rectangle {
                                                 height: Theme.row-height;
@@ -684,7 +684,7 @@ export component DatabaseQueryPage inherits Rectangle {
                                                     y: 0;
                                                     width: 100%;
                                                     height: 100%;
-                                                    spacing: 0px;
+                                                    spacing: Theme.spacing-0;
 
                                                     DataCell {
                                                         value: row.name;

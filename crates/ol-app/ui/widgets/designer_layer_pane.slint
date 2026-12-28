@@ -193,9 +193,9 @@ component DesignerLayerRowView inherits Rectangle {
         y: 1px;
         width: parent.width - 8px;
         height: parent.height - 2px;
-        padding-left: 6px;
-        padding-right: 4px;
-        spacing: 4px;
+        padding-left: Theme.spacing-6;
+        padding-right: Theme.spacing-4;
+        spacing: Theme.spacing-4;
         cross-axis-alignment: center;
 
         // 类型图标。
@@ -250,7 +250,7 @@ component DesignerLayerRowView inherits Rectangle {
         // 显示名 + 类型名。
         if !root.editing : HorizontalLayout {
             horizontal-stretch: 1;
-            spacing: 2px;
+            spacing: Theme.spacing-2;
             cross-axis-alignment: center;
 
             Text {
@@ -397,7 +397,7 @@ export component DesignerLayerPane inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: 0;
+        spacing: Theme.spacing-0;
 
         // 纸张头行：点击折叠/展开，不参与选中（对齐源图层树）。
         paper-header := Rectangle {
@@ -480,7 +480,7 @@ export component DesignerLayerPane inherits Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width;
-                spacing: 1px;
+                spacing: Theme.spacing-1;
 
                 for entry[position] in DesignerLayerState.items : DesignerLayerRowView {
                     entry: entry;

@@ -93,13 +93,13 @@ export component OcrMatchPage inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：左侧打印控件、右侧识图操作，中间留白分隔两组。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             printer-combo := ComboBox {
@@ -174,8 +174,8 @@ export component OcrMatchPage inherits Rectangle {
                 border-radius: Theme.radius-md;
 
                 VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
+                    padding: Theme.spacing-20;
+                    spacing: Theme.spacing-12;
 
                     Text {
                         text: "图片预览";
@@ -256,7 +256,7 @@ export component OcrMatchPage inherits Rectangle {
 
                     // 识别内容折叠头：默认收起；展开后追加复制原文入口。
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         Button {
@@ -281,7 +281,7 @@ export component OcrMatchPage inherits Rectangle {
 
                     if !OcrMatchState.ocr-collapsed : VerticalLayout {
                         vertical-stretch: 1;
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
 
                         Text {
                             text: OcrMatchState.meta-text;
@@ -313,8 +313,8 @@ export component OcrMatchPage inherits Rectangle {
                 border-radius: Theme.radius-md;
 
                 VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
+                    padding: Theme.spacing-20;
+                    spacing: Theme.spacing-12;
 
                     Text {
                         text: "匹配数据";
@@ -325,7 +325,7 @@ export component OcrMatchPage inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         Text {
@@ -379,7 +379,7 @@ export component OcrMatchPage inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         Text {
@@ -403,7 +403,7 @@ export component OcrMatchPage inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         Text {
@@ -436,10 +436,10 @@ export component OcrMatchPage inherits Rectangle {
 
                             fields-layout := VerticalLayout {
                                 width: fields-flick.width;
-                                spacing: 8px;
+                                spacing: Theme.spacing-8;
 
                                 for row[index] in OcrMatchState.field-rows : VerticalLayout {
-                                    spacing: 4px;
+                                    spacing: Theme.spacing-4;
 
                                     Text {
                                         text: row.field-name;

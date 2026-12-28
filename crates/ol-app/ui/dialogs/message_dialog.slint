@@ -135,7 +135,7 @@ export component MessageDialog inherits Rectangle {
                 y: 20px;
                 width: parent.width - 40px;
                 height: parent.height - 40px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 Text {
                     text: DialogState.message.title;
@@ -164,7 +164,7 @@ export component MessageDialog inherits Rectangle {
                         x: 10px;
                         y: 8px;
                         width: parent.width - 20px;
-                        spacing: 6px;
+                        spacing: Theme.spacing-6;
                         cross-axis-alignment: center;
 
                         Text {
@@ -217,7 +217,7 @@ export component MessageDialog inherits Rectangle {
                 // 使用 start 对齐配合 stretch 空白，避免 end 对齐压缩弹性空白导致详情按钮贴向右侧。
                 HorizontalLayout {
                     alignment: start;
-                    spacing: root.has-cancel ? 8px : 0px;
+                    spacing: root.has-cancel ? Theme.spacing-8 : Theme.spacing-0;
                     cross-axis-alignment: center;
 
                     detail-button := Button {

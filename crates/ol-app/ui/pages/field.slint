@@ -110,13 +110,13 @@ export component FieldPage inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：仅新增与批量删除。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {

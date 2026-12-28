@@ -11,7 +11,7 @@ component InfoRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
 
-    spacing: 8px;
+    spacing: Theme.spacing-8;
 
     Text {
         text: root.label + ":";
@@ -91,7 +91,7 @@ export component DeveloperPage inherits Rectangle {
             y: 24px;
             width: parent.width - 48px;
             height: parent.height - 48px;
-            spacing: 12px;
+            spacing: Theme.spacing-12;
 
             // 已通过态：只有返回按钮可聚焦，Tab/Shift+Tab 保持在按钮上。
             if root.verified : FocusScope {
@@ -106,7 +106,7 @@ export component DeveloperPage inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
 
                     init => {
                         return-button.take-focus();
@@ -171,7 +171,7 @@ export component DeveloperPage inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 12px;
+                    spacing: Theme.spacing-12;
 
                     // 页面显示后焦点落在密码输入框（源 DeveloperView 首输入框聚焦）。
                     init => {

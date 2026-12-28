@@ -110,7 +110,7 @@ export component FormDialogFrame inherits Rectangle {
             y: 20px;
             width: parent.width - 40px;
             height: parent.height - 40px;
-            spacing: 12px;
+            spacing: Theme.spacing-12;
 
             Text {
                 text: root.title;
@@ -130,7 +130,7 @@ export component FormDialogFrame inherits Rectangle {
 
                 body-layout := VerticalLayout {
                     width: root.width - 40px;
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
                     @children
                 }
             }
@@ -144,7 +144,7 @@ export component FormDialogFrame inherits Rectangle {
 
             HorizontalLayout {
                 alignment: end;
-                spacing: root.secondary-visible ? 8px : 0px;
+                spacing: root.secondary-visible ? Theme.spacing-8 : Theme.spacing-0;
 
                 primary-button := Button {
                     text: root.primary-text;

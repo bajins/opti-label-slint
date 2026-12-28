@@ -123,13 +123,13 @@ export component SupPage inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：左侧操作按钮，右侧关键字搜索区。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {

@@ -159,13 +159,13 @@ export component PrinterQueryPage inherits Rectangle {
     property <float> remote-thumb-y: remote-max-scroll > 0.0 ? (-remote-flick.content-y / 1px) / remote-max-scroll * (remote-viewport-h - remote-thumb-h) : 0.0;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：仅刷新（主色按钮）。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {
@@ -185,7 +185,7 @@ export component PrinterQueryPage inherits Rectangle {
         // 本机打印机：标题 + 单列表格。
         VerticalLayout {
             vertical-stretch: 1;
-            spacing: 6px;
+            spacing: Theme.spacing-6;
 
             Text {
                 text: "本机打印机";
@@ -206,7 +206,7 @@ export component PrinterQueryPage inherits Rectangle {
                 accessible-label: "本机打印机";
 
                 VerticalLayout {
-                    spacing: 0px;
+                    spacing: Theme.spacing-0;
 
                     // 表头：单列「本机打印机名称」。
                     Rectangle {
@@ -250,7 +250,7 @@ export component PrinterQueryPage inherits Rectangle {
 
                             local-rows := VerticalLayout {
                                 width: local-flick.width;
-                                spacing: 0px;
+                                spacing: Theme.spacing-0;
 
                                 for name[index] in PrinterQueryState.local-printers : Rectangle {
                                     height: Theme.row-height;
@@ -336,7 +336,7 @@ export component PrinterQueryPage inherits Rectangle {
         // 远程打印机：标题 + 四列表格。
         VerticalLayout {
             vertical-stretch: 1;
-            spacing: 6px;
+            spacing: Theme.spacing-6;
 
             Text {
                 text: "远程打印机";
@@ -357,7 +357,7 @@ export component PrinterQueryPage inherits Rectangle {
                 accessible-label: "远程打印机";
 
                 VerticalLayout {
-                    spacing: 0px;
+                    spacing: Theme.spacing-0;
 
                     // 表头：客户端名称、IP 地址、端口、打印机列表。
                     Rectangle {
@@ -369,7 +369,7 @@ export component PrinterQueryPage inherits Rectangle {
                             y: 0;
                             width: 100%;
                             height: 100%;
-                            spacing: 0px;
+                            spacing: Theme.spacing-0;
 
                             HeaderCell {
                                 title: PrinterQueryState.remote-headers[0];
@@ -431,7 +431,7 @@ export component PrinterQueryPage inherits Rectangle {
 
                             remote-rows := VerticalLayout {
                                 width: remote-flick.width;
-                                spacing: 0px;
+                                spacing: Theme.spacing-0;
 
                                 for row[index] in PrinterQueryState.remote-rows : Rectangle {
                                     height: Theme.row-height;
@@ -445,7 +445,7 @@ export component PrinterQueryPage inherits Rectangle {
                                         y: 0;
                                         width: 100%;
                                         height: 100%;
-                                        spacing: 0px;
+                                        spacing: Theme.spacing-0;
 
                                         DataCell {
                                             value: row.client-name;

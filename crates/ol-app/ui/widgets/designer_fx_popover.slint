@@ -125,10 +125,10 @@ export component DesignerFxPopover inherits Rectangle {
                 y: 12px;
                 width: parent.width - 24px;
                 height: parent.height - 24px;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
                     cross-axis-alignment: center;
 
                     Text {
@@ -179,12 +179,12 @@ export component DesignerFxPopover inherits Rectangle {
                         x: 0;
                         y: 0;
                         width: parent.width;
-                        spacing: 1px;
+                        spacing: Theme.spacing-1;
 
                         for group-title[group-index] in DesignerFxState.groups : VerticalLayout {
                             visible: DesignerFxState.group-active[group-index];
                             width: 100%;
-                            spacing: 1px;
+                            spacing: Theme.spacing-1;
 
                             Text {
                                 height: 22px;

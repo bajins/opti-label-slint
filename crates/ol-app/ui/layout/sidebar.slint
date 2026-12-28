@@ -77,9 +77,9 @@ component NavRowItem inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.data.group ? 4px : 24px;
-        padding-right: 8px;
-        spacing: 6px;
+        padding-left: root.data.group ? Theme.spacing-4 : Theme.spacing-24;
+        padding-right: Theme.spacing-8;
+        spacing: Theme.spacing-6;
 
         if root.data.group : Text {
             text: root.data.expanded ? "-" : "+";
@@ -159,8 +159,8 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 品牌区：32px Logo + 应用名；双击打开关于弹窗，键盘聚焦后 Enter/Space 等价触发。
         brand := Rectangle {
@@ -180,7 +180,7 @@ export component Sidebar inherits Rectangle {
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
 
                 Rectangle {
                     width: 32px;
@@ -266,9 +266,9 @@ export component Sidebar inherits Rectangle {
             }
 
             VerticalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: 0px;
+                padding-left: Theme.spacing-8;
+                padding-right: Theme.spacing-8;
+                spacing: Theme.spacing-0;
 
                 Text {
                     text: "搜索菜单";
@@ -341,7 +341,7 @@ export component Sidebar inherits Rectangle {
 
                 nav-list := VerticalLayout {
                     width: 246px;
-                    spacing: 2px;
+                    spacing: Theme.spacing-2;
 
                     for row[index] in root.nav-rows : NavRowItem {
                         data: row;

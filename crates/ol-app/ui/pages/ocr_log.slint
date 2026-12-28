@@ -83,13 +83,13 @@ export component OcrLogPage inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：左侧删除/刷新，右侧识别号与状态筛选、查询。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {

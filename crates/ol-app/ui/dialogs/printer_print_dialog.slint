@@ -418,7 +418,7 @@ export component PrinterPrintDialog inherits Rectangle {
                 y: 18px;
                 width: parent.width - 40px;
                 height: parent.height - 36px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 Text {
                     text: PrinterPrintDialogState.title;
@@ -431,7 +431,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
                 HorizontalLayout {
                     vertical-stretch: 1;
-                    spacing: 12px;
+                    spacing: Theme.spacing-12;
 
                     // 左栏：打印机 + 打印设置 + 取值（固定 300px，可滚动）。
                     Rectangle {
@@ -448,11 +448,11 @@ export component PrinterPrintDialog inherits Rectangle {
 
                             params-layout := VerticalLayout {
                                 width: 100%;
-                                spacing: 8px;
+                                spacing: Theme.spacing-8;
 
                                 HorizontalLayout {
                                     height: 32px;
-                                    spacing: 6px;
+                                    spacing: Theme.spacing-6;
                                     cross-axis-alignment: center;
 
                                     Text {
@@ -618,7 +618,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
                                 HorizontalLayout {
                                     height: 32px;
-                                    spacing: 6px;
+                                    spacing: Theme.spacing-6;
                                     cross-axis-alignment: center;
 
                                     Text {
@@ -720,7 +720,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     print-button := Button {
                         text: "打印";

@@ -173,10 +173,10 @@ export component DesignerFieldDialog inherits Rectangle {
 
             VerticalLayout {
                 width: 100%;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "标识";
@@ -196,7 +196,7 @@ export component DesignerFieldDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "名称";
@@ -219,7 +219,7 @@ export component DesignerFieldDialog inherits Rectangle {
                 VerticalLayout {
                     visible: DesignerFieldDialogState.calc;
                     width: 100%;
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "计算公式";
@@ -240,10 +240,10 @@ export component DesignerFieldDialog inherits Rectangle {
                 VerticalLayout {
                     visible: !DesignerFieldDialogState.calc;
                     width: 100%;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "类型";
@@ -261,7 +261,7 @@ export component DesignerFieldDialog inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "显示格式";

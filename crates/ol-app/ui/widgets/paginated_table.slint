@@ -639,7 +639,7 @@ export component PaginatedTableView inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: 0px;
+        spacing: Theme.spacing-0;
 
         // 数据区：单个 Flickable 同时承载表头与数据行，保证横向滚动时列严格对齐。
         flick := Flickable {
@@ -650,7 +650,7 @@ export component PaginatedTableView inherits Rectangle {
 
             table-content := VerticalLayout {
                 width: max(flick.width, header-row.preferred-width);
-                spacing: 0px;
+                spacing: Theme.spacing-0;
 
                 // 表头。
                 Rectangle {
@@ -662,7 +662,7 @@ export component PaginatedTableView inherits Rectangle {
                         y: 0;
                         width: parent.width;
                         height: parent.height;
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         // 表头三态全选框。
                         Rectangle {
@@ -764,7 +764,7 @@ export component PaginatedTableView inherits Rectangle {
 
                 // 加载中：显示 6 行骨架占位。
                 if root.loading : VerticalLayout {
-                    spacing: 0px;
+                    spacing: Theme.spacing-0;
                     for i in 6 : Rectangle {
                         height: root.row-height;
                         background: Theme.bg;
@@ -774,7 +774,7 @@ export component PaginatedTableView inherits Rectangle {
                             y: 0;
                             width: parent.width;
                             height: parent.height;
-                            spacing: 0px;
+                            spacing: Theme.spacing-0;
 
                             Rectangle {
                                 min-width: 40px;
@@ -826,7 +826,7 @@ export component PaginatedTableView inherits Rectangle {
 
                 // 数据行：固定行高，按列定义渲染单元格。
                 if !root.loading : VerticalLayout {
-                    spacing: 0px;
+                    spacing: Theme.spacing-0;
                     for row[index] in root.rows : Rectangle {
                         height: root.row-height;
                         background: row.selected ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : Theme.bg);
@@ -859,7 +859,7 @@ export component PaginatedTableView inherits Rectangle {
                             y: 0;
                             width: parent.width;
                             height: parent.height;
-                            spacing: 0px;
+                            spacing: Theme.spacing-0;
 
                             // 行勾选框。
                             Rectangle {
@@ -989,9 +989,9 @@ export component PaginatedTableView inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 6px;
+                padding-left: Theme.spacing-12;
+                padding-right: Theme.spacing-12;
+                spacing: Theme.spacing-6;
                 cross-axis-alignment: center;
 
                 Text {

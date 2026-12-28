@@ -99,14 +99,14 @@ export component PrinterDesignerPane inherits FocusScope {
         opacity: DesignerPaneState.editable ? 1.0 : 0.65;
 
         VerticalLayout {
-            spacing: 0;
+            spacing: Theme.spacing-0;
 
             // 设计器内部工具栏（源 TplDesignerPane 顶部独立 DesignerToolbar）。
             DesignerToolbar { }
 
             HorizontalLayout {
                 vertical-stretch: 1;
-                spacing: 0;
+                spacing: Theme.spacing-0;
 
             // 左侧固定 218px：控件库 / 图层。
             Rectangle {
@@ -123,7 +123,7 @@ export component PrinterDesignerPane inherits FocusScope {
                 }
 
                 VerticalLayout {
-                    spacing: 0;
+                    spacing: Theme.spacing-0;
 
                     Tabs {
                         width: 100%;
@@ -145,7 +145,7 @@ export component PrinterDesignerPane inherits FocusScope {
             VerticalLayout {
                 horizontal-stretch: 1;
                 height: 100%;
-                spacing: 0;
+                spacing: Theme.spacing-0;
 
                 DesignerCanvasView {
                     vertical-stretch: 1;
@@ -169,7 +169,7 @@ export component PrinterDesignerPane inherits FocusScope {
                 }
 
                 VerticalLayout {
-                    spacing: 0;
+                    spacing: Theme.spacing-0;
 
                     Tabs {
                         x: 1px;

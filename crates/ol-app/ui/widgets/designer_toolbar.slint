@@ -102,12 +102,12 @@ export component DesignerToolbar inherits Rectangle {
         y: 2px;
         width: parent.width - 16px;
         height: parent.height - 4px;
-        spacing: 2px;
+        spacing: Theme.spacing-2;
 
         // 第一行：撤销/重做 │ 复制/粘贴/删除 │ 对齐 8 项。
         HorizontalLayout {
             height: 30px;
-            spacing: 4px;
+            spacing: Theme.spacing-4;
             cross-axis-alignment: center;
 
             ToolbarButton {
@@ -174,7 +174,7 @@ export component DesignerToolbar inherits Rectangle {
         // 第二行：文本组 │ 层级 4 项。
         HorizontalLayout {
             height: 30px;
-            spacing: 4px;
+            spacing: Theme.spacing-4;
             cross-axis-alignment: center;
 
             ToolbarButton {
@@ -238,7 +238,7 @@ export component DesignerToolbar inherits Rectangle {
             // 字体颜色：文本输入 + 色块（源 ColorPicker；无逐键过滤/弹窗差异登记 parity）。
             HorizontalLayout {
                 height: 26px;
-                spacing: 2px;
+                spacing: Theme.spacing-2;
 
                 color-input := Input {
                     width: 78px;

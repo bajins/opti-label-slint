@@ -82,11 +82,11 @@ export component DesignerCanvasView inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        spacing: 0;
+        spacing: Theme.spacing-0;
 
         // 顶部标尺：左/右角块 + 水平刻度。
         HorizontalLayout {
-            spacing: 0;
+            spacing: Theme.spacing-0;
             height: Theme.designer-ruler-size;
 
             Rectangle {
@@ -108,7 +108,7 @@ export component DesignerCanvasView inherits Rectangle {
 
         // 中部：左标尺 + 视口 + 右标尺。
         HorizontalLayout {
-            spacing: 0;
+            spacing: Theme.spacing-0;
             vertical-stretch: 1;
 
             VerticalRuler {
@@ -407,7 +407,7 @@ export component DesignerCanvasView inherits Rectangle {
 
         // 底部标尺：左/右角块 + 水平刻度。
         HorizontalLayout {
-            spacing: 0;
+            spacing: Theme.spacing-0;
             height: Theme.designer-ruler-size;
 
             Rectangle {
@@ -450,7 +450,7 @@ export component DesignerStatusBar inherits Rectangle {
         y: 1px;
         width: parent.width - 16px;
         height: parent.height - 1px;
-        spacing: 6px;
+        spacing: Theme.spacing-6;
         cross-axis-alignment: center;
 
         Text {

@@ -114,8 +114,8 @@ export component DesignerToolboxPane inherits Rectangle {
             x: 0;
             y: 0;
             width: parent.width;
-            padding: 6px;
-            spacing: 2px;
+            padding: Theme.spacing-6;
+            spacing: Theme.spacing-2;
 
             for item in DesignerPaneState.tools : DesignerToolEntry {
                 glyph: item.glyph;

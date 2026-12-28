@@ -88,11 +88,11 @@ export component RuleGenEscapeDialog inherits Rectangle {
                 y: 16px;
                 width: parent.width - 40px;
                 height: parent.height - 32px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 HorizontalLayout {
                     height: 32px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "格式转换模板";
@@ -117,12 +117,12 @@ export component RuleGenEscapeDialog inherits Rectangle {
 
                 HorizontalLayout {
                     vertical-stretch: 1;
-                    spacing: 16px;
+                    spacing: Theme.spacing-16;
 
                     // 左栏：形近字纠正。
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "形近字纠正";
@@ -132,7 +132,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
                         }
 
                         for template[index] in RuleGenEscapeState.templates : VerticalLayout {
-                            spacing: 0px;
+                            spacing: Theme.spacing-0;
 
                             CheckBox {
                                 checked: RuleGenEscapeState.checked[index];
@@ -144,7 +144,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                padding-left: 24px;
+                                padding-left: Theme.spacing-24;
 
                                 Text {
                                     horizontal-stretch: 1;
@@ -160,7 +160,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
                     // 右栏：日期格式转换。
                     VerticalLayout {
                         horizontal-stretch: 1;
-                        spacing: 6px;
+                        spacing: Theme.spacing-6;
 
                         Text {
                             text: "日期格式转换";
@@ -228,7 +228,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     apply-button := Button {
                         text: "确认";

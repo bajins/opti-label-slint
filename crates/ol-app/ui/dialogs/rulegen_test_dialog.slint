@@ -100,11 +100,11 @@ export component RuleGenTestDialog inherits Rectangle {
                 y: 16px;
                 width: parent.width - 40px;
                 height: parent.height - 32px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 HorizontalLayout {
                     height: 32px;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Text {
                         text: "测试";
@@ -159,10 +159,10 @@ export component RuleGenTestDialog inherits Rectangle {
 
                     qr-rows := VerticalLayout {
                         width: parent.width;
-                        spacing: 6px;
+                        spacing: Theme.spacing-6;
 
                         for item[index] in RuleGenTestState.qr-inputs : HorizontalLayout {
-                            spacing: 8px;
+                            spacing: Theme.spacing-8;
                             height: 32px;
 
                             qr-input := Input {
@@ -196,10 +196,10 @@ export component RuleGenTestDialog inherits Rectangle {
 
                 VerticalLayout {
                     height: 24px;
-                    spacing: 0px;
+                    spacing: Theme.spacing-0;
 
                     HorizontalLayout {
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         Text {
                             width: 25%;
@@ -240,7 +240,7 @@ export component RuleGenTestDialog inherits Rectangle {
 
                     results-rows := VerticalLayout {
                         width: parent.width;
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         for row[index] in RuleGenTestState.results : Rectangle {
                             height: 26px;
@@ -251,7 +251,7 @@ export component RuleGenTestDialog inherits Rectangle {
                                 y: 0;
                                 width: 100%;
                                 height: 100%;
-                                spacing: 0px;
+                                spacing: Theme.spacing-0;
 
                                 Text {
                                     width: 25%;

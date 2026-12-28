@@ -148,7 +148,7 @@ component DesignerPropertyRowView inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        spacing: 4px;
+        spacing: Theme.spacing-4;
         cross-axis-alignment: center;
 
         Text {
@@ -432,7 +432,7 @@ component DesignerPropertyRowView inherits Rectangle {
         y: 0;
         width: 100%;
         height: 100%;
-        spacing: 2px;
+        spacing: Theme.spacing-2;
 
         Text {
             height: 16px;
@@ -444,7 +444,7 @@ component DesignerPropertyRowView inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 4px;
+            spacing: Theme.spacing-4;
 
             area-input := TextArea {
                 horizontal-stretch: 1;
@@ -539,7 +539,7 @@ component DesignerPropertyRowView inherits Rectangle {
 
                     option-stack := VerticalLayout {
                         width: parent.width;
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         for option[option-index] in DesignerPropertyState.options : Rectangle {
                             visible: option.row == root.row-index;
@@ -651,12 +651,12 @@ export component DesignerPropertyPane inherits Rectangle {
             x: 0;
             y: 0;
             width: parent.width;
-            padding: 6px;
-            spacing: 4px;
+            padding: Theme.spacing-6;
+            spacing: Theme.spacing-4;
 
             for group[index] in DesignerPropertyState.groups : VerticalLayout {
                 width: 100%;
-                spacing: 2px;
+                spacing: Theme.spacing-2;
 
                 // 分类头：折叠/展开（源 Accordion 同时只展开一组）。
                 group-header := Rectangle {
@@ -734,7 +734,7 @@ export component DesignerPropertyPane inherits Rectangle {
                 // 属性行：按分类过滤（折叠分组不实例化）。
                 if group.expanded : VerticalLayout {
                     width: 100%;
-                    spacing: 2px;
+                    spacing: Theme.spacing-2;
 
                     for row[row-index] in DesignerPropertyState.rows : DesignerPropertyRowView {
                         visible: row.group == group.title;

@@ -234,10 +234,10 @@ export component DesignerSourceDialog inherits Rectangle {
 
             VerticalLayout {
                 width: 100%;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "名称";
@@ -257,7 +257,7 @@ export component DesignerSourceDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "类型";
@@ -278,10 +278,10 @@ export component DesignerSourceDialog inherits Rectangle {
                 VerticalLayout {
                     visible: DesignerSourceDialogState.type-index == 0;
                     width: 100%;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "JDBC URL";
@@ -301,7 +301,7 @@ export component DesignerSourceDialog inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "用户名";
@@ -321,7 +321,7 @@ export component DesignerSourceDialog inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: Theme.spacing-4;
 
                         Text {
                             text: "密码";
@@ -346,7 +346,7 @@ export component DesignerSourceDialog inherits Rectangle {
                 VerticalLayout {
                     visible: DesignerSourceDialogState.type-index == 1;
                     width: 100%;
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "Excel 文件";
@@ -355,7 +355,7 @@ export component DesignerSourceDialog inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         excel-path-input := Input {
@@ -381,7 +381,7 @@ export component DesignerSourceDialog inherits Rectangle {
                 // JSON URL 字段组。
                 VerticalLayout {
                     visible: DesignerSourceDialogState.type-index == 2;
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "JSON URL";
@@ -402,7 +402,7 @@ export component DesignerSourceDialog inherits Rectangle {
 
                 // 连接测试字段行：字段标签「连接测试」+ 按钮 + 内联结果（对齐源 formRow）。
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
                     cross-axis-alignment: center;
 
                     Text {

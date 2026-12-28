@@ -169,10 +169,10 @@ export component PrinterTplCreateDialog inherits Rectangle {
             }
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "引擎类型";
@@ -189,7 +189,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "模板名称";
@@ -208,7 +208,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "纸张宽度";
@@ -227,7 +227,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "纸张高度";
@@ -247,7 +247,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
 
                 // 模板文件行：仅在选中非 OPTI_LABEL 引擎时显示。
                 if root.file-visible : VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     // 条件分支内的焦点镜像与取焦监听：让根级焦点循环间接访问按钮。
                     property <bool> file-focus-mirror: select-file-button.has-focus;
@@ -268,7 +268,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
                         Text {
@@ -291,7 +291,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Theme.spacing-4;
 
                     Text {
                         text: "备注";

@@ -193,8 +193,8 @@ component SearchDialog inherits Rectangle {
             }
 
             VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                padding: Theme.spacing-16;
+                spacing: Theme.spacing-10;
 
                 HorizontalLayout {
                     Text {
@@ -246,7 +246,7 @@ component SearchDialog inherits Rectangle {
 
                     results-list := VerticalLayout {
                         width: 568px;
-                        spacing: 2px;
+                        spacing: Theme.spacing-2;
 
                         for result[i] in root.results : Rectangle {
                             height: 34px;
@@ -261,9 +261,9 @@ component SearchDialog inherits Rectangle {
                             }
 
                             HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 4px;
+                                padding-left: Theme.spacing-10;
+                                padding-right: Theme.spacing-10;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: result.group + " ›";
@@ -307,7 +307,7 @@ component SearchDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     open-button := Button {
                         text: "打开";
@@ -476,7 +476,7 @@ component ThemeDialog inherits Rectangle {
                 y: 20px;
                 width: parent.width - 40px;
                 height: parent.height - 40px;
-                spacing: 12px;
+                spacing: Theme.spacing-12;
 
                 Text {
                     text: "主题";
@@ -492,7 +492,7 @@ component ThemeDialog inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
 
                     ThemeOption {
                         title: "浅色";
@@ -522,7 +522,7 @@ component ThemeDialog inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: Theme.spacing-10;
 
                     AccentSwatch {
                         swatch: #0969da;
@@ -598,7 +598,7 @@ component ThemeDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     close-button := Button {
                         text: "关闭";
@@ -626,7 +626,7 @@ component InfoRow inherits HorizontalLayout {
     in property <string> value;
 
     height: 28px;
-    spacing: 8px;
+    spacing: Theme.spacing-8;
 
     Text {
         text: root.label;
@@ -705,7 +705,7 @@ component DiagnosticsDialog inherits Rectangle {
                 y: 20px;
                 width: parent.width - 40px;
                 height: parent.height - 40px;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
 
                 Text {
                     text: "诊断信息";

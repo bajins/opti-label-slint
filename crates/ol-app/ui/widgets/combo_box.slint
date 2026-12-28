@@ -118,7 +118,7 @@ export component ComboBox inherits Rectangle {
         y: 0;
         width: parent.width - 16px;
         height: parent.height;
-        spacing: 4px;
+        spacing: Theme.spacing-4;
         cross-axis-alignment: center;
 
         Text {
@@ -264,7 +264,7 @@ export component ComboBox inherits Rectangle {
 
                     option-list := VerticalLayout {
                         width: root.width - 8px;
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         for item[index] in root.items : Rectangle {
                             height: Theme.row-height;

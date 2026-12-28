@@ -382,7 +382,7 @@ component SubTable inherits Rectangle {
     }
 
     VerticalLayout {
-        spacing: 0px;
+        spacing: Theme.spacing-0;
 
         // 表头。
         Rectangle {
@@ -394,7 +394,7 @@ component SubTable inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                spacing: 0px;
+                spacing: Theme.spacing-0;
 
                 for col[col-index] in root.columns : Rectangle {
                     min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
@@ -432,7 +432,7 @@ component SubTable inherits Rectangle {
 
             body := VerticalLayout {
                 width: root.width - 2px;
-                spacing: 0px;
+                spacing: Theme.spacing-0;
 
                 if root.rows.length == 0 : Rectangle {
                     height: 120px;
@@ -489,7 +489,7 @@ component SubTable inherits Rectangle {
                         y: 0;
                         width: parent.width;
                         height: parent.height;
-                        spacing: 0px;
+                        spacing: Theme.spacing-0;
 
                         for col[col-index] in root.columns : Rectangle {
                             min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
@@ -622,13 +622,13 @@ export component LabelTplPage inherits Rectangle {
 
     // ============================ 列表视图 ============================
     if LabelTplPageState.list-visible : VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 顶部工具栏：新增、删除与弹性空白。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {
@@ -708,13 +708,13 @@ export component LabelTplPage inherits Rectangle {
 
     // ============================ 详情视图 ============================
     if LabelTplPageState.detail-visible : VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: Theme.spacing-12;
+        spacing: Theme.spacing-8;
 
         // 详情工具栏：新增/复制/编辑/保存/放弃/删除 + Spacer + 返回。
         HorizontalLayout {
             height: 32px;
-            spacing: 8px;
+            spacing: Theme.spacing-8;
             cross-axis-alignment: center;
 
             Button {
@@ -799,7 +799,7 @@ export component LabelTplPage inherits Rectangle {
 
             detail-body := VerticalLayout {
                 width: detail-flick.width;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 // ---------- 基本信息卡 ----------
                 Card {
@@ -811,7 +811,7 @@ export component LabelTplPage inherits Rectangle {
                         y: 12px;
                         width: parent.width - 24px;
                         height: parent.height - 24px;
-                        spacing: 10px;
+                        spacing: Theme.spacing-10;
 
                         Text {
                             text: "基本信息";
@@ -822,11 +822,11 @@ export component LabelTplPage inherits Rectangle {
 
                         // 第一行：编码 / 名称。
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Theme.spacing-12;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "编码";
@@ -847,7 +847,7 @@ export component LabelTplPage inherits Rectangle {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "名称";
@@ -868,11 +868,11 @@ export component LabelTplPage inherits Rectangle {
 
                         // 第二行：优先级 / 启用。
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Theme.spacing-12;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "优先级";
@@ -892,7 +892,7 @@ export component LabelTplPage inherits Rectangle {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "启用";
@@ -914,7 +914,7 @@ export component LabelTplPage inherits Rectangle {
 
                         // 识别匹配规则：恒只读多行文本，主规则由「从图生成」合成。
                         VerticalLayout {
-                            spacing: 4px;
+                            spacing: Theme.spacing-4;
 
                             Text {
                                 text: "识别匹配规则";
@@ -933,7 +933,7 @@ export component LabelTplPage inherits Rectangle {
 
                         // 二维码匹配规则：恒只读多行文本，由「从图生成」合成。
                         VerticalLayout {
-                            spacing: 4px;
+                            spacing: Theme.spacing-4;
 
                             Text {
                                 text: "二维码匹配规则";
@@ -952,11 +952,11 @@ export component LabelTplPage inherits Rectangle {
 
                         // 净化码内容：半宽下拉，初值按模板覆盖/系统配置解析。
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Theme.spacing-12;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "净化码内容";
@@ -982,7 +982,7 @@ export component LabelTplPage inherits Rectangle {
 
                         // 备注：2 行输入。
                         VerticalLayout {
-                            spacing: 4px;
+                            spacing: Theme.spacing-4;
 
                             Text {
                                 text: "备注";
@@ -1001,7 +1001,7 @@ export component LabelTplPage inherits Rectangle {
 
                         // 校验错误：逐条展示，提交时刷新。
                         if LabelTplPageState.errors.length > 0 : VerticalLayout {
-                            spacing: 2px;
+                            spacing: Theme.spacing-2;
 
                             for error in LabelTplPageState.errors : Text {
                                 text: error;
@@ -1013,11 +1013,11 @@ export component LabelTplPage inherits Rectangle {
 
                         // 审计两行：创建人/创建时间、更新人/更新时间（ADD/COPY 显示 --）。
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Theme.spacing-12;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "创建人";
@@ -1034,7 +1034,7 @@ export component LabelTplPage inherits Rectangle {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "创建时间";
@@ -1051,11 +1051,11 @@ export component LabelTplPage inherits Rectangle {
                         }
 
                         HorizontalLayout {
-                            spacing: 12px;
+                            spacing: Theme.spacing-12;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "更新人";
@@ -1072,7 +1072,7 @@ export component LabelTplPage inherits Rectangle {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: Theme.spacing-4;
 
                                 Text {
                                     text: "更新时间";
@@ -1100,7 +1100,7 @@ export component LabelTplPage inherits Rectangle {
                         y: 12px;
                         width: parent.width - 24px;
                         height: parent.height - 24px;
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
 
                         Text {
                             text: "模板参考图";
@@ -1124,7 +1124,7 @@ export component LabelTplPage inherits Rectangle {
                         }
 
                         HorizontalLayout {
-                            spacing: 8px;
+                            spacing: Theme.spacing-8;
 
                             Button {
                                 text: "选择图片";
@@ -1169,10 +1169,10 @@ export component LabelTplPage inherits Rectangle {
 
                 // 规则页签：顶部「从图生成」+ 只读规则表（双击行查看规则详情）。
                 if LabelTplPageState.tab-index == 0 : VerticalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
 
                         Button {
                             text: "从图生成";
@@ -1202,10 +1202,10 @@ export component LabelTplPage inherits Rectangle {
 
                 // 关联供应商页签：关联/取消关联 + 勾选/双击行关联表。
                 if LabelTplPageState.tab-index == 1 : VerticalLayout {
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: Theme.spacing-8;
 
                         Button {
                             text: "关联";

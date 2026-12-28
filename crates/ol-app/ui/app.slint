@@ -155,7 +155,7 @@ component CloseActionDialog inherits Rectangle {
                 y: 20px;
                 width: parent.width - 40px;
                 height: parent.height - 40px;
-                spacing: 10px;
+                spacing: Theme.spacing-10;
 
                 Text {
                     text: "关闭窗口";
@@ -174,7 +174,7 @@ component CloseActionDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     Button {
                         text: "最小化到托盘";
@@ -260,8 +260,8 @@ component ConfirmExitDialog inherits Rectangle {
             border-radius: Theme.radius-md;
 
             VerticalLayout {
-                padding: 20px;
-                spacing: 10px;
+                padding: Theme.spacing-20;
+                spacing: Theme.spacing-10;
 
                 Text {
                     text: "退出程序";
@@ -285,9 +285,9 @@ component ConfirmExitDialog inherits Rectangle {
                     border-radius: Theme.radius-md;
 
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
+                        padding-left: Theme.spacing-10;
+                        padding-right: Theme.spacing-10;
+                        spacing: Theme.spacing-6;
 
                         Text {
                             text: "⚠";
@@ -307,7 +307,7 @@ component ConfirmExitDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: 8px;
+                    spacing: Theme.spacing-8;
 
                     // 危险按钮在左、取消在右，与源危险确认弹窗一致。
                     Button {
@@ -356,7 +356,7 @@ component StartupErrorPage inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            padding: 24px;
+            padding: Theme.spacing-24;
 
             Card {
                 width: 480px;
@@ -367,7 +367,7 @@ component StartupErrorPage inherits Rectangle {
                     y: 20px;
                     width: parent.width - 40px;
                     height: parent.height - 40px;
-                    spacing: 12px;
+                    spacing: Theme.spacing-12;
 
                     Text {
                         text: root.title;

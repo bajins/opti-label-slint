@@ -37,7 +37,7 @@ export component ToastHost inherits Rectangle {
         y: 16px;
         width: 360px;
         height: self.preferred-height;
-        spacing: 8px;
+        spacing: Theme.spacing-8;
 
         for item in ToastState.items : Rectangle {
             height: toast-row.preferred-height + 16px;
@@ -69,7 +69,7 @@ export component ToastHost inherits Rectangle {
                 x: 12px;
                 y: 8px;
                 width: parent.width - 44px;
-                spacing: 8px;
+                spacing: Theme.spacing-8;
                 cross-axis-alignment: center;
 
                 Text {
