@@ -38,7 +38,8 @@ const CONNECTION_PRAGMAS: &str =
 /// SQLCipher 连接池类型别名。
 pub type DbPool = Pool<SqliteConnectionManager>;
 
-/// 已校验的数据库名：仅允许 1–64 位 ASCII 字母、数字、下划线或连字符。
+/// 已校验的数据库名：兼容源项目既有库名（允许中文、点号与空格等），
+/// 但拒绝绝对/相对路径逃逸与 Windows 非法文件名字符。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbName(String);
 
@@ -46,17 +47,27 @@ impl DbName {
     /// 校验并构造数据库名，非法输入返回业务错误。
     ///
     /// 形参 `candidate`：待校验的数据库名（不含扩展名）。
+    ///
+    /// 规则：非空；不能是 `.` 或 `..`；不能含路径分隔符、NUL、控制字符或 Windows
+    /// 文件名非法字符（`<>:"|?*`）。其余字符（中文、点号、空格、任意长度）保持源项目
+    /// 的宽容口径，以便打开既有 `.dbpass` 指向的库。
     pub fn parse(candidate: &str) -> Result<Self, AppError> {
-        let valid_length = (1..=64).contains(&candidate.len());
-        let valid_chars = candidate
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if valid_length && valid_chars {
+        let invalid_char = |character: char| {
+            matches!(
+                character,
+                '/' | '\\' | '\0' | '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\u{7f}'
+            ) || character.is_control()
+        };
+        let valid = !candidate.is_empty()
+            && candidate != "."
+            && candidate != ".."
+            && !candidate.chars().any(invalid_char);
+        if valid {
             Ok(Self(candidate.to_owned()))
         } else {
             Err(AppError::business(
                 BusinessCode::BadRequest,
-                "数据库名称只能包含 1-64 位字母、数字、下划线或连字符",
+                "数据库名称格式不正确",
             ))
         }
     }
@@ -413,21 +424,34 @@ mod tests {
 
     #[test]
     fn should_validate_db_name() {
-        assert!(DbName::parse("optilabel").is_ok());
-        assert!(DbName::parse("a-b_1").is_ok());
-        assert!(DbName::parse(&"a".repeat(64)).is_ok());
+        let long_name = "a".repeat(100);
+        for valid in [
+            "optilabel",
+            "a-b_1",
+            "生产库 2026.v1",
+            "名称（含括号）",
+            long_name.as_str(),
+        ] {
+            assert!(DbName::parse(valid).is_ok(), "应接受合法库名：{valid:?}");
+        }
 
-        let too_long = "a".repeat(65);
-        for invalid in ["../x", "", too_long.as_str(), "a b"] {
+        for invalid in [
+            "../x", "", ".", "..", "a/b", "a\\b", "a\0b", "a:b", "a*b", "a?b", "a\nb",
+        ] {
             assert!(
                 DbName::parse(invalid).is_err(),
                 "应拒绝非法库名：{invalid:?}"
             );
         }
 
-        let name = DbName::parse("optilabel").unwrap();
+        let name = DbName::parse("生产库 2026.v1").unwrap();
+        let path = name.db_path(Path::new("data"));
+        assert_eq!(path, PathBuf::from("data").join("生产库 2026.v1.db"));
+        assert_eq!(path.parent(), Some(Path::new("data")));
         assert_eq!(
-            name.db_path(Path::new("data")),
+            DbName::parse("optilabel")
+                .unwrap()
+                .db_path(Path::new("data")),
             PathBuf::from("data").join("optilabel.db")
         );
     }
