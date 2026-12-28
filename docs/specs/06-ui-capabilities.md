@@ -97,9 +97,9 @@
 
 ## 8. 主题与缩放
 
-- 主题 token 全局结构 `Theme`（`ui/theme.slint`）：colors（bg/surface/border/text/muted/primary/primary-hover/on-primary/scrim/danger/warning/success）、radius、font-size、row-height；设计器另有 paper-fill 等专用令牌；组件仅引用 token（spacing 令牌仍待补，见 parity P-86）。
+- 主题 token 全局结构 `Theme`（`ui/theme.slint`）：colors（bg/surface/border/text/muted/primary/primary-hover/on-primary/scrim/danger/warning/success）、radius、spacing-0/1/2/4/6/8/10/12/14/16/20/24/32、font-size、row-height；设计器另有 paper-fill 等专用令牌；组件仅引用 token，UI 中已无 spacing/padding 字面量（parity P-86）。
 - 浅色/深色 + 强调色 + 内置主题（Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark）；持久化到 `data/preferences.json`（或配置目录），启动应用；ThemeDialog 点击即切换。
-- UI 缩放：离散档 50/75/80/90/100/110/125/150/175/200，在主题弹窗「界面缩放」选择，作用于全局字号与表格行高（Rust 计算 scale 注入 Theme），即时生效并持久化，无需重启。
+- UI 缩放：离散档 50/75/80/90/100/110/125/150/175/200，在主题弹窗「界面缩放」选择，作用于全局字号、表格行高与 spacing 间距令牌（Rust 计算 scale 注入 Theme），即时生效并持久化，无需重启。
 - UI 字体：Inter 全字重随仓库打包于 `crates/ol-app/ui/fonts/Inter`（OFL 授权），Slint 编译期嵌入并设为窗口默认字体；打印字体目录为 `data/fonts`（见打印规格）。
 - 页面切换淡入 150–300ms（实现 200ms）；登录页/主窗口切换允许简化为 150–300ms 淡入（当前直接切换，未做专用转场）；不要求与源慢动画一致。
 
