@@ -274,6 +274,25 @@ impl AppWindowUi {
     }
 }
 
+/// 工作区信息不可用时的窗口宽度回退值（与源初始设计尺寸一致）。
+const FALLBACK_WINDOW_WIDTH: u32 = 1200;
+
+/// 工作区信息不可用时的窗口高度回退值。
+const FALLBACK_WINDOW_HEIGHT: u32 = 800;
+
+/// 计算初始窗口尺寸：屏幕的 75%×80%，且不小于 1024×680。
+///
+/// - `screen_width`：显示器宽度（与返回值同单位）；
+/// - `screen_height`：显示器高度（与返回值同单位）。
+///
+/// 返回值与形参同单位；`main` 传入主显示器的物理像素尺寸。
+pub fn initial_window_size(screen_width: u32, screen_height: u32) -> (u32, u32) {
+    (
+        (screen_width * 75 / 100).max(MIN_WINDOW_WIDTH),
+        (screen_height * 80 / 100).max(MIN_WINDOW_HEIGHT),
+    )
+}
+
 /// 判断页面编号是否属于启动期页面（加载、许可证、数据库、登录、开发者、启动错误）。
 ///
 /// - `page`：`AppWindow.page` 的当前值。
@@ -281,26 +300,29 @@ pub fn is_startup_page(page: i32) -> bool {
     (PAGE_LOADING..=PAGE_STARTUP_ERROR).contains(&page)
 }
 
-/// 设置初始窗口尺寸与位置：主屏 75%×80%，居中，且不小于 1024×680 逻辑像素。
+/// 设置初始窗口尺寸与位置：主显示器 75%×80%，在工作区内居中，且不小于 1024×680。
 ///
-/// 需在窗口显示后调用：窗口适配器在 `show` 之前可能尚不可用。
+/// 需在 `show` 之前调用，避免先显示再调整造成可见跳动；显示器信息不可用时回退 1200×800。
 ///
 /// - `window`：Slint 顶层窗口。
 pub fn apply_initial_window_geometry(window: &slint::Window) {
-    let (screen_width, screen_height) = native_window::primary_screen_size();
-    // 显示前的缩放因子可能不可靠，取安全下限避免尺寸过小。
-    let scale = f64::from(window.scale_factor().max(0.5));
-    let min_width = (f64::from(MIN_WINDOW_WIDTH) * scale).round() as u32;
-    let min_height = (f64::from(MIN_WINDOW_HEIGHT) * scale).round() as u32;
-    let width = ((f64::from(screen_width) * 0.75).round() as u32).max(min_width);
-    let height = ((f64::from(screen_height) * 0.80).round() as u32).max(min_height);
+    // 屏幕尺寸取显示器范围（源 75%×80% 的基准）；Slint 1.19 未暴露显示器 API，
+    // 由 native_window 通过 Win32 查询主显示器。
+    let (width, height) = native_window::primary_monitor_size()
+        .map(|(screen_width, screen_height)| initial_window_size(screen_width, screen_height))
+        .unwrap_or((FALLBACK_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT));
+    // 居中于工作区（避开任务栏）；工作区不可用时退回显示器/主屏尺寸。
+    let (left, top, area_width, area_height) =
+        native_window::primary_work_area().unwrap_or_else(|| {
+            let (screen_width, screen_height) = native_window::primary_screen_size();
+            (0, 0, screen_width, screen_height)
+        });
+    let x = left + i32::try_from(area_width.saturating_sub(width) / 2).unwrap_or(0);
+    let y = top + i32::try_from(area_height.saturating_sub(height) / 2).unwrap_or(0);
 
     window.set_size(slint::WindowSize::Physical(slint::PhysicalSize::new(
         width, height,
     )));
-    // 以主屏物理像素坐标居中；屏幕小于窗口时贴左/上边缘。
-    let x = i32::try_from(screen_width.saturating_sub(width) / 2).unwrap_or(0);
-    let y = i32::try_from(screen_height.saturating_sub(height) / 2).unwrap_or(0);
     window.set_position(slint::WindowPosition::Physical(
         slint::PhysicalPosition::new(x, y),
     ));
@@ -458,5 +480,27 @@ fn attempt_native_behaviors(
             });
         }
         Err(error) => error!("安装无边框窗口行为失败：{error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::initial_window_size;
+
+    #[test]
+    fn should_size_window_to_source_ratio() {
+        assert_eq!(initial_window_size(3200, 2000), (2400, 1600));
+        assert_eq!(initial_window_size(1280, 720), (1024, 680));
+        // 常规 1080p 屏幕：75%×80% 不触发下限。
+        assert_eq!(initial_window_size(1920, 1080), (1440, 864));
+    }
+
+    #[test]
+    fn should_bind_app_name_to_window_and_title_bar() {
+        let app = include_str!("../ui/app.slint");
+        // 应用名由 Rust 从配置 app.name 注入，窗口标题、启动期标题栏与退出确认均读取该属性。
+        assert!(app.contains("in property <string> app-name: \"图码通\";"));
+        assert_eq!(app.matches("title: root.app-name;").count(), 2);
+        assert!(app.contains("app-name: root.app-name;"));
     }
 }

@@ -3,22 +3,34 @@
 
 import { Theme } from "../theme.slint";
 
-// 标题栏右侧的图标按钮：46×38，悬停有背景反馈，关闭按钮悬停转为危险色。
+// 标题栏右侧的窗口控制按钮：46×38、SVG 细线图标、悬停/按下反馈与 500ms Tooltip。
+// 关闭按钮悬停转为危险色背景 + 白色图标；置顶激活时图钉使用强调色。
+// 窗口按钮保留 Tab 可达：源系统按钮不可聚焦，项目无障碍基线要求键盘可达，已登记为保留差异。
 export component TitleBarButton inherits Rectangle {
-    // 无障碍名称，例如「最小化」。
+    // 无障碍名称，同时作为悬停提示文案，例如「最小化」。
     in property <string> label;
-    // 按钮图形字符。
-    in property <string> glyph;
-    // 是否为危险操作（关闭）；悬停时使用危险色背景与白色图形。
+    // 图标来源：assets/icons/window-{pin,minimize,maximize,restore,close}.svg。
+    in property <image> icon;
+    // 图标渲染边长（源窗口控制图标 10px、图钉 18px）。
+    in property <length> icon-size: 10px;
+    // 是否为危险操作（关闭）；悬停使用危险色背景与白色图标。
     in property <bool> danger: false;
-    // 是否为激活状态（例如已置顶）；激活时图形使用主色。
+    // 是否为激活状态（例如已置顶）；激活时图标使用强调色。
     in property <bool> active: false;
     callback clicked();
 
     width: 46px;
     height: 38px;
-    border-radius: Theme.radius-md;
-    background: touch.has-hover ? (root.danger ? Theme.danger : Theme.bg) : transparent;
+    // 源窗口控制按钮使用方形背景（源样式 background-radius 0）。
+    border-radius: 0px;
+    background: touch.pressed
+        ? (root.danger ? Theme.danger-fg : Theme.border)
+        : (touch.has-hover ? (root.danger ? Theme.danger-emphasis : Theme.neutral-muted) : transparent);
+
+    // 图标颜色：源细线图标默认 fg-muted、悬停 fg；关闭悬停白色；置顶激活 accent-fg。
+    property <color> icon-color: root.danger && touch.has-hover
+        ? Theme.on-primary
+        : (root.active ? Theme.accent-fg : (touch.has-hover ? Theme.fg : Theme.fg-muted));
 
     accessible-role: button;
     accessible-label: root.label;
@@ -27,21 +39,28 @@ export component TitleBarButton inherits Rectangle {
     }
     forward-focus: focus-scope;
 
-    // 键盘焦点环：与其它自绘按钮一致，Tab 可达且 Enter/Space 等价点击。
+    // 键盘焦点环：Tab 可达且 Enter/Space 等价点击。
     if focus-scope.has-focus : Rectangle {
         background: transparent;
-        border-width: 2px;
-        border-radius: Theme.radius-md;
-        border-color: Theme.primary;
+        border-width: Theme.focus-ring-width;
+        border-radius: Theme.radius-control;
+        border-color: Theme.accent-emphasis;
     }
 
-    Text {
-        text: root.glyph;
-        color: root.danger && touch.has-hover ? Theme.on-primary : (root.active ? Theme.accent-fg : Theme.text);
-        font-size: 14px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        colorize: root.icon-color;
+        // 纯装饰图形：读屏只读按钮名称，不暴露无名图片。
         accessible-role: none;
+    }
+
+    // 悬停提示：Slint 内置 Tooltip 默认 500ms 延迟。
+    Tooltip {
+        text: @markdown("\{root.label}");
     }
 
     touch := TouchArea {
@@ -66,7 +85,7 @@ export component TitleBarButton inherits Rectangle {
 }
 
 export component TitleBar inherits Rectangle {
-    // 居中显示的窗口标题。
+    // 居中显示的窗口标题（由应用名注入）。
     in property <string> title: "图码通";
     // 窗口是否已置顶。
     in property <bool> pinned: false;
@@ -83,16 +102,10 @@ export component TitleBar inherits Rectangle {
     // 拖动区域触发原生窗口拖动。
     callback drag();
 
+    // 高度按设计 40px；源标题栏实际渲染无可见背景与底部分割线
+    // （基线启动页顶栏为 bg-default 白色，源样式中的 bg-subtle/边框未生效），与基线保持一致。
     height: 40px;
-    background: Theme.surface;
-
-    // 底部 1px 分割线。
-    Rectangle {
-        y: parent.height - 1px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border;
-    }
+    background: Theme.bg;
 
     // 拖动区域：避开右侧 184px 按钮区；位移超过 4px 才进入原生拖动。
     drag-area := TouchArea {
@@ -141,14 +154,14 @@ export component TitleBar inherits Rectangle {
         @children
     }
 
-    // 居中标题。
+    // 居中标题：源 header-title 13px fg-muted。
     Text {
         x: 0;
         width: parent.width;
         height: parent.height;
         text: root.title;
         color: Theme.muted;
-        font-size: Theme.font-size-md;
+        font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -162,7 +175,8 @@ export component TitleBar inherits Rectangle {
 
         TitleBarButton {
             label: root.pinned ? "取消置顶" : "置顶";
-            glyph: "⇧";
+            icon: @image-url("../assets/icons/window-pin.svg");
+            icon-size: 18px;
             active: root.pinned;
             clicked => {
                 root.toggled-pin();
@@ -171,7 +185,7 @@ export component TitleBar inherits Rectangle {
 
         TitleBarButton {
             label: "最小化";
-            glyph: "−";
+            icon: @image-url("../assets/icons/window-minimize.svg");
             clicked => {
                 root.minimize();
             }
@@ -179,7 +193,9 @@ export component TitleBar inherits Rectangle {
 
         TitleBarButton {
             label: root.maximized ? "还原" : "最大化";
-            glyph: root.maximized ? "❐" : "□";
+            icon: root.maximized
+                ? @image-url("../assets/icons/window-restore.svg")
+                : @image-url("../assets/icons/window-maximize.svg");
             clicked => {
                 root.maximize();
             }
@@ -187,7 +203,7 @@ export component TitleBar inherits Rectangle {
 
         TitleBarButton {
             label: "关闭";
-            glyph: "✕";
+            icon: @image-url("../assets/icons/window-close.svg");
             danger: true;
             clicked => {
                 root.close();

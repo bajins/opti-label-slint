@@ -221,6 +221,8 @@ component CloseActionDialog inherits Rectangle {
 
 // 退出确认弹窗：危险确认，取消为默认且初始焦点，带警示横幅。
 component ConfirmExitDialog inherits Rectangle {
+    // 应用名称（来自配置 app.name）。
+    in property <string> app-name;
     // 确认退出。
     callback confirmed();
     // 取消退出。
@@ -281,7 +283,7 @@ component ConfirmExitDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: "确定要退出 图码通 吗？";
+                    text: "确定要退出 " + root.app-name + " 吗？";
                     color: Theme.text;
                     font-size: Theme.font-size-md;
                 }
@@ -407,6 +409,8 @@ component StartupErrorPage inherits Rectangle {
 export component AppWindow inherits Window {
     // 应用默认字体；中文等 Inter 未覆盖字形由系统字体回退。
     default-font-family: "Inter";
+    // 应用名称：由 Rust 在首帧前从配置 app.name 注入，窗口标题与启动期标题栏读取。
+    in property <string> app-name: "图码通";
     // 启动流页面编号；0 加载页、1 许可证激活、2 数据库初始化、3 登录、4 开发者、9 启动错误、10 主界面占位。
     in-out property <int> page: 0;
     // 窗口是否已置顶。
@@ -561,12 +565,12 @@ export component AppWindow inherits Window {
     // 主界面：双击侧边栏品牌区（打开关于弹窗）。
     callback brand-double-clicked();
 
-    title: "图码通";
+    title: root.app-name;
     // 任务栏/窗口图标使用源项目 256px 圆角 Logo，替代 Slint 默认图标。
     icon: @image-url("assets/logo/icon-rounded-256.png");
     background: Theme.bg;
     no-frame: true;
-    // 初始尺寸 1200×800；窗口约束用 min-width/min-height 表达，不设置最大尺寸。
+    // 初始尺寸 1200×800 仅作回退；实际尺寸由 Rust 在显示前按主显示器 75%×80% 设置。
     preferred-width: 1200px;
     preferred-height: 800px;
     min-width: 1024px;
@@ -594,7 +598,7 @@ export component AppWindow inherits Window {
     VerticalLayout {
         // 主界面使用自带 HeaderBar，启动期页面继续使用标题栏。
         if page != 10 : TitleBar {
-            title: "图码通";
+            title: root.app-name;
             pinned: root.pinned;
             maximized: root.maximized;
 
@@ -861,6 +865,7 @@ export component AppWindow inherits Window {
                 ConfirmExitDialog {
                     width: 100%;
                     height: 100%;
+                    app-name: root.app-name;
 
                     confirmed => {
                         root.confirm-exit-accept();

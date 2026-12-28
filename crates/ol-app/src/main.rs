@@ -87,6 +87,8 @@ fn run() -> Result<(), String> {
     let preferences = theme::load_preferences(&data_dir);
 
     let ui = AppWindowUi::new().map_err(|error| error.to_string())?;
+    // 应用名来自配置（app.name）：窗口标题、启动期标题栏与关闭确认在首帧前读取。
+    ui.window().set_app_name(app_name.as_str().into());
     // 主题偏好在首帧前应用，避免启动期闪烁。
     theme::apply_preferences(ui.window(), &preferences);
     ui.window().set_page(PAGE_LOADING);
@@ -104,8 +106,9 @@ fn run() -> Result<(), String> {
                 "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。".into(),
             );
             ui.window().set_page(PAGE_STARTUP_ERROR);
-            ui.show().map_err(|error| error.to_string())?;
+            // 初始尺寸与居中在显示前设置，避免先以默认尺寸显示再跳变。
             app::apply_initial_window_geometry(ui.window().window());
+            ui.show().map_err(|error| error.to_string())?;
             ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
             return slint::run_event_loop_until_quit().map_err(|error| error.to_string());
         }
@@ -122,8 +125,9 @@ fn run() -> Result<(), String> {
     let controller = StartupController::new(&ui, context, preferences);
     controller.wire();
 
-    ui.show().map_err(|error| error.to_string())?;
+    // 初始尺寸与居中在显示前设置，避免先以默认尺寸显示再跳变。
     app::apply_initial_window_geometry(ui.window().window());
+    ui.show().map_err(|error| error.to_string())?;
     // 窗口句柄通常在首轮事件循环后才可用，安装失败时内部会自动重试。
     ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
 

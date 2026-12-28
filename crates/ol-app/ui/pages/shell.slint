@@ -866,7 +866,7 @@ export component Shell inherits Rectangle {
     in property <bool> modal-visible: false;
     // 当前顶层弹窗类型镜像，用于监听 kind 归 0 后归还 Shell 快捷层焦点。
     property <int> dialog-kind: DialogState.kind;
-    // 页面切换淡入：当前页变化时先关闭过渡并瞬间置透明，随后恢复为 1 触发 200ms 淡入。
+    // 页面切换淡入：当前页变化时先关闭过渡并瞬间置透明，随后恢复为 1 触发 500ms 淡入。
     property <bool> page-fade-enabled: false;
     // 内容区当前不透明度。
     property <float> page-opacity: 1;
@@ -1028,14 +1028,14 @@ export component Shell inherits Rectangle {
                     height: 100%;
                     background: Theme.bg;
 
-                    // 页面容器：切换页面时以 200ms 透明度淡入。
+                    // 页面容器：切换页面时以 500ms 透明度淡入（源 MainLayer 时长）。
                     page-content := Rectangle {
                         width: 100%;
                         height: 100%;
                         background: Theme.bg;
                         opacity: root.page-opacity;
                         animate opacity {
-                            duration: 200ms;
+                            duration: 500ms;
                             easing: ease-out;
                             enabled: root.page-fade-enabled;
                         }
@@ -1276,11 +1276,6 @@ export component Shell inherits Rectangle {
             root.restore-focus();
         }
     }
-    changed user-popover-visible => {
-        if (!root.user-popover-visible && !root.designer-dialog-visible) {
-            root.restore-focus();
-        }
-    }
     // 应用级关闭/退出确认弹窗关闭后，把焦点交还主壳快捷层/设计器。
     changed modal-visible => {
         if (!root.modal-visible && !root.designer-dialog-visible) {
@@ -1293,7 +1288,7 @@ export component Shell inherits Rectangle {
             root.restore-focus();
         }
     }
-    // 页面切换：先瞬间置透明（关闭过渡），由 page-fade-pending 启动的定时器恢复为 1 触发 200ms 淡入。
+    // 页面切换：先瞬间置透明（关闭过渡），由 page-fade-pending 启动的定时器恢复为 1 触发 500ms 淡入。
     changed current-page => {
         root.page-fade-enabled = false;
         root.page-opacity = 0;

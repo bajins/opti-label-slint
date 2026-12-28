@@ -35,7 +35,15 @@ mod platform {
 
     use ol_core::error::AppError;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use tracing::warn;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -104,6 +112,65 @@ mod platform {
         }
     }
 
+    /// 返回主显示器工作区（物理像素，排除任务栏）：(left, top, width, height)。
+    ///
+    /// 窗口创建前无法确定所在显示器，按源 `Screen.getPrimary().getVisualBounds()` 语义
+    /// 取主显示器；查询失败时返回 `None`，由调用方回退固定尺寸。
+    pub fn primary_work_area() -> Option<(i32, i32, u32, u32)> {
+        let (_, work) = primary_monitor_rects()?;
+        let width = u32::try_from(work.right - work.left).ok()?;
+        let height = u32::try_from(work.bottom - work.top).ok()?;
+        Some((work.left, work.top, width, height))
+    }
+
+    /// 返回主显示器分辨率（物理像素）；窗口创建前取主显示器，查询失败返回 `None`。
+    pub fn primary_monitor_size() -> Option<(u32, u32)> {
+        let (monitor, _) = primary_monitor_rects()?;
+        let width = u32::try_from(monitor.right - monitor.left).ok()?;
+        let height = u32::try_from(monitor.bottom - monitor.top).ok()?;
+        Some((width, height))
+    }
+
+    /// 查询主显示器的监视器范围与工作区范围。
+    ///
+    /// 返回 `(rcMonitor, rcWork)`；无显示器或查询失败时返回 `None`。
+    fn primary_monitor_rects() -> Option<(RECT, RECT)> {
+        // SAFETY: 无副作用的位置查询；坐标 (0,0) 配默认标志总是返回主显示器句柄。
+        let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: info 为合法的 MONITORINFO 且已写入 cbSize；成功时系统只写入该结构。
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return None;
+        }
+        Some((info.rcMonitor, info.rcWork))
+    }
+
+    /// 为无边框窗口恢复 Windows 11 圆角（DWM 属性 33，`DWMWCP_ROUND`）。
+    ///
+    /// 旧版 Windows 不支持该属性时返回错误，由调用方记录后继续运行。
+    ///
+    /// - `hwnd`：目标窗口句柄。
+    pub fn set_rounded_corners(hwnd: isize) -> Result<(), AppError> {
+        let preference = DWMWCP_ROUND;
+        // SAFETY: 窗口句柄来自 Slint 顶层窗口；属性指针指向本栈上的 4 字节枚举值，
+        // 长度与 DWM 期望的 DWM_WINDOW_CORNER_PREFERENCE 一致，调用期间保持有效。
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd_from_isize(hwnd),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &preference as *const DWM_WINDOW_CORNER_PREFERENCE as *const core::ffi::c_void,
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            )
+            .map_err(|error| AppError::internal(format!("设置窗口圆角失败：{error}")))
+        }
+    }
+
     /// 安装无边框窗口行为：子类化窗口以处理边缘缩放与最小尺寸约束。
     ///
     /// - `window`：Slint 顶层窗口；
@@ -122,6 +189,10 @@ mod platform {
             SetWindowSubclass(hwnd_from_isize(hwnd), Some(subclass_proc), SUBCLASS_ID, 0)
         };
         if installed.as_bool() {
+            // 圆角只影响视觉：旧系统或禁用了 DWM 组合时记录后继续，不影响窗口可用性。
+            if let Err(error) = set_rounded_corners(hwnd) {
+                warn!("设置窗口圆角失败（系统可能不支持 DWM 圆角）：{error}");
+            }
             Ok(())
         } else {
             Err(AppError::internal("安装窗口子类化失败"))
@@ -373,6 +444,23 @@ mod platform {
         (1600, 1000)
     }
 
+    /// 非 Windows 平台没有主显示器工作区信息。
+    pub fn primary_work_area() -> Option<(i32, i32, u32, u32)> {
+        None
+    }
+
+    /// 非 Windows 平台没有主显示器尺寸信息。
+    pub fn primary_monitor_size() -> Option<(u32, u32)> {
+        None
+    }
+
+    /// 非 Windows 平台的圆角为空操作。
+    ///
+    /// - `_hwnd`：窗口句柄（未使用）。
+    pub fn set_rounded_corners(_hwnd: isize) -> Result<(), AppError> {
+        Ok(())
+    }
+
     /// 非 Windows 平台的拖动为空操作。
     ///
     /// - `_hwnd`：窗口句柄（未使用）。
@@ -398,6 +486,6 @@ mod platform {
 }
 
 pub use platform::{
-    focus_window, install_window_behaviors, primary_screen_size, set_always_on_top, start_drag,
-    take_mouse_clicks, window_hwnd,
+    focus_window, install_window_behaviors, primary_monitor_size, primary_screen_size,
+    primary_work_area, set_always_on_top, start_drag, take_mouse_clicks, window_hwnd,
 };

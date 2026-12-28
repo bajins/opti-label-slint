@@ -1436,6 +1436,42 @@ mod tests {
         assert!(shell.contains("root.page-fade-pending = true;"));
         assert!(shell.contains("root.page-fade-pending = false;"));
         assert!(shell.contains("root.page-opacity = 1;"));
+        // 页面淡入恢复源 MainLayer 的 500ms；200ms 为早期占位值。
+        assert!(shell.contains("duration: 500ms;"));
+        assert!(!shell.contains("duration: 200ms;"));
+    }
+
+    #[test]
+    fn should_trap_user_popover_focus_only_when_open() {
+        let header = include_str!("../ui/layout/header_bar.slint");
+        // 弹层只在打开时实例化：隐藏时不产生任何焦点停靠点。
+        assert!(header.contains("if root.user-popover-visible : UserPopover"));
+        // 弹层打开时聚焦退出登录，Tab/Backtab 圈闭，Esc 关闭，关闭后把焦点归还用户按钮。
+        assert!(header.contains("init => {\n        logout-focus.focus();"));
+        assert!(header.contains("if event.text == Key.Tab || event.text == Key.Backtab"));
+        assert!(header.contains("user-focus.focus();"));
+        // 旧实现中常驻的 0x0 退出焦点停靠点必须已移除。
+        assert!(!header.contains("\n    logout-focus := FocusScope {"));
+    }
+
+    #[test]
+    fn should_render_window_buttons_with_source_svg_icons() {
+        let title_bar = include_str!("../ui/widgets/title_bar.slint");
+        // 源窗口控制 SVG（含真实图钉）经 Image.colorize 着色，并保留 500ms Tooltip。
+        for icon in [
+            "window-pin.svg",
+            "window-minimize.svg",
+            "window-maximize.svg",
+            "window-restore.svg",
+            "window-close.svg",
+        ] {
+            assert!(title_bar.contains(icon), "缺少窗口控制图标：{icon}");
+        }
+        assert!(title_bar.contains("colorize: root.icon-color"));
+        assert!(title_bar.contains("Tooltip"));
+        // 关闭按钮悬停使用危险色背景与白色图标。
+        assert!(title_bar.contains("Theme.danger-emphasis"));
+        assert!(title_bar.contains("Theme.on-primary"));
     }
 
     #[test]

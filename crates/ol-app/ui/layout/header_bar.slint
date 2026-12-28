@@ -1,8 +1,161 @@
 // 主界面顶栏（40px）：左侧用户信息与倒计时、居中应用名、右侧窗口控制，以及用户信息弹层。
 // 无边框窗口下复用标题栏的拖动/双击最大化行为。
+// 用户弹层只在打开时创建：焦点域随弹层存在，Tab 圈闭，Esc 关闭并归还用户按钮焦点。
 
 import { Theme } from "../theme.slint";
 import { TitleBarButton } from "../widgets/title_bar.slint";
+import { MaterialIcon } from "../widgets/icon.slint";
+import { MaterialIcons } from "../icons/material.slint";
+
+// 用户信息弹层：用户名（account_circle + 标题字号）+ 创建/修改/登录时间 + 退出登录。
+// 源 Popover 内边距 12、间距 10、圆角 6；点击「退出登录」或 Esc 关闭。
+component UserPopover inherits Rectangle {
+    // 登录用户名。
+    in property <string> username;
+    // 用户创建时间。
+    in property <string> created-at;
+    // 用户修改时间。
+    in property <string> updated-at;
+    // 本次登录时间。
+    in property <string> login-time;
+    // 退出登录。
+    callback logout();
+    // 关闭弹层（Esc）。
+    callback close();
+
+    width: 280px;
+    height: popover-layout.preferred-height + 24px;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius-card;
+
+    popover-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        // 焦点域只在弹层存在期间生效：Esc 关闭，Tab/Backtab 始终圈住在「退出登录」。
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                logout-focus.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        popover-layout := VerticalLayout {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            spacing: Theme.spacing-10;
+
+            // 用户名行：16px account_circle + 17.5px 粗体用户名。
+            HorizontalLayout {
+                height: Theme.font-title-4;
+                spacing: Theme.spacing-8;
+
+                // 图标盒拉满行高并绝对居中，避免布局把固定高度图标顶对齐。
+                Rectangle {
+                    width: Theme.icon-size;
+                    height: 100%;
+
+                    MaterialIcon {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        glyph: MaterialIcons.account_circle;
+                        icon-size: Theme.icon-size;
+                        icon-color: Theme.muted;
+                    }
+                }
+
+                Text {
+                    text: root.username;
+                    color: Theme.text;
+                    font-size: Theme.font-title-4;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            Text {
+                text: "创建时间：" + root.created-at;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+            }
+
+            Text {
+                text: "修改时间：" + root.updated-at;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+            }
+
+            Text {
+                text: "登录时间：" + root.login-time;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+            }
+
+            // 退出登录：危险色文本，悬停显示浅红背景。
+            Rectangle {
+                height: 32px;
+                border-radius: Theme.radius-control;
+                background: logout-touch.has-hover ? Theme.danger.with-alpha(0.1) : transparent;
+                border-width: logout-focus.has-focus ? Theme.focus-ring-width : 0px;
+                border-color: Theme.accent-emphasis;
+                forward-focus: logout-focus;
+
+                accessible-role: button;
+                accessible-label: "退出登录";
+                accessible-action-default => {
+                    root.logout();
+                }
+
+                Text {
+                    text: "退出登录";
+                    color: Theme.danger-fg;
+                    font-size: Theme.font-size-md;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                logout-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        logout-focus.focus();
+                        root.logout();
+                    }
+                }
+
+                logout-focus := FocusScope {
+                    key-pressed(event) => {
+                        if event.text == Key.Return || event.text == Key.Space {
+                            root.logout();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+
+    // 弹层出现时把键盘焦点移到「退出登录」，保证 Esc/Tab 立即生效。
+    init => {
+        logout-focus.focus();
+    }
+}
 
 export component HeaderBar inherits Rectangle {
     // 应用名称（居中显示）。
@@ -43,16 +196,10 @@ export component HeaderBar inherits Rectangle {
     // 拖动窗口。
     callback drag();
 
+    // 高度按设计 40px；源 HeaderBar 实际渲染无可见背景与底部分割线
+    // （基线顶栏为 bg-default 白色，源样式中的 bg-subtle/边框未生效），与基线保持一致。
     height: 40px;
-    background: Theme.surface;
-
-    // 底部 1px 分割线。
-    Rectangle {
-        y: parent.height - 1px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border;
-    }
+    background: Theme.bg;
 
     // 拖动区域：避开右侧 184px 按钮区；位移超过 4px 才进入原生拖动。
     drag-area := TouchArea {
@@ -91,37 +238,55 @@ export component HeaderBar inherits Rectangle {
         }
     }
 
-    // 左侧用户信息按钮：图标 + 用户名 [ROLE]。
+    // 左侧用户信息按钮：16px account_circle + 用户名 [ROLE]（强调色）。
+    // 源 header-left：左 4/右 8 内边距、间距 6、圆角 6，悬停 neutral-muted。
     user-button := Rectangle {
-        x: 8px;
+        x: 0px;
         y: 1px;
-        width: 200px;
+        width: min(user-row.preferred-width, parent.width * 0.4);
         height: 38px;
-        border-radius: Theme.radius-md;
-        background: user-touch.has-hover || root.user-popover-visible ? Theme.bg : transparent;
+        border-radius: Theme.radius-card;
+        background: user-touch.has-hover ? Theme.neutral-muted : transparent;
 
         accessible-role: button;
         accessible-label: "用户信息 " + root.username;
         accessible-action-default => {
             root.user-popover-visible = !root.user-popover-visible;
         }
+        forward-focus: user-focus;
 
-        HorizontalLayout {
-            padding-left: Theme.spacing-8;
+        // 键盘焦点环：用户按钮 Tab 可达。
+        if user-focus.has-focus : Rectangle {
+            background: transparent;
+            border-width: Theme.focus-ring-width;
+            border-radius: Theme.radius-card;
+            border-color: Theme.accent-emphasis;
+        }
+
+        user-row := HorizontalLayout {
+            width: 100%;
+            height: 100%;
+            padding-left: Theme.spacing-4;
             padding-right: Theme.spacing-8;
             spacing: Theme.spacing-6;
 
-            Text {
-                text: "◉";
-                color: Theme.muted;
-                font-size: 13px;
-                vertical-alignment: center;
-                accessible-role: none;
+            // 图标盒拉满行高并绝对居中，避免布局把固定高度图标顶对齐。
+            Rectangle {
+                width: Theme.icon-size;
+                height: 100%;
+
+                MaterialIcon {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    glyph: MaterialIcons.account_circle;
+                    icon-size: Theme.icon-size;
+                    icon-color: Theme.muted;
+                }
             }
 
             Text {
                 text: root.username + " [" + root.role + "]";
-                color: Theme.text;
+                color: Theme.accent-fg;
                 font-size: Theme.font-size-md;
                 vertical-alignment: center;
                 overflow: elide;
@@ -132,33 +297,47 @@ export component HeaderBar inherits Rectangle {
         user-touch := TouchArea {
             mouse-cursor: pointer;
             clicked => {
+                user-focus.focus();
                 root.user-popover-visible = !root.user-popover-visible;
+            }
+        }
+
+        user-focus := FocusScope {
+            width: 0px;
+            height: 0px;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.user-popover-visible = !root.user-popover-visible;
+                    return accept;
+                }
+                return reject;
             }
         }
     }
 
     // 倒计时标签：试用黄色、授权临近到期黄色、危险红色；无倒计时时隐藏。
+    // 源倒计时标签为 TEXT_SMALL（11.2px），与用户区左侧间距 12px。
     if root.countdown-visible : Text {
-        x: 216px;
+        x: user-button.width + 12px;
         y: 1px;
         width: 300px;
         height: 38px;
         text: root.countdown-text;
         color: root.countdown-level == 2 ? Theme.danger-fg : (root.countdown-level == 1 ? Theme.warning : Theme.muted);
-        font-size: 12px;
+        font-size: Theme.font-small;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
 
-    // 居中应用名。
+    // 居中应用名：源 header-title 13px fg-muted。
     Text {
         x: 0;
         width: parent.width;
         height: parent.height;
         text: root.app-name;
         color: Theme.muted;
-        font-size: Theme.font-size-md;
+        font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
         accessible-role: none;
@@ -173,7 +352,8 @@ export component HeaderBar inherits Rectangle {
 
         TitleBarButton {
             label: root.pinned ? "取消置顶" : "置顶";
-            glyph: "⇧";
+            icon: @image-url("../assets/icons/window-pin.svg");
+            icon-size: 18px;
             active: root.pinned;
             clicked => {
                 root.toggled-pin();
@@ -182,7 +362,7 @@ export component HeaderBar inherits Rectangle {
 
         TitleBarButton {
             label: "最小化";
-            glyph: "−";
+            icon: @image-url("../assets/icons/window-minimize.svg");
             clicked => {
                 root.minimize();
             }
@@ -190,7 +370,9 @@ export component HeaderBar inherits Rectangle {
 
         TitleBarButton {
             label: root.maximized ? "还原" : "最大化";
-            glyph: root.maximized ? "❐" : "□";
+            icon: root.maximized
+                ? @image-url("../assets/icons/window-restore.svg")
+                : @image-url("../assets/icons/window-maximize.svg");
             clicked => {
                 root.maximize();
             }
@@ -198,7 +380,7 @@ export component HeaderBar inherits Rectangle {
 
         TitleBarButton {
             label: "关闭";
-            glyph: "✕";
+            icon: @image-url("../assets/icons/window-close.svg");
             danger: true;
             clicked => {
                 root.close();
@@ -206,118 +388,28 @@ export component HeaderBar inherits Rectangle {
         }
     }
 
-    // 用户信息弹层键盘焦点：弹层打开时聚焦「退出登录」，Esc 关闭（源支持 Esc 与键盘遍历）。
-    logout-focus := FocusScope {
-        width: 0px;
-        height: 0px;
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.user-popover-visible = false;
-                return accept;
-            }
-            if event.text == Key.Return || event.text == Key.Space {
-                root.user-popover-visible = false;
-                root.logout();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
+    // 用户弹层关闭后把焦点归还用户按钮（弹层打开时由弹层自身获得焦点）。
     changed user-popover-visible => {
-        if root.user-popover-visible {
-            logout-focus.focus();
+        if (!root.user-popover-visible) {
+            user-focus.focus();
         }
     }
 
-    // 用户信息弹层：展示账户审计时间与退出登录入口。
-    if root.user-popover-visible : Rectangle {
+    // 用户信息弹层：仅在打开时存在，隐藏时不产生任何焦点停靠点。
+    if root.user-popover-visible : UserPopover {
         x: 8px;
         y: 44px;
-        width: 280px;
-        height: popover-layout.preferred-height + 24px;
-        background: Theme.bg;
-        border-width: 1px;
-        border-color: Theme.border;
-        border-radius: Theme.radius-md;
+        username: root.username;
+        created-at: root.created-at;
+        updated-at: root.updated-at;
+        login-time: root.login-time;
 
-        popover-layout := VerticalLayout {
-            x: 12px;
-            y: 12px;
-            width: parent.width - 24px;
-            height: parent.height - 24px;
-            spacing: Theme.spacing-6;
-
-            Text {
-                text: root.username;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
-                overflow: elide;
-            }
-
-            Text {
-                text: "角色：" + root.role;
-                color: Theme.muted;
-                font-size: 12px;
-            }
-
-            Text {
-                text: "创建时间：" + root.created-at;
-                color: Theme.muted;
-                font-size: 12px;
-            }
-
-            Text {
-                text: "修改时间：" + root.updated-at;
-                color: Theme.muted;
-                font-size: 12px;
-            }
-
-            Text {
-                text: "登录时间：" + root.login-time;
-                color: Theme.muted;
-                font-size: 12px;
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.border;
-            }
-
-            // 退出登录：危险色文本，悬停显示浅红背景。
-            Rectangle {
-                height: 32px;
-                border-radius: Theme.radius-md;
-                background: logout-touch.has-hover ? Theme.danger.with-alpha(0.1) : transparent;
-                border-width: logout-focus.has-focus ? 2px : 0px;
-                border-color: Theme.primary;
-                forward-focus: logout-focus;
-
-                accessible-role: button;
-                accessible-label: "退出登录";
-                accessible-action-default => {
-                    root.user-popover-visible = false;
-                    root.logout();
-                }
-
-                Text {
-                    text: "退出登录";
-                    color: Theme.danger-fg;
-                    font-size: Theme.font-size-md;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-
-                logout-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.user-popover-visible = false;
-                        root.logout();
-                    }
-                }
-            }
+        logout => {
+            root.user-popover-visible = false;
+            root.logout();
+        }
+        close => {
+            root.user-popover-visible = false;
         }
     }
 }
