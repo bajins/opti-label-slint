@@ -16,48 +16,53 @@ export component PrinterTplFileDialog inherits Rectangle {
     property <int> focus-index: 0;
 
     // 当前可聚焦控件数量：查看态跳过禁用的「选择文件」按钮，且仅保留主按钮。
+    // 源只读引擎类型字段仍参与 Tab 遍历（可聚焦复制）。
     function focus-count() -> int {
-        return root.view-mode ? 5 : 7;
+        return root.view-mode ? 6 : 8;
     }
 
     // 把焦点移到焦点循环中的第 index 个控件。
     function focus-item(index: int) {
         if index == 0 {
-            name-input.take-focus();
+            engine-input.take-focus();
             return;
         }
         if index == 1 {
-            width-input.take-focus();
+            name-input.take-focus();
             return;
         }
         if index == 2 {
+            width-input.take-focus();
+            return;
+        }
+        if index == 3 {
             height-input.take-focus();
             return;
         }
         if root.view-mode {
-            if index == 3 {
+            if index == 4 {
                 remark-input.take-focus();
                 return;
             }
-            if index == 4 {
+            if index == 5 {
                 frame.focus-item(0);
                 return;
             }
             return;
         }
-        if index == 3 {
+        if index == 4 {
             select-file-button.take-focus();
             return;
         }
-        if index == 4 {
+        if index == 5 {
             remark-input.take-focus();
             return;
         }
-        if index == 5 {
+        if index == 6 {
             frame.focus-item(0);
             return;
         }
-        if index == 6 {
+        if index == 7 {
             frame.focus-item(1);
             return;
         }
@@ -65,26 +70,29 @@ export component PrinterTplFileDialog inherits Rectangle {
 
     // 按实际键盘焦点位置返回焦点循环下标；焦点不在循环控件上时返回 -1。
     function focused-item() -> int {
-        if name-input.has-focus {
+        if engine-input.has-focus {
             return 0;
         }
-        if width-input.has-focus {
+        if name-input.has-focus {
             return 1;
         }
-        if height-input.has-focus {
+        if width-input.has-focus {
             return 2;
         }
-        if !root.view-mode && select-file-button.has-focus {
+        if height-input.has-focus {
             return 3;
         }
-        if remark-input.has-focus {
-            return root.view-mode ? 3 : 4;
+        if !root.view-mode && select-file-button.has-focus {
+            return 4;
         }
-        if frame.primary-has-focus {
+        if remark-input.has-focus {
             return root.view-mode ? 4 : 5;
         }
+        if frame.primary-has-focus {
+            return root.view-mode ? 5 : 6;
+        }
         if frame.secondary-has-focus {
-            return root.view-mode ? 4 : 6;
+            return root.view-mode ? 5 : 7;
         }
         return -1;
     }
@@ -116,7 +124,7 @@ export component PrinterTplFileDialog inherits Rectangle {
 
     // 查看态切换时把焦点下标复位到主按钮位置。
     changed view-mode => {
-        root.focus-index = root.view-mode ? 4 : 5;
+        root.focus-index = root.view-mode ? 5 : 6;
     }
 
     dialog-scope := FocusScope {
@@ -163,7 +171,7 @@ export component PrinterTplFileDialog inherits Rectangle {
                         font-size: Theme.font-size-sm;
                     }
 
-                    Input {
+                    engine-input := Input {
                         text: PrinterTplFileState.engine-text;
                         read-only: true;
                         label: "引擎类型";
