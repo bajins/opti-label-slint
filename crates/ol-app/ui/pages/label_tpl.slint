@@ -272,6 +272,8 @@ component ImagePathLink inherits Rectangle {
 // 支持双击行回调；checkbox-column >= 0 时该列渲染为行勾选框（行 selected 由 Rust 维护）。
 component SubTable inherits Rectangle {
     // 列定义。
+    // TODO(Task 10)：SubTable 仍把 TableColumn.min-width 当平铺权重；需改为像素下限 +
+    // TableColumn.stretch 伸展权重，与 PaginatedTableView 的列模型一致。本任务不改视觉。
     in property <[TableColumn]> columns;
     // 行模型。
     in property <[TableRow]> rows;

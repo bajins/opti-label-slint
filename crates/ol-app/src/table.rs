@@ -1253,6 +1253,23 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_table_accessibility_padding_and_scroll_contract() {
+        let table = include_str!("../ui/widgets/paginated_table.slint");
+        // 表头：非排序列暴露 text 语义与标题标签，可排序列仍由按钮承载语义；标题始终带截断提示。
+        assert!(table.contains("accessible-role: text;"));
+        assert!(table.contains("accessible-label: root.column.title;"));
+        assert!(table.contains("Tooltip {"));
+        // 单元格水平 padding 使用主题令牌（7px），表头与数据单元格一致。
+        assert!(table.contains("Theme.table-cell-padding"));
+        // 排序键与升降序变化都清除当前行；键盘行导航保留横向滚动。
+        assert!(table.contains("changed sort-asc"));
+        assert!(table.contains("x: -flick.content-x"));
+
+        let theme = include_str!("../ui/theme.slint");
+        assert!(theme.contains("table-cell-padding: 7px"));
+    }
+
+    #[test]
     fn should_map_row_menu_icons_to_stable_ids() {
         let mut menu = RowMenuModel::new();
         menu.open(&menu_request(1, 7, 0.0, 0.0, true, true));

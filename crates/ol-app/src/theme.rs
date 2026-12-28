@@ -58,6 +58,9 @@ const TABLE_ROW_HEIGHT: f32 = 42.0;
 /// 表格紧凑行高与菜单/列表行高（100% 档位，像素）。
 const TABLE_ROW_HEIGHT_COMPACT: f32 = 32.0;
 
+/// 表格单元格水平 padding（100% 档位，像素；源 7px）。
+const TABLE_CELL_PADDING: f32 = 7.0;
+
 /// 控件圆角半径（像素）。
 const RADIUS_CONTROL: f32 = 4.0;
 
@@ -330,6 +333,7 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_table_header_height(tokens.table_header_height);
     theme.set_table_row_height(tokens.table_row_height);
     theme.set_table_row_height_compact(tokens.table_row_height_compact);
+    theme.set_table_cell_padding(tokens.table_cell_padding);
     theme.set_shadow_blur_1(tokens.shadow_blur_1);
     theme.set_shadow_blur_2(tokens.shadow_blur_2);
     theme.set_shadow_blur_3(tokens.shadow_blur_3);
@@ -481,6 +485,8 @@ pub struct ThemeTokens {
     pub table_row_height: f32,
     /// 表格紧凑行高（像素，已按 UI 缩放折算）。
     pub table_row_height_compact: f32,
+    /// 表格单元格水平 padding（像素，已按 UI 缩放折算）。
+    pub table_cell_padding: f32,
     /// 一级阴影模糊半径（像素，已按 UI 缩放折算）。
     pub shadow_blur_1: f32,
     /// 二级阴影模糊半径（像素，已按 UI 缩放折算）。
@@ -774,6 +780,7 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         table_header_height: scale(TABLE_HEADER_HEIGHT),
         table_row_height: scale(TABLE_ROW_HEIGHT),
         table_row_height_compact: scale(TABLE_ROW_HEIGHT_COMPACT),
+        table_cell_padding: scale(TABLE_CELL_PADDING),
         shadow_blur_1: scale(SHADOW_BLUR_1),
         shadow_blur_2: scale(SHADOW_BLUR_2),
         shadow_blur_3: scale(SHADOW_BLUR_3),
@@ -1009,6 +1016,7 @@ mod tests {
         assert_eq!(tokens.control_height_sm, 26.0);
         assert_eq!(tokens.table_header_height, 40.0);
         assert_eq!(tokens.table_row_height_compact, 32.0);
+        assert_eq!(tokens.table_cell_padding, 7.0);
         assert_eq!(tokens.radius_control, 4.0);
         assert_eq!(tokens.radius_card, 6.0);
         assert_eq!(tokens.radius_login, 12.0);
@@ -1035,6 +1043,8 @@ mod tests {
         assert_eq!(at_200.toolbar_height, 80.0);
         assert_eq!(at_100.table_row_height, 42.0);
         assert_eq!(at_200.table_row_height, 84.0);
+        assert_eq!(at_100.table_cell_padding, 7.0);
+        assert_eq!(at_200.table_cell_padding, 14.0);
     }
 
     #[test]

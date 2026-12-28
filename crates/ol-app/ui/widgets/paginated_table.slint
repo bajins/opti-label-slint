@@ -117,10 +117,11 @@ component TableHeaderCell inherits Rectangle {
             root.sort-requested(root.column.key);
         }
 
+        // 标题文本：外层按钮已提供语义与标题标签，此处仅绘制，不重复暴露读屏文本。
         Text {
-            x: Theme.spacing-8;
+            x: Theme.table-cell-padding;
             y: 0;
-            width: parent.width - (root.sorted ? Theme.spacing-32 : Theme.spacing-16);
+            width: parent.width - Theme.table-cell-padding - (root.sorted ? Theme.spacing-24 : Theme.table-cell-padding);
             height: parent.height;
             text: root.column.title;
             color: Theme.text;
@@ -184,10 +185,14 @@ component TableHeaderCell inherits Rectangle {
         width: parent.width;
         height: parent.height;
 
+        // 非排序列直接暴露 text 语义与标题标签（读屏可读出列名）。
+        accessible-role: text;
+        accessible-label: root.column.title;
+
         Text {
-            x: Theme.spacing-8;
+            x: Theme.table-cell-padding;
             y: 0;
-            width: parent.width - Theme.spacing-16;
+            width: parent.width - Theme.table-cell-padding * 2;
             height: parent.height;
             text: root.column.title;
             color: Theme.text;
@@ -197,6 +202,32 @@ component TableHeaderCell inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
+        }
+    }
+
+    // 表头截断提示：悬停 500ms 显示完整列标题，可排序列与非排序列一致。
+    if root.column.title != "" : Tooltip {
+        Rectangle {
+            width: tooltip-layout.preferred-width;
+            height: tooltip-layout.preferred-height;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            tooltip-layout := HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding: Theme.spacing-6;
+
+                Text {
+                    text: root.column.title;
+                    color: Theme.text;
+                    font-size: Theme.font-size-sm;
+                }
+            }
         }
     }
 }
@@ -242,9 +273,9 @@ component TableDataCell inherits Rectangle {
     background: transparent;
 
     if root.has-cell && root.cell.kind != 5 : EllipsisText {
-        x: 8px;
+        x: Theme.table-cell-padding;
         y: 0;
-        width: parent.width - 16px;
+        width: parent.width - Theme.table-cell-padding * 2;
         height: parent.height;
         text: root.cell.text;
         color: root.cell-color();
@@ -265,9 +296,9 @@ component TableDataCell inherits Rectangle {
         }
 
         EllipsisText {
-            x: 8px;
+            x: Theme.table-cell-padding;
             y: 0;
-            width: parent.width - 16px;
+            width: parent.width - Theme.table-cell-padding * 2;
             height: parent.height;
             text: root.cell.text;
             color: Theme.accent-fg;
@@ -563,11 +594,13 @@ export component PaginatedTableView inherits Rectangle {
     property <TableCell> empty-cell: { text: "", kind: 0 };
     // 列最小宽之和（不含视口约束），作为横向溢出的判定依据。
     property <length> columns-width: header-row.preferred-width;
-    // 横向是否溢出：列宽之和超过表体可用宽度（预留纵向滚动条槽位）。
-    property <bool> hbar-visible: root.columns-width > body-area.width - Theme.spacing-10;
-    // 纵向是否溢出：行总高超过表体可用高度（预留横向滚动条槽位）。
+    // 列宽和超过表体宽度扣除纵向槽位后的可用宽度：可能触发横向滚动条，用于纵向条预留槽位。
+    property <bool> hbar-possible: root.columns-width > body-area.width - Theme.spacing-10;
+    // 实际横向溢出（扣除已显示的纵向滚动条宽度）：显示横向槽位与滚动条。
+    property <bool> hbar-visible: root.columns-width > flick.width;
+    // 纵向是否溢出：行总高超过表体可用高度（预留可能出现的横向滚动条槽位）。
     property <bool> vbar-visible: body-content.preferred-height
-        > body-area.height - (root.hbar-visible ? Theme.spacing-10 : Theme.spacing-0);
+        > body-area.height - (root.hbar-possible ? Theme.spacing-10 : Theme.spacing-0);
     // 表格内容宽度：至少占满表体视口；列最小宽之和超出时横向滚动。
     property <length> content-width: max(flick.width, root.columns-width);
 
@@ -682,10 +715,11 @@ export component PaginatedTableView inherits Rectangle {
         let view_top = -flick.content-y;
         let view_bottom = view_top + flick.height;
         if row_top < view_top {
-            flick.scroll-to({ x: flick.content-x, y: row_top }, ScrollBehavior.instant);
+            // scroll-to 的 x 为正向滚动距离，content-x 为负向内容位置，故取反保持横向滚动。
+            flick.scroll-to({ x: -flick.content-x, y: row_top }, ScrollBehavior.instant);
         } else if row_top + root.row-height > view_bottom {
             flick.scroll-to(
-                { x: flick.content-x, y: row_top + root.row-height - flick.height },
+                { x: -flick.content-x, y: row_top + root.row-height - flick.height },
                 ScrollBehavior.instant
             );
         }
@@ -745,6 +779,11 @@ export component PaginatedTableView inherits Rectangle {
     }
 
     changed sort-key => {
+        root.current-row = -1;
+    }
+
+    // 升降序切换同样改变行顺序，清除当前行高亮。
+    changed sort-asc => {
         root.current-row = -1;
     }
 
@@ -1017,9 +1056,9 @@ export component PaginatedTableView inherits Rectangle {
                                 horizontal-stretch: item.stretch;
 
                                 Rectangle {
-                                    x: 8px;
+                                    x: Theme.table-cell-padding;
                                     y: (parent.height - 12px) / 2;
-                                    width: parent.width - 16px;
+                                    width: parent.width - Theme.table-cell-padding * 2;
                                     height: 12px;
                                     border-radius: Theme.radius-md;
                                     background: Theme.surface;
