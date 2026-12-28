@@ -228,6 +228,21 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
     ]
 }
 
+/// 返回导航分组行使用的 Material 图标码点与字体族。
+///
+/// 形参 `title`：`nav_tree` 返回的分组标题。
+///
+/// 返回 `(码点, 字体族)`：字体族 1 表示 Material Icons Outlined；未知分组返回
+/// `("", 0)`，界面据此不渲染图标。
+pub fn group_icon(title: &str) -> (&'static str, i32) {
+    match title {
+        "智标OCR" => ("\u{e702}", 1),
+        "打印管理" => ("\u{e50c}", 1),
+        "系统管理" => ("\u{e593}", 1),
+        _ => ("", 0),
+    }
+}
+
 /// 把文本转为拼音全拼（小写）；中文字符取无声调拼音，其余字符原样保留后整体小写。
 ///
 /// 形参 `text`：待转换的标题、类名或关键词。
@@ -306,7 +321,15 @@ pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'sta
 mod tests {
     use ol_core::model::Role;
 
-    use super::{NavItem, PageId, accessible_page, can_access, nav_tree, search_items};
+    use super::{NavItem, PageId, accessible_page, can_access, group_icon, nav_tree, search_items};
+
+    #[test]
+    fn should_map_group_icons() {
+        assert_eq!(group_icon("智标OCR"), ("\u{e702}", 1));
+        assert_eq!(group_icon("打印管理"), ("\u{e50c}", 1));
+        assert_eq!(group_icon("系统管理"), ("\u{e593}", 1));
+        assert_eq!(group_icon("未知"), ("", 0));
+    }
 
     /// 从导航树中取出指定分组。
     fn group<'a>(tree: &'a [(&'static str, Vec<NavItem>)], title: &str) -> &'a [NavItem] {

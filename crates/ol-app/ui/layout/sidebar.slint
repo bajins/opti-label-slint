@@ -1,9 +1,14 @@
-// 主界面侧边栏（270px）：品牌区、主题/诊断入口、搜索按钮、可折叠导航树与版本页脚。
-// 导航树由扁平行模型驱动：分组行与页面行共用 NavRow，展开状态由 Rust 侧重建模型维护。
+// 主界面侧边栏（270px）：品牌区、主题/诊断入口、搜索入口、可折叠导航树与版本页脚。
+// 视觉对齐源项目：品牌 32px Logo + 21px 应用名，圆形图标按钮，分组 Material 图标
+// 与右侧 chevron，页面行左侧竖线与 accent-subtle 选中态，行高按 100% 基准 35/29.4px
+// 并随字号令牌缩放。导航树由扁平行模型驱动，键盘焦点行由 Rust 维护并自动滚入视口。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon, MaterialIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
+import { MaterialIcons } from "../icons/material.slint";
 
-// 导航树扁平行：分组行只负责折叠，页面行携带页面编号。
+// 导航树扁平行：分组行负责折叠，页面行携带页面编号；图标与 "new" 标签来自模型。
 export struct NavRow {
     // 是否为分组标题行。
     group: bool,
@@ -15,45 +20,87 @@ export struct NavRow {
     group-index: int,
     // 分组行是否展开；页面行固定为 false。
     expanded: bool,
+    // 行图标字形（Material 码点）；空字符串表示无图标。
+    icon: string,
+    // 图标字体族：0 Feather、1 Material。
+    icon-family: int,
+    // 页面行是否显示 "new" 标签。
+    tagged: bool,
 }
 
-// 侧边栏通用入口按钮：整行悬停反馈。
-component SidebarButton inherits Rectangle {
-    // 按钮文本。
-    in property <string> text;
+// 侧栏圆形图标按钮：对齐源项目扁平圆形调色板按钮（太阳/开发工具）。
+// 共享 IconButton 为方形控件且属于已冻结的基础控件，这里提供圆形变体。
+component SidebarIconButton inherits Rectangle {
+    // 字形文本（Material 码点）。
+    in property <string> glyph;
+    // 无障碍名称与悬停提示。
+    in property <string> label;
     // 点击回调。
     callback clicked();
 
-    height: 32px;
-    border-radius: Theme.radius-md;
-    background: touch.has-hover ? Theme.bg : transparent;
+    width: Theme.icon-button-size;
+    height: Theme.icon-button-size;
+    border-radius: self.width / 2;
+    background: touch.has-hover ? Theme.neutral-muted : transparent;
 
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.label;
     accessible-action-default => {
         root.clicked();
     }
+    forward-focus: focus-scope;
 
-    Text {
-        x: 8px;
-        width: parent.width - 16px;
-        height: parent.height;
-        text: root.text;
-        color: Theme.text;
-        font-size: Theme.font-size-md;
-        vertical-alignment: center;
-        accessible-role: none;
+    // 按下反馈层：位于字形之下，轻微压暗。
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: Theme.scrim;
+        opacity: touch.pressed ? 0.08 : 0;
+    }
+
+    MaterialIcon {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        glyph: root.glyph;
+        icon-size: Theme.icon-size;
+        icon-color: Theme.muted;
+    }
+
+    // 焦点环：仅键盘焦点时显示主色描边。
+    if focus-scope.has-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        border-width: Theme.focus-ring-width;
+        border-radius: parent.border-radius;
+        border-color: Theme.accent-emphasis;
+    }
+
+    Tooltip {
+        text: @markdown("\{root.label}");
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            focus-scope.focus();
             root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
         }
     }
 }
 
-// 导航树单行：分组行显示展开箭头，页面行缩进显示，选中行使用主色高亮。
+// 导航树单行：分组行显示图标、标题与展开箭头；页面行显示左侧竖线、标题与 new 标签。
 component NavRowItem inherits Rectangle {
     // 行数据。
     in property <NavRow> data;
@@ -61,14 +108,15 @@ component NavRowItem inherits Rectangle {
     in property <bool> selected: false;
     // 是否为导航树键盘焦点行。
     in property <bool> focused: false;
+    // 导航树是否持有键盘焦点；仅在持有焦点时绘制焦点环。
+    in property <bool> focus-visible: false;
     // 行被点击。
     callback activated();
 
-    height: 32px;
-    border-radius: Theme.radius-md;
-    border-width: root.focused ? 1px : 0px;
-    border-color: Theme.primary;
-    background: root.selected ? Theme.primary.with-alpha(0.14) : (root.focused ? Theme.primary.with-alpha(0.08) : (touch.has-hover ? Theme.bg : transparent));
+    // 行高按源 2.5em/2.1em 折算：100% 基准 35px/29.4px，随字号令牌缩放。
+    height: root.data.group ? Theme.font-size-md * 2.5 : Theme.font-size-md * 2.1;
+    border-radius: Theme.radius-control;
+    background: root.selected || touch.has-hover ? Theme.accent-subtle : transparent;
 
     accessible-role: button;
     accessible-label: root.data.title;
@@ -76,34 +124,95 @@ component NavRowItem inherits Rectangle {
         root.activated();
     }
 
-    HorizontalLayout {
-        padding-left: root.data.group ? Theme.spacing-4 : Theme.spacing-24;
-        padding-right: Theme.spacing-8;
-        spacing: Theme.spacing-6;
+    // 页面行左侧竖线（源容器左边框），与分组标题起始位置对齐。
+    if !root.data.group : Rectangle {
+        x: Theme.spacing-32;
+        y: 0;
+        width: 1px;
+        height: 100%;
+        background: Theme.border-muted;
+    }
 
-        if root.data.group : Text {
-            text: root.data.expanded ? "-" : "+";
-            color: Theme.muted;
-            font-size: 12px;
-            vertical-alignment: center;
-            accessible-role: none;
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: root.data.group ? Theme.spacing-8 : Theme.spacing-32 + Theme.spacing-10;
+        padding-right: Theme.spacing-6;
+        spacing: Theme.spacing-10;
+
+        // 分组图标：Material 图标来自模型；页面行不显示图标。
+        if root.data.icon != "" && root.data.icon-family == 1 : MaterialIcon {
+            glyph: root.data.icon;
+            icon-size: Theme.icon-size;
+            icon-color: Theme.muted;
+        }
+
+        if root.data.icon != "" && root.data.icon-family != 1 : FeatherIcon {
+            glyph: root.data.icon;
+            icon-size: Theme.icon-size;
+            icon-color: Theme.muted;
         }
 
         Text {
             text: root.data.title;
             color: root.selected ? Theme.accent-fg : Theme.text;
             font-size: Theme.font-size-md;
-            font-weight: root.data.group ? 600 : 400;
+            font-weight: root.selected ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        // 分组展开箭头：展开 expand_more、折叠 chevron_right。
+        if root.data.group : MaterialIcon {
+            glyph: root.data.expanded ? MaterialIcons.expand_more : MaterialIcons.chevron_right;
+            icon-size: Theme.icon-size;
+            icon-color: Theme.muted;
+        }
+
+        // 页面标记：源项目在页面行尾显示绿底 "new" 标签。
+        if root.data.tagged : Rectangle {
+            width: tag-label.preferred-width + Theme.spacing-8;
+            height: Theme.font-small + Theme.spacing-4;
+            border-radius: Theme.radius-control;
+            background: Theme.success.with-alpha(0.15);
+
+            tag-label := Text {
+                text: "new";
+                color: Theme.success-fg;
+                font-size: Theme.font-small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    // 焦点环：仅导航树持有键盘焦点时显示。
+    if root.focused && root.focus-visible : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        border-width: Theme.focus-ring-width;
+        border-radius: Theme.radius-control;
+        border-color: Theme.accent-emphasis;
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             root.activated();
+        }
+    }
+
+    // 焦点行自动滚入视口：方向键移动或程序化定位后由布局滚动祖先完成。
+    changed focused => {
+        if root.focused {
+            self.ensure-visible(ScrollBehavior.instant);
         }
     }
 }
@@ -119,7 +228,7 @@ export component Sidebar inherits Rectangle {
     in property <bool> admin: false;
     // 扁平导航行模型。
     in property <[NavRow]> nav-rows;
-    // 导航树键盘焦点行下标（-1 表示无焦点）。
+    // 导航树键盘焦点行下标（-1 表示无焦点）；由 Rust 维护，侧栏只读绑定。
     in-out property <int> nav-focus: -1;
     // 当前页面编号；-1 表示未选择。
     in property <int> current-page: -1;
@@ -159,138 +268,195 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+        padding: Theme.spacing-0;
+        spacing: Theme.spacing-0;
 
-        // 品牌区：32px Logo + 应用名；双击打开关于弹窗，键盘聚焦后 Enter/Space 等价触发。
-        brand := Rectangle {
-            height: 40px;
-            background: transparent;
-            border-radius: Theme.radius-md;
-            border-width: brand-focus.has-focus ? 2px : 0px;
-            border-color: Theme.primary;
-
-            accessible-role: button;
-            accessible-label: "关于 " + root.app-name;
-            accessible-action-default => {
-                root.brand-double-clicked();
-            }
-            forward-focus: brand-focus;
+        // 头部：Logo 行 + 搜索入口；源头部内边距 20/10、间距 20。
+        VerticalLayout {
+            padding-left: Theme.spacing-10;
+            padding-right: Theme.spacing-10;
+            padding-top: Theme.spacing-20;
+            padding-bottom: Theme.spacing-20;
+            spacing: Theme.spacing-20;
 
             HorizontalLayout {
-                width: 100%;
-                height: 100%;
-                spacing: Theme.spacing-8;
+                height: Theme.spacing-32;
+                spacing: Theme.spacing-0;
+
+                // 品牌区：32px Logo + 21px 应用名；双击/Enter 打开关于弹窗。
+                brand := Rectangle {
+                    preferred-width: brand-layout.preferred-width;
+                    height: 100%;
+                    background: brand-touch.has-hover ? Theme.neutral-muted : transparent;
+                    border-radius: Theme.radius-card;
+
+                    accessible-role: button;
+                    accessible-label: "关于 " + root.app-name;
+                    accessible-action-default => {
+                        root.brand-double-clicked();
+                    }
+                    forward-focus: brand-focus;
+
+                    brand-layout := HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        padding-left: Theme.spacing-4;
+                        padding-right: Theme.spacing-8;
+                        spacing: Theme.spacing-10;
+
+                        Image {
+                            source: @image-url("../assets/logo/app-icon.png");
+                            width: Theme.spacing-32;
+                            height: Theme.spacing-32;
+                        }
+
+                        Text {
+                            text: root.app-name;
+                            color: Theme.muted;
+                            font-size: Theme.font-title-3;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+
+                    // 焦点环：Tab 聚焦品牌区后可见。
+                    if brand-focus.has-focus : Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: transparent;
+                        border-width: Theme.focus-ring-width;
+                        border-radius: Theme.radius-card;
+                        border-color: Theme.accent-emphasis;
+                    }
+
+                    // 键盘激活层：Enter/Space 打开关于弹窗。
+                    brand-focus := FocusScope {
+                        width: 0;
+                        height: 0;
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == Key.Space {
+                                root.brand-double-clicked();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    // 单击聚焦品牌区，双击打开关于弹窗（源仅双击触发）。
+                    brand-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            brand-focus.focus();
+                        }
+                        double-clicked => {
+                            brand-focus.focus();
+                            root.brand-double-clicked();
+                        }
+                    }
+                }
 
                 Rectangle {
-                    width: 32px;
-                    height: 32px;
-                    border-radius: 8px;
-                    background: Theme.primary;
+                    horizontal-stretch: 1;
+                }
+
+                // 主题入口：圆形太阳图标按钮，进入 Tab 环。
+                SidebarIconButton {
+                    glyph: MaterialIcons.wb_sunny;
+                    label: "选择主题";
+                    clicked => {
+                        root.theme-clicked();
+                    }
+                }
+
+                // 诊断入口：圆形开发工具图标按钮，仅管理员可见。
+                if root.admin : SidebarIconButton {
+                    glyph: MaterialIcons.developer_mode;
+                    label: "诊断信息";
+                    clicked => {
+                        root.diagnostics-clicked();
+                    }
+                }
+            }
+
+            // 搜索入口：搜索图标 + 标题 + 快捷键提示（源单行布局），进入 Tab 环。
+            Rectangle {
+                height: Theme.control-height;
+                border-radius: Theme.radius-control;
+                background: search-touch.has-hover ? Theme.neutral-muted : Theme.bg;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                accessible-role: button;
+                accessible-label: "搜索菜单";
+                accessible-action-default => {
+                    root.search-clicked();
+                }
+                forward-focus: search-focus;
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding-left: Theme.spacing-8;
+                    padding-right: Theme.spacing-8;
+                    spacing: Theme.spacing-6;
+
+                    FeatherIcon {
+                        glyph: FeatherIcons.search;
+                        icon-size: Theme.icon-size-sm;
+                        icon-color: Theme.muted;
+                    }
 
                     Text {
-                        text: "图";
-                        color: Theme.on-primary;
-                        font-size: 18px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
+                        text: "搜索菜单";
+                        color: Theme.text;
+                        font-size: Theme.font-size-md;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Text {
+                        text: "按 / 进入弹窗";
+                        color: Theme.muted;
+                        font-size: Theme.font-small;
                         vertical-alignment: center;
                         accessible-role: none;
                     }
                 }
 
-                Text {
-                    text: root.app-name;
-                    color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
+                // 焦点环：Tab 进入搜索入口后可见。
+                if search-focus.has-focus : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: transparent;
+                    border-width: Theme.focus-ring-width;
+                    border-radius: Theme.radius-control;
+                    border-color: Theme.accent-emphasis;
                 }
-            }
 
-            // 键盘激活层：Tab 聚焦品牌区后 Enter/Space 打开关于弹窗。
-            brand-focus := FocusScope {
-                x: 0;
-                y: 0;
-                width: 0;
-                height: 0;
-                key-pressed(event) => {
-                    if event.text == Key.Return || event.text == Key.Space {
-                        root.brand-double-clicked();
-                        return accept;
+                search-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        search-focus.focus();
+                        root.search-clicked();
                     }
-                    return reject;
-                }
-            }
-
-            // 双击手势层：仅响应双击，不影响单行文本的显示；同时把焦点移入品牌区。
-            brand-touch := TouchArea {
-                width: 100%;
-                height: 100%;
-                double-clicked => {
-                    brand-focus.focus();
-                    root.brand-double-clicked();
-                }
-            }
-        }
-
-        SidebarButton {
-            text: "主题";
-            clicked => {
-                root.theme-clicked();
-            }
-        }
-
-        // 诊断入口仅管理员可见。
-        if root.admin : SidebarButton {
-            text: "诊断";
-            clicked => {
-                root.diagnostics-clicked();
-            }
-        }
-
-        // 搜索入口：标题与快捷键提示分两行。
-        Rectangle {
-            height: 44px;
-            border-radius: Theme.radius-md;
-            background: search-touch.has-hover ? Theme.bg : transparent;
-            border-width: 1px;
-            border-color: Theme.border;
-
-            accessible-role: button;
-            accessible-label: "搜索菜单";
-            accessible-action-default => {
-                root.search-clicked();
-            }
-
-            VerticalLayout {
-                padding-left: Theme.spacing-8;
-                padding-right: Theme.spacing-8;
-                spacing: Theme.spacing-0;
-
-                Text {
-                    text: "搜索菜单";
-                    color: Theme.text;
-                    font-size: Theme.font-size-md;
-                    vertical-alignment: center;
-                    accessible-role: none;
                 }
 
-                Text {
-                    text: "按 / 进入弹窗";
-                    color: Theme.muted;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-            }
-
-            search-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.search-clicked();
+                search-focus := FocusScope {
+                    width: 0;
+                    height: 0;
+                    key-pressed(event) => {
+                        if event.text == Key.Return || event.text == Key.Space {
+                            root.search-clicked();
+                            return accept;
+                        }
+                        return reject;
+                    }
                 }
             }
         }
@@ -336,19 +502,20 @@ export component Sidebar inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 interactive: true;
-                content-width: 246px;
+                content-width: root.width;
                 content-height: nav-list.preferred-height;
 
                 nav-list := VerticalLayout {
-                    width: 246px;
-                    spacing: Theme.spacing-2;
+                    width: root.width;
+                    spacing: Theme.spacing-0;
 
                     for row[index] in root.nav-rows : NavRowItem {
                         data: row;
                         selected: !row.group && row.page == root.current-page;
                         focused: index == root.nav-focus;
+                        focus-visible: nav-scope.has-focus;
                         activated => {
-                            root.nav-focus = index;
+                            // 焦点行统一由 Rust 在回调内更新，避免给单向绑定赋值破坏同步。
                             root.focus-nav();
                             if row.group {
                                 root.toggle-group(row.group-index);
@@ -361,30 +528,66 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        // 页脚版本：点击打开应用主页（为空时无动作）。
+        // 页脚版本：11.2px 加粗 subtle，悬停提示访问主页；Enter 在主页非空时打开。
         Rectangle {
-            height: 32px;
-            border-radius: Theme.radius-md;
-            background: version-touch.has-hover ? Theme.bg : transparent;
+            height: Theme.spacing-24 + Theme.spacing-4;
+            background: footer-touch.has-hover ? Theme.neutral-muted : transparent;
+            border-radius: Theme.radius-control;
 
             accessible-role: button;
             accessible-label: "应用版本 v" + root.version;
+            accessible-action-default => {
+                if root.homepage != "" {
+                    root.homepage-clicked();
+                }
+            }
+            forward-focus: footer-focus;
 
             Text {
                 text: "v" + root.version;
-                color: version-touch.has-hover ? Theme.accent-fg : Theme.muted;
-                font-size: 12px;
+                color: footer-focus.has-focus ? Theme.accent-fg : Theme.fg-subtle;
+                font-size: Theme.font-small;
+                font-weight: 700;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 accessible-role: none;
             }
 
-            version-touch := TouchArea {
-                mouse-cursor: pointer;
+            // 焦点环：Tab 进入页脚后可见。
+            if footer-focus.has-focus : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+                border-width: Theme.focus-ring-width;
+                border-radius: Theme.radius-control;
+                border-color: Theme.accent-emphasis;
+            }
+
+            Tooltip {
+                text: @markdown("访问主页");
+            }
+
+            footer-touch := TouchArea {
+                mouse-cursor: root.homepage != "" ? pointer : default;
                 clicked => {
+                    footer-focus.focus();
                     if root.homepage != "" {
                         root.homepage-clicked();
                     }
+                }
+            }
+
+            footer-focus := FocusScope {
+                width: 0;
+                height: 0;
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == Key.Space {
+                        if root.homepage != "" {
+                            root.homepage-clicked();
+                        }
+                        return accept;
+                    }
+                    return reject;
                 }
             }
         }

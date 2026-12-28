@@ -915,6 +915,8 @@ fn deliver_auto_start(controller: &Rc<StartupController>, outcome: AutoStartOutc
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `role`：当前登录角色。
+///
+/// 分组行携带 Material 分组图标；页面行不含图标，`tagged` 预留给 "new" 标签。
 fn refresh_nav(controller: &StartupController, role: Role) {
     let Some(window) = controller.window.upgrade() else {
         return;
@@ -923,12 +925,16 @@ fn refresh_nav(controller: &StartupController, role: Role) {
     let mut rows = Vec::new();
     for (group_index, (title, items)) in nav::nav_tree(role).into_iter().enumerate() {
         let group_expanded = expanded.get(group_index).copied().unwrap_or(true);
+        let (icon, icon_family) = nav::group_icon(title);
         rows.push(NavRow {
             group: true,
             title: title.into(),
             page: -1,
             group_index: i32::try_from(group_index).unwrap_or(0),
             expanded: group_expanded,
+            icon: icon.into(),
+            icon_family,
+            tagged: false,
         });
         if group_expanded {
             rows.extend(items.into_iter().map(|item| NavRow {
@@ -937,6 +943,9 @@ fn refresh_nav(controller: &StartupController, role: Role) {
                 page: item.page.index(),
                 group_index: i32::try_from(group_index).unwrap_or(0),
                 expanded: false,
+                icon: "".into(),
+                icon_family: 0,
+                tagged: false,
             }));
         }
     }
@@ -1080,18 +1089,34 @@ fn handle_nav_key(controller: &Rc<StartupController>, key: i32) {
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `index`：分组序号。
+///
+/// 展开/折叠后按分组序号重新定位焦点行：鼠标点击分组行与键盘左右键共用该入口，
+/// 保证 Slint 侧导航焦点与 Rust 焦点行同步且不破坏单向绑定。
 fn toggle_group(controller: &Rc<StartupController>, index: i32) {
     let role = controller.shell.borrow().role;
-    let Ok(index) = usize::try_from(index) else {
+    let Ok(group_index) = usize::try_from(index) else {
         return;
     };
     let mut expanded = controller.nav_expanded.borrow_mut();
-    let Some(slot) = expanded.get_mut(index) else {
+    let Some(slot) = expanded.get_mut(group_index) else {
         return;
     };
     *slot = !*slot;
     drop(expanded);
     refresh_nav(controller, role);
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let rows = window.get_shell_nav_rows();
+    for row_index in 0..rows.row_count() {
+        if let Some(row) = rows.row_data(row_index)
+            && row.group
+            && row.group_index == index
+        {
+            window.set_shell_nav_focus(i32::try_from(row_index).unwrap_or(0));
+            return;
+        }
+    }
 }
 
 /// 按关键字刷新搜索结果（匹配标题、类名、关键词与拼音）。
@@ -1400,6 +1425,28 @@ mod tests {
         ShellState, WATCH_AUTO_START_FAILED_TITLE, cached_page, page_snapshot_rect,
         plan_auto_start, reset_dialog_state, reset_session, with_page,
     };
+
+    #[test]
+    fn should_keep_page_fade_timer_started_by_pending_flag() {
+        let shell = include_str!("../ui/pages/shell.slint");
+        // 定时器必须由 current-page 变化置位的 pending 属性驱动；常量 running:false
+        // 会让仅调用 restart() 的定时器无法启动，切页后页面停在透明态。
+        assert!(shell.contains("property <bool> page-fade-pending: false;"));
+        assert!(shell.contains("running: root.page-fade-pending;"));
+        assert!(shell.contains("root.page-fade-pending = true;"));
+        assert!(shell.contains("root.page-fade-pending = false;"));
+        assert!(shell.contains("root.page-opacity = 1;"));
+    }
+
+    #[test]
+    fn should_keep_nav_focus_written_by_rust_only() {
+        let sidebar = include_str!("../ui/layout/sidebar.slint");
+        // 侧栏只读取 nav-focus 的单向绑定：鼠标激活仅触发回调，由 Rust 回写焦点行，
+        // 避免给绑定赋值后键盘导航失去同步；焦点行变化时自动滚入视口。
+        assert!(sidebar.contains("focused: index == root.nav-focus;"));
+        assert!(!sidebar.contains("root.nav-focus ="));
+        assert!(sidebar.contains("ensure-visible(ScrollBehavior.instant)"));
+    }
 
     #[test]
     fn should_crop_screenshot_to_page_content_area() {

@@ -866,10 +866,12 @@ export component Shell inherits Rectangle {
     in property <bool> modal-visible: false;
     // 当前顶层弹窗类型镜像，用于监听 kind 归 0 后归还 Shell 快捷层焦点。
     property <int> dialog-kind: DialogState.kind;
-    // 页面切换淡入：当前页变化时先关闭过渡并瞬间置透明，下一帧恢复为 1 触发 200ms 淡入。
+    // 页面切换淡入：当前页变化时先关闭过渡并瞬间置透明，随后恢复为 1 触发 200ms 淡入。
     property <bool> page-fade-enabled: false;
     // 内容区当前不透明度。
     property <float> page-opacity: 1;
+    // 页面淡入待处理：当前页变化后置 true 启动 1ms 定时器，触发后恢复不透明度。
+    property <bool> page-fade-pending: false;
 
     // 弹窗/消息关闭后的焦点归还：设计器详情可见时交给设计器根 FocusScope，
     // 其余页面维持原有「快捷层」行为。
@@ -926,11 +928,12 @@ export component Shell inherits Rectangle {
         }
     }
 
-    // 页面淡入定时器：当前页变化后下一帧恢复不透明度并启用 200ms 过渡。
-    page-fade-timer := Timer {
+    // 页面淡入定时器：当前页变化后由 page-fade-pending 启动，触发后恢复不透明度并启用过渡。
+    Timer {
         interval: 1ms;
-        running: false;
+        running: root.page-fade-pending;
         triggered => {
+            root.page-fade-pending = false;
             root.page-fade-enabled = true;
             root.page-opacity = 1;
         }
@@ -1290,11 +1293,11 @@ export component Shell inherits Rectangle {
             root.restore-focus();
         }
     }
-    // 页面切换：先瞬间置透明（关闭过渡），下一帧由定时器恢复为 1 触发 200ms 淡入。
+    // 页面切换：先瞬间置透明（关闭过渡），由 page-fade-pending 启动的定时器恢复为 1 触发 200ms 淡入。
     changed current-page => {
         root.page-fade-enabled = false;
         root.page-opacity = 0;
-        page-fade-timer.restart();
+        root.page-fade-pending = true;
     }
 
     init => {
