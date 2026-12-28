@@ -656,7 +656,15 @@ fn compare_optional<T: Ord>(left: Option<&T>, right: Option<&T>) -> CmpOrdering 
     }
 }
 
-/// 按 JavaFX 字符串比较语义比较可空文本；非空值按 UTF-16 码元序比较。
+/// 按 Java `String.compareTo` 语义比较文本：UTF-16 码元序（非 BMP 字符与代理对一致）。
+///
+/// 形参 `left`：左侧文本；
+/// 形参 `right`：右侧文本。
+fn compare_text(left: &str, right: &str) -> CmpOrdering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
+/// 按 JavaFX 字符串比较语义比较可空文本；空值升序在前，非空值按 UTF-16 码元序比较。
 ///
 /// 形参 `left`：左侧文本；
 /// 形参 `right`：右侧文本。
@@ -665,7 +673,7 @@ fn compare_optional_text(left: Option<&str>, right: Option<&str>) -> CmpOrdering
         (None, None) => CmpOrdering::Equal,
         (None, Some(_)) => CmpOrdering::Less,
         (Some(_), None) => CmpOrdering::Greater,
-        (Some(left), Some(right)) => left.encode_utf16().cmp(right.encode_utf16()),
+        (Some(left), Some(right)) => compare_text(left, right),
     }
 }
 
@@ -676,7 +684,7 @@ fn compare_optional_text(left: Option<&str>, right: Option<&str>) -> CmpOrdering
 /// 形参 `key`：列稳定键。
 fn compare_rule_column(left: &OcrLabelTplRule, right: &OcrLabelTplRule, key: &str) -> CmpOrdering {
     match key {
-        "target_field" => left.target_field.cmp(&right.target_field),
+        "target_field" => compare_text(&left.target_field, &right.target_field),
         "ocr_expression" => compare_optional_text(
             left.ocr_expression.as_deref(),
             right.ocr_expression.as_deref(),
@@ -691,10 +699,10 @@ fn compare_rule_column(left: &OcrLabelTplRule, right: &OcrLabelTplRule, key: &st
         ),
         "enabled" => left.enabled.cmp(&right.enabled),
         "remark" => compare_optional_text(left.remark.as_deref(), right.remark.as_deref()),
-        "created_by" => left.created_by.cmp(&right.created_by),
-        "created_at" => left.created_at.cmp(&right.created_at),
-        "updated_by" => left.updated_by.cmp(&right.updated_by),
-        "updated_at" => left.updated_at.cmp(&right.updated_at),
+        "created_by" => compare_text(&left.created_by, &right.created_by),
+        "created_at" => compare_text(&left.created_at, &right.created_at),
+        "updated_by" => compare_text(&left.updated_by, &right.updated_by),
+        "updated_at" => compare_text(&left.updated_at, &right.updated_at),
         _ => CmpOrdering::Equal,
     }
 }
@@ -724,10 +732,10 @@ fn compare_sup_column(left: &OcrLabelTplSup, right: &OcrLabelTplSup, key: &str) 
         }
         "priority" => compare_optional(left.priority.as_ref(), right.priority.as_ref()),
         "remark" => compare_optional_text(left.remark.as_deref(), right.remark.as_deref()),
-        "created_by" => left.created_by.cmp(&right.created_by),
-        "created_at" => left.created_at.cmp(&right.created_at),
-        "updated_by" => left.updated_by.cmp(&right.updated_by),
-        "updated_at" => left.updated_at.cmp(&right.updated_at),
+        "created_by" => compare_text(&left.created_by, &right.created_by),
+        "created_at" => compare_text(&left.created_at, &right.created_at),
+        "updated_by" => compare_text(&left.updated_by, &right.updated_by),
+        "updated_at" => compare_text(&left.updated_at, &right.updated_at),
         _ => CmpOrdering::Equal,
     }
 }
@@ -5497,5 +5505,14 @@ mod tests {
         );
         assert!(source.contains("select-all-state"));
         assert!(source.contains("sort-requested"));
+        // 子表横向滚动：表头与表体共享 content-x，使用可见滚动条与内容宽。
+        assert!(source.contains("x: sub-flick.content-x"));
+        assert!(source.contains("content-width: root.content-width"));
+        assert!(source.contains("TableScrollBar"));
+        assert!(source.contains("accessible-label: \"全选\""));
+        assert!(!source.contains("accessible-label: \"全选当前页\""));
+        // 帮助图标紧跟标签（标签不再拉伸，行尾留弹性占位）。
+        assert!(source.contains("弹性占位"));
+        assert!(source.contains("horizontal-stretch: 1;"));
     }
 }

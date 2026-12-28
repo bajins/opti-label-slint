@@ -176,6 +176,17 @@ pub fn field_errors(errors: &[String]) -> SupFieldErrors {
     fields
 }
 
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| field_errors(std::slice::from_ref(*error)) == SupFieldErrors::default())
+        .cloned()
+        .collect()
+}
+
 /// 把表单草稿转换为持久化实体。
 ///
 /// 形参 `form`：表单草稿。
@@ -620,9 +631,10 @@ impl SupPage {
         session.draft.remark = global.get_remark().to_string();
         if let Err(errors) = validate(&session.draft) {
             let fields = field_errors(&errors);
+            let unmapped = unmapped_errors(&errors);
             global.set_code_error(fields.code.into());
             global.set_name_error(fields.name.into());
-            global.set_errors(errors_model(errors));
+            global.set_errors(errors_model(unmapped));
             return None;
         }
         global.set_code_error("".into());
@@ -1440,7 +1452,7 @@ mod tests {
         SupFieldErrors, SupForm, SupPage, delete_confirm, dialog_title, field_errors, form_for,
         import_confirm, import_failed_dialog, import_io_error_dialog, import_result_dialog,
         import_success_text, next_request_token, rows_from_items, sup_deleted_toast, table_columns,
-        table_row, template_failed_dialog, to_entity, validate,
+        table_row, template_failed_dialog, to_entity, unmapped_errors, validate,
     };
     use crate::dialog::{MessageSpec, MessageVariant};
     use crate::pages::import_flow::ImportTaskResult;
@@ -1929,6 +1941,11 @@ mod tests {
             field_errors(&["其他错误".to_owned()]),
             SupFieldErrors::default()
         );
+        assert_eq!(
+            unmapped_errors(&["编码不能为空".to_owned(), "其他错误".to_owned()]),
+            vec!["其他错误".to_owned()]
+        );
+        assert!(unmapped_errors(&errors).is_empty());
     }
 
     #[test]
@@ -1942,6 +1959,7 @@ mod tests {
         assert_eq!(form.matches("FormRow {").count(), 8);
         assert!(form.contains("error-text: SupFormState.code-error"));
         assert!(form.contains("error-text: SupFormState.name-error"));
+        assert!(!form.contains("visible: error != "));
     }
 
     #[test]

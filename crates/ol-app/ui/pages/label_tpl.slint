@@ -15,9 +15,9 @@ import { EllipsisText } from "../widgets/ellipsis_text.slint";
 import { ListToolbar } from "../widgets/list_toolbar.slint";
 import { PageContainer } from "../widgets/page_container.slint";
 import { FeatherIcon, IconButton } from "../widgets/icon.slint";
-import { ComboItem, ToolbarAction } from "../widgets/types.slint";
+import { ComboItem } from "../widgets/types.slint";
 import { FeatherIcons } from "../icons/feather.slint";
-import { PaginatedTableView, TableColumn, TableCell, TableRow } from "../widgets/paginated_table.slint";
+import { PaginatedTableView, TableColumn, TableCell, TableRow, TableScrollBar } from "../widgets/paginated_table.slint";
 
 // 标签模板页全局状态：列表分页 + 详情状态机 + 参考图 + 子表骨架 + 全部回调。
 export global LabelTplPageState {
@@ -345,12 +345,11 @@ component HelpButton inherits Rectangle {
         }
     }
 
-    // 外部点击关闭：同步回全局状态，焦点归还问号图标。
+    // 外部点击/Esc 关闭：仅在用户关闭（全局仍为打开）时同步状态并把焦点归还问号图标；
+    // 页面重置/隐藏导致的程序化关闭不抢焦点。
     changed popup-open => {
-        if !root.popup-open {
-            if root.open {
-                root.dismissed();
-            }
+        if !root.popup-open && root.open {
+            root.dismissed();
             icon.take-focus();
         }
     }
@@ -436,7 +435,6 @@ component FieldHelpLabel inherits Rectangle {
             color: Theme.muted;
             font-size: Theme.font-small;
             vertical-alignment: center;
-            horizontal-stretch: 1;
             overflow: elide;
         }
 
@@ -452,9 +450,11 @@ component FieldHelpLabel inherits Rectangle {
             }
         }
 
+        // 弹性占位：帮助图标紧跟标签，剩余宽度留在行尾。
         Rectangle {
-            width: 0;
-            height: 100%;
+            horizontal-stretch: 1;
+            height: 1px;
+            background: transparent;
         }
     }
 }
@@ -585,6 +585,8 @@ component SubTable inherits Rectangle {
     in property <bool> sort-asc: true;
     // 表头三态全选状态：0 未选、1 部分选中、2 全选（仅勾选子表使用）。
     in property <int> select-all-state: 0;
+    // 勾选列是否可操作；查看/保存中由调用方置 false（与 Rust 拒绝勾选一致）。
+    in property <bool> selectable: true;
     // 滚动目标行（-1 无）与触发序号：序号变化时把目标行滚到可视区。
     in property <int> scroll-row: -1;
     in property <int> scroll-seq: 0;
@@ -599,6 +601,12 @@ component SubTable inherits Rectangle {
     property <int> flash-tick: 0;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
+    // 列最小宽之和（含勾选列），由表头行首选宽度量，用于横向滚动判定。
+    property <length> columns-width: header-row.preferred-width;
+    // 表格内容宽度：至少占满视口；列最小宽之和超出时横向滚动。
+    property <length> content-width: max(sub-flick.width, root.columns-width);
+    // 是否横向溢出：列最小宽之和超过表体视口（扣除左右边框 2px）。
+    property <bool> hbar-visible: root.columns-width > root.width - 2px;
 
     // 双击数据行（携带行 id）。
     callback row-activated(int);
@@ -694,15 +702,16 @@ component SubTable inherits Rectangle {
     VerticalLayout {
         spacing: Theme.spacing-0;
 
-        // 表头。
+        // 表头：固定在纵向滚动区之外，横向位置与表体 content-x 同步。
         Rectangle {
             height: 32px;
             background: Theme.surface;
+            clip: true;
 
-            HorizontalLayout {
-                x: 0;
+            header-row := HorizontalLayout {
+                x: sub-flick.content-x;
                 y: 0;
-                width: parent.width;
+                width: root.content-width;
                 height: parent.height;
                 spacing: Theme.spacing-0;
 
@@ -718,10 +727,13 @@ component SubTable inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         accessible-role: checkbox;
-                        accessible-label: "全选当前页";
+                        accessible-label: "全选";
+                        accessible-enabled: root.selectable;
                         accessible-checked: root.select-all-state == 2;
                         accessible-action-default => {
-                            root.select-all(root.select-all-state != 2);
+                            if root.selectable {
+                                root.select-all(root.select-all-state != 2);
+                            }
                         }
 
                         Rectangle {
@@ -730,6 +742,7 @@ component SubTable inherits Rectangle {
                             width: 16px;
                             height: 16px;
                             border-radius: Theme.radius-md;
+                            opacity: root.selectable ? 1 : 0.55;
                             background: root.select-all-state == 0 ? Theme.bg : Theme.primary;
                             border-width: root.select-all-state == 0 ? 1px : 0px;
                             border-color: Theme.border;
@@ -765,10 +778,13 @@ component SubTable inherits Rectangle {
                         }
 
                         select-all-touch := TouchArea {
+                            enabled: root.selectable;
                             mouse-cursor: pointer;
                             clicked => {
                                 select-all-scope.focus();
-                                root.select-all(root.select-all-state != 2);
+                                if root.selectable {
+                                    root.select-all(root.select-all-state != 2);
+                                }
                             }
                         }
 
@@ -777,9 +793,12 @@ component SubTable inherits Rectangle {
                             y: 0;
                             width: 0;
                             height: 0;
+                            enabled: root.selectable;
                             key-pressed(event) => {
                                 if event.text == Key.Space || event.text == Key.Return {
-                                    root.select-all(root.select-all-state != 2);
+                                    if root.selectable {
+                                        root.select-all(root.select-all-state != 2);
+                                    }
                                     return accept;
                                 }
                                 return reject;
@@ -809,16 +828,20 @@ component SubTable inherits Rectangle {
             }
         }
 
-        // 数据区：空态或数据行，垂直滚动。
-        sub-flick := Flickable {
+        // 数据区：空态或数据行，纵横滚动；横向滚动条占用底部独立槽位。
+        body-area := Rectangle {
             vertical-stretch: 1;
-            interactive: true;
-            content-width: root.width - 2px;
-            content-height: body.preferred-height;
 
-            body := VerticalLayout {
-                width: root.width - 2px;
-                spacing: Theme.spacing-0;
+            sub-flick := Flickable {
+                width: 100%;
+                height: parent.height - (root.hbar-visible ? Theme.spacing-10 : Theme.spacing-0);
+                interactive: true;
+                content-width: root.content-width;
+                content-height: max(self.height, body.preferred-height);
+
+                body := VerticalLayout {
+                    width: root.content-width;
+                    spacing: Theme.spacing-0;
 
                 if root.rows.length == 0 : Rectangle {
                     height: 120px;
@@ -886,9 +909,12 @@ component SubTable inherits Rectangle {
                             if col-index == root.checkbox-column : Rectangle {
                                 accessible-role: checkbox;
                                 accessible-label: "选择第 " + (index + 1) + " 行";
+                                accessible-enabled: root.selectable;
                                 accessible-checked: row.selected;
                                 accessible-action-default => {
-                                    root.row-toggled(row.id);
+                                    if root.selectable {
+                                        root.row-toggled(row.id);
+                                    }
                                 }
 
                                 Rectangle {
@@ -897,6 +923,7 @@ component SubTable inherits Rectangle {
                                     width: 16px;
                                     height: 16px;
                                     border-radius: Theme.radius-md;
+                                    opacity: root.selectable ? 1 : 0.55;
                                     background: row.selected ? Theme.primary : Theme.bg;
                                     border-width: row.selected ? 0px : 1px;
                                     border-color: Theme.border;
@@ -924,10 +951,13 @@ component SubTable inherits Rectangle {
                                 }
 
                                 row-check-touch := TouchArea {
+                                    enabled: root.selectable;
                                     mouse-cursor: pointer;
                                     clicked => {
                                         row-check-scope.focus();
-                                        root.row-toggled(row.id);
+                                        if root.selectable {
+                                            root.row-toggled(row.id);
+                                        }
                                     }
                                 }
 
@@ -936,9 +966,12 @@ component SubTable inherits Rectangle {
                                     y: 0;
                                     width: 0;
                                     height: 0;
+                                    enabled: root.selectable;
                                     key-pressed(event) => {
                                         if event.text == Key.Space || event.text == Key.Return {
-                                            root.row-toggled(row.id);
+                                            if root.selectable {
+                                                root.row-toggled(row.id);
+                                            }
                                             return accept;
                                         }
                                         return reject;
@@ -982,6 +1015,22 @@ component SubTable inherits Rectangle {
                         background: Theme.border;
                         accessible-role: none;
                     }
+                }
+            }
+            }
+
+            if root.hbar-visible : TableScrollBar {
+                x: Theme.spacing-2;
+                y: parent.height - Theme.spacing-10 + Theme.spacing-2;
+                width: parent.width - Theme.spacing-4;
+                height: Theme.spacing-6;
+                vertical: false;
+                viewport: sub-flick.width / 1px;
+                content: sub-flick.content-width / 1px;
+                position: (-sub-flick.content-x) / 1px;
+                label: "水平滚动条";
+                scroll-to(offset) => {
+                    sub-flick.content-x = -offset * 1px;
                 }
             }
         }
@@ -1668,6 +1717,7 @@ export component LabelTplPage inherits Rectangle {
                         rows: LabelTplPageState.sup-rows;
                         empty-text: LabelTplPageState.sup-empty-text;
                         checkbox-column: 0;
+                        selectable: !LabelTplPageState.view-mode && !LabelTplPageState.busy;
                         select-all-state: LabelTplPageState.sup-select-all-state;
                         sort-key: LabelTplPageState.sup-sort-key;
                         sort-asc: LabelTplPageState.sup-sort-asc;

@@ -351,7 +351,7 @@ component TableDataCell inherits Rectangle {
 
 // 可见滚动条：按视口/内容比例绘制滑块，支持拖动、轨道点击、键盘与读屏增减动作。
 // vertical 为 true 时纵向布局，否则横向布局；position 为已滚动距离（正数像素）。
-component TableScrollBar inherits Rectangle {
+export component TableScrollBar inherits Rectangle {
     // 是否纵向。
     in property <bool> vertical: true;
     // 视口长度（像素）。

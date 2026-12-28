@@ -311,10 +311,8 @@ export component SupMtrlFormDialog inherits Rectangle {
                     }
                 }
 
-                // 已知校验错误已映射到字段级提示（红框 + 就地文案），此处不再重复展示；
-                // 未知错误仍保留在汇总列表中，避免静默丢失。
+                // 仅未映射到字段的校验错误进入汇总列表（由 Rust 过滤），避免与字段级提示重复。
                 for error in SupMtrlFormState.errors : Text {
-                    visible: error != "编码不能为空" && error != "名称不能为空" && error != "请选择供应商" && error != "供应商物料编码不能为空" && error != "物料编码不能为空";
                     text: error;
                     color: Theme.danger-fg;
                     font-size: Theme.font-size-sm;

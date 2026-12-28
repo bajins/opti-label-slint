@@ -189,6 +189,17 @@ pub fn field_errors(errors: &[String]) -> SupMtrlFieldErrors {
     fields
 }
 
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| field_errors(std::slice::from_ref(*error)) == SupMtrlFieldErrors::default())
+        .cloned()
+        .collect()
+}
+
 /// 按编辑器文本在全部供应商候选中按编码精确匹配（对齐源 `StringConverter.fromString`）。
 ///
 /// 形参 `candidates`：全部供应商候选（来自 `find_all`）；
@@ -820,10 +831,11 @@ impl SupMtrlPage {
 
         if let Err(errors) = validate(&session.draft) {
             let fields = field_errors(&errors);
+            let unmapped = unmapped_errors(&errors);
             global.set_sup_error(fields.sup.into());
             global.set_sup_mtrl_code_error(fields.sup_mtrl_code.into());
             global.set_mtrl_code_error(fields.mtrl_code.into());
-            global.set_errors(errors_model(errors));
+            global.set_errors(errors_model(unmapped));
             return Some(SubmitCheck::InvalidForm);
         }
         if validate_selected_supplier(selected_item.as_ref(), &editor_text).is_err() {
@@ -1782,7 +1794,7 @@ mod tests {
         filter_sup_items, form_for, import_confirm, import_result_dialog, import_success_text,
         resolve_submit_supplier_item, resolve_supplier_by_exact_code, rows_from_items,
         sup_mtrl_deleted_toast, table_columns, table_row, template_failed_dialog, to_entity,
-        validate, validate_selected_supplier,
+        unmapped_errors, validate, validate_selected_supplier,
     };
     use crate::combo::{ComboItem, sup_combo_item};
     use crate::dialog::{MessageSpec, MessageVariant};
@@ -2309,6 +2321,11 @@ mod tests {
             field_errors(&["其他错误".to_owned()]),
             SupMtrlFieldErrors::default()
         );
+        assert_eq!(
+            unmapped_errors(&["物料编码不能为空".to_owned(), "其他错误".to_owned()]),
+            vec!["其他错误".to_owned()]
+        );
+        assert!(unmapped_errors(&errors).is_empty());
     }
 
     #[test]
@@ -2322,5 +2339,6 @@ mod tests {
         assert!(form.contains("error-text: SupMtrlFormState.sup-error"));
         assert!(form.contains("error-text: SupMtrlFormState.sup-mtrl-code-error"));
         assert!(form.contains("error-text: SupMtrlFormState.mtrl-code-error"));
+        assert!(!form.contains("visible: error != "));
     }
 }
