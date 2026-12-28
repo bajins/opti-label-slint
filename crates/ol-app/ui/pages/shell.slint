@@ -7,6 +7,7 @@ import { HeaderBar } from "../layout/header_bar.slint";
 import { Sidebar, NavRow } from "../layout/sidebar.slint";
 import { Input } from "../widgets/input.slint";
 import { Button } from "../widgets/button.slint";
+import { ComboBox } from "../widgets/combo_box.slint";
 import { DialogHost, DialogState } from "../widgets/dialog_host.slint";
 import { ToastHost } from "../widgets/toast_host.slint";
 import { MessageDialog } from "../dialogs/message_dialog.slint";
@@ -100,9 +101,12 @@ component SearchDialog inherits Rectangle {
         }
     }
 
-    // 结果变化时把高亮复位到首条。
+    // 结果变化时把高亮复位到首条；清空结果时若焦点在结果列表则回到搜索框。
     changed results => {
         root.selected = 0;
+        if root.results.length == 0 && results-scope.has-focus {
+            search-input.take-focus();
+        }
     }
 
     // 输入变化时通知外部重新过滤。
@@ -114,35 +118,45 @@ component SearchDialog inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        // 捕获阶段统一处理 Esc 与上下导航键，保证焦点在搜索框时 Up/Down 也能移动结果高亮；
-        // Return 不再在此拦截：搜索框经 accepted 打开当前高亮结果，按钮保留原生 Enter 激活。
+        // 捕获阶段统一处理 Esc 与上下导航键；下箭头把焦点移入结果列表（源 ListView），
+        // 仅结果列表内的 Enter 打开高亮项；搜索输入框 Enter 不再直接打开。
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.close();
                 return accept;
             }
             if (event.text == Key.DownArrow) {
-                root.move-selection(1);
+                if (results-scope.has-focus) {
+                    root.move-selection(1);
+                } else if (root.results.length > 0) {
+                    // 源搜索框下箭头：选中首条并把焦点移入结果列表。
+                    root.selected = 0;
+                    results-scope.focus();
+                }
                 return accept;
             }
             if (event.text == Key.UpArrow) {
                 root.move-selection(-1);
                 return accept;
             }
-            // 焦点陷阱：搜索框、打开、关闭之间循环，Tab 不逃逸到遮罩后。
+            // 焦点陷阱：搜索框、结果列表、打开、关闭之间循环，Tab 不逃逸到遮罩后。
             if (event.text == Key.Tab || event.text == Key.Backtab) {
                 let backwards = event.text == Key.Backtab || event.modifiers.shift;
                 if (root.results.length > 0) {
                     if (backwards) {
                         if (search-input.has-focus) {
                             cancel-button.take-focus();
-                        } else if (open-button.has-focus) {
+                        } else if (results-scope.has-focus) {
                             search-input.take-focus();
+                        } else if (open-button.has-focus) {
+                            results-scope.focus();
                         } else {
                             open-button.take-focus();
                         }
                     } else {
                         if (search-input.has-focus) {
+                            results-scope.focus();
+                        } else if (results-scope.has-focus) {
                             open-button.take-focus();
                         } else if (open-button.has-focus) {
                             cancel-button.take-focus();
@@ -209,8 +223,18 @@ component SearchDialog inherits Rectangle {
                     text <=> root.query;
                     placeholder: "输入页面名称";
                     label: "搜索页面";
-                    accepted => {
-                        root.open-selected();
+                }
+
+                // 结果列表焦点域：下箭头移入后，Enter 打开当前高亮结果（源 ListView 语义）。
+                results-scope := FocusScope {
+                    width: 0px;
+                    height: 0px;
+                    key-pressed(event) => {
+                        if event.text == Key.Return {
+                            root.open-selected();
+                            return accept;
+                        }
+                        return reject;
                     }
                 }
 
@@ -380,14 +404,18 @@ component AccentSwatch inherits Rectangle {
     }
 }
 
-// 主题弹窗：浅色/深色 + 强调色，点击「应用」由 Rust 持久化并注入主题令牌。
+// 主题弹窗：浅色/深色 + 强调色 + 界面缩放，选择即持久化并注入主题令牌。
 component ThemeDialog inherits Rectangle {
     // 草稿：是否深色。
     in-out property <bool> dark: false;
     // 草稿：强调色下标（0 蓝、1 紫、2 绿、3 橙、4 红）。
     in-out property <int> accent: 0;
-    // 应用选择。
-    callback apply(bool, int);
+    // 草稿：界面缩放档位下标（0 50% … 4 100% … 9 200%）。
+    in-out property <int> scale-index: 4;
+    // 支持的缩放档位（与 Rust 主题模块的 SCALE_STEPS 对齐）。
+    property <[int]> scale-percents: [50, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+    // 应用选择（深色, 强调色下标, 缩放百分比）。
+    callback apply(bool, int, int);
     // 关闭弹窗。
     callback close();
 
@@ -413,10 +441,17 @@ component ThemeDialog inherits Rectangle {
                 root.close();
                 return accept;
             }
-            // 焦点陷阱：主题弹窗只有关闭按钮可聚焦，Tab 不逃逸到遮罩后。
+            // 焦点陷阱：缩放下拉与关闭按钮构成完整焦点域，Tab 不逃逸到遮罩后。
             if (event.text == Key.Tab || event.text == Key.Backtab) {
-                close-button.take-focus();
-                return accept;
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards && close-button.has-focus {
+                    scale-combo.take-focus();
+                    return accept;
+                }
+                if backwards && scale-combo.has-focus {
+                    close-button.take-focus();
+                    return accept;
+                }
             }
             return reject;
         }
@@ -465,7 +500,7 @@ component ThemeDialog inherits Rectangle {
                         horizontal-stretch: 1;
                         clicked => {
                             root.dark = false;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
 
@@ -475,7 +510,7 @@ component ThemeDialog inherits Rectangle {
                         horizontal-stretch: 1;
                         clicked => {
                             root.dark = true;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
                 }
@@ -494,7 +529,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 0;
                         clicked => {
                             root.accent = 0;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
                     AccentSwatch {
@@ -502,7 +537,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 1;
                         clicked => {
                             root.accent = 1;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
                     AccentSwatch {
@@ -510,7 +545,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 2;
                         clicked => {
                             root.accent = 2;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
                     AccentSwatch {
@@ -518,7 +553,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 3;
                         clicked => {
                             root.accent = 3;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
                     AccentSwatch {
@@ -526,7 +561,37 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 4;
                         clicked => {
                             root.accent = 4;
-                            root.apply(root.dark, root.accent);
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+                }
+
+                Text {
+                    text: "界面缩放";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                scale-combo := ComboBox {
+                    width: 100%;
+                    items: [
+                        { label: "50%", value: "50" },
+                        { label: "75%", value: "75" },
+                        { label: "80%", value: "80" },
+                        { label: "90%", value: "90" },
+                        { label: "100%", value: "100" },
+                        { label: "110%", value: "110" },
+                        { label: "125%", value: "125" },
+                        { label: "150%", value: "150" },
+                        { label: "175%", value: "175" },
+                        { label: "200%", value: "200" }
+                    ];
+                    selected-index: root.scale-index;
+                    label: "界面缩放";
+                    selected(index) => {
+                        if index >= 0 && index < root.scale-percents.length {
+                            root.scale-index = index;
+                            root.apply(root.dark, root.accent, root.scale-percents[index]);
                         }
                     }
                 }
@@ -731,6 +796,8 @@ export component Shell inherits Rectangle {
     in property <bool> pref-dark: false;
     // 当前生效的强调色下标。
     in property <int> pref-accent: 0;
+    // 当前生效的界面缩放档位下标（0 50% … 4 100% … 9 200%）。
+    in property <int> pref-scale-index: 4;
 
     // 选择页面。
     callback nav-select(int);
@@ -742,8 +809,8 @@ export component Shell inherits Rectangle {
     callback logout();
     // 搜索关键字变化。
     callback search-query-changed(string);
-    // 应用主题（深色, 强调色下标）。
-    callback theme-apply(bool, int);
+    // 应用主题（深色, 强调色下标, 界面缩放百分比）。
+    callback theme-apply(bool, int, int);
     // 打开应用主页。
     callback homepage-open();
     // 倒计时每秒刷新。
@@ -779,6 +846,8 @@ export component Shell inherits Rectangle {
     in-out property <bool> theme-dark: false;
     // 主题草稿：强调色下标。
     in-out property <int> theme-accent: 0;
+    // 主题草稿：界面缩放档位下标。
+    in-out property <int> theme-scale-index: 4;
     // 诊断弹窗是否可见。
     in-out property <bool> diagnostics-visible: false;
     // 设计器对话框（数据源/数据集/字段/查询参数/自定义变量/批量导入）与 fx 字段浮层
@@ -830,6 +899,7 @@ export component Shell inherits Rectangle {
         }
         root.theme-dark = root.pref-dark;
         root.theme-accent = root.pref-accent;
+        root.theme-scale-index = root.pref-scale-index;
         root.user-popover-visible = false;
         root.theme-visible = true;
     }
@@ -1106,10 +1176,11 @@ export component Shell inherits Rectangle {
         if root.theme-visible : ThemeDialog {
             dark <=> root.theme-dark;
             accent <=> root.theme-accent;
+            scale-index <=> root.theme-scale-index;
 
-            apply(dark, accent) => {
+            apply(dark, accent, scale) => {
                 // 源点击主题缩略图立即应用并持久化，弹窗保持打开；关闭/Esc 后保持选择。
-                root.theme-apply(dark, accent);
+                root.theme-apply(dark, accent, scale);
             }
             close => {
                 root.theme-visible = false;

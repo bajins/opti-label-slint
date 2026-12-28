@@ -3,6 +3,8 @@
 // Rust 视图模型与设计器上下文计算后写入。多个设计器组件（工具箱/画布/状态栏/宿主页）
 // 通过本 global 通信，Rust 侧经 `DesignerPaneState` 全局绑定回调与属性。
 
+import { Theme } from "../theme.slint";
+
 // 工具箱条目：显示名、打印引擎 classify 与单字图标。
 export struct DesignerToolItem {
     // 打印引擎 classify。
@@ -121,7 +123,7 @@ export global DesignerPaneState {
     in-out property <length> viewport-height;
     // 纸张屏幕矩形（视口像素，已含缩放与滚动）。
     // 纸张底色（源 paperFillColor：面板 bgColor 解析结果，空/非法回退白色）。
-    in-out property <color> paper-fill: #ffffff;
+    in-out property <color> paper-fill: Theme.designer-paper-fill;
     in-out property <length> paper-x;
     in-out property <length> paper-y;
     in-out property <length> paper-width;

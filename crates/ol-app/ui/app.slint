@@ -3,6 +3,25 @@
 
 import { Theme } from "theme.slint";
 export { Theme }
+// UI 字体与源项目一致：Inter（OFL），由 Slint 编译期嵌入并在窗口级设为默认字体。
+import "fonts/Inter/Inter-Thin.otf";
+import "fonts/Inter/Inter-ThinItalic.otf";
+import "fonts/Inter/Inter-ExtraLight.otf";
+import "fonts/Inter/Inter-ExtraLightItalic.otf";
+import "fonts/Inter/Inter-Light.otf";
+import "fonts/Inter/Inter-LightItalic.otf";
+import "fonts/Inter/Inter-Regular.otf";
+import "fonts/Inter/Inter-Italic.otf";
+import "fonts/Inter/Inter-Medium.otf";
+import "fonts/Inter/Inter-MediumItalic.otf";
+import "fonts/Inter/Inter-SemiBold.otf";
+import "fonts/Inter/Inter-SemiBoldItalic.otf";
+import "fonts/Inter/Inter-Bold.otf";
+import "fonts/Inter/Inter-BoldItalic.otf";
+import "fonts/Inter/Inter-ExtraBold.otf";
+import "fonts/Inter/Inter-ExtraBoldItalic.otf";
+import "fonts/Inter/Inter-Black.otf";
+import "fonts/Inter/Inter-BlackItalic.otf";
 import { ComboItem, MenuItem, ToastItem, MessageData, AboutData } from "widgets/types.slint";
 export { ComboItem, MenuItem, ToastItem, MessageData, AboutData }
 import { LoadingPage } from "pages/loading.slint";
@@ -317,7 +336,67 @@ component ConfirmExitDialog inherits Rectangle {
     }
 }
 
+// 启动错误页：无输入控件，Tab 焦点保持在页面内，不进入标题栏窗口按钮。
+component StartupErrorPage inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+
+    background: Theme.bg;
+
+    error-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            padding: 24px;
+
+            Card {
+                width: 480px;
+                height: startup-error-layout.preferred-height + 40px;
+
+                startup-error-layout := VerticalLayout {
+                    x: 20px;
+                    y: 20px;
+                    width: parent.width - 40px;
+                    height: parent.height - 40px;
+                    spacing: 12px;
+
+                    Text {
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.text;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        error-scope.focus();
+    }
+}
+
 export component AppWindow inherits Window {
+    // 应用默认字体；中文等 Inter 未覆盖字形由系统字体回退。
+    default-font-family: "Inter";
     // 启动流页面编号；0 加载页、1 许可证激活、2 数据库初始化、3 登录、4 开发者、9 启动错误、10 主界面占位。
     in-out property <int> page: 0;
     // 窗口是否已置顶。
@@ -399,6 +478,8 @@ export component AppWindow inherits Window {
     in property <string> shell-api-status: "未启动";
     in property <bool> shell-theme-dark: false;
     in property <int> shell-theme-accent: 0;
+    // 主界面主题缩放档位下标（0 50% … 4 100% … 9 200%）。
+    in property <int> shell-theme-scale-index: 4;
     // 主界面是否处于原生全屏：全屏时关闭/退出确认弹窗覆盖整个窗口。
     in-out property <bool> shell-fullscreen-active: false;
 
@@ -458,7 +539,7 @@ export component AppWindow inherits Window {
     // 主界面：搜索关键字变化。
     callback shell-search-query-changed(string);
     // 主界面：应用主题（深色, 强调色下标）。
-    callback shell-theme-apply(bool, int);
+    callback shell-theme-apply(bool, int, int);
     // 主界面：打开应用主页。
     callback shell-homepage-open();
     // 主界面：倒计时每秒刷新。
@@ -637,42 +718,11 @@ export component AppWindow inherits Window {
             }
 
             // 启动错误页（单实例冲突、启动异常等）：关闭窗口即退出程序。
-            if page == 9 : Rectangle {
-                background: Theme.bg;
-
-                VerticalLayout {
-                    alignment: center;
-                    padding: 24px;
-
-                    Card {
-                        width: 480px;
-                        height: startup-error-layout.preferred-height + 40px;
-
-                        startup-error-layout := VerticalLayout {
-                            x: 20px;
-                            y: 20px;
-                            width: parent.width - 40px;
-                            height: parent.height - 40px;
-                            spacing: 12px;
-
-                            Text {
-                                text: root.startup-error-title;
-                                color: Theme.text;
-                                font-size: 18px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                            }
-
-                            Text {
-                                text: root.startup-error-text;
-                                color: Theme.muted;
-                                font-size: Theme.font-size-md;
-                                wrap: word-wrap;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                }
+            if page == 9 : StartupErrorPage {
+                width: parent.width;
+                height: parent.height;
+                title: root.startup-error-title;
+                text: root.startup-error-text;
             }
 
             // 主界面壳：登录成功后进入，顶栏 + 侧栏 + 内容占位。
@@ -703,6 +753,7 @@ export component AppWindow inherits Window {
                 search-results: root.shell-search-results;
                 pref-dark: root.shell-theme-dark;
                 pref-accent: root.shell-theme-accent;
+                pref-scale-index: root.shell-theme-scale-index;
                 modal-visible: root.close-action-dialog-visible || root.confirm-exit-visible;
 
                 nav-select(page) => {
@@ -720,8 +771,8 @@ export component AppWindow inherits Window {
                 search-query-changed(text) => {
                     root.shell-search-query-changed(text);
                 }
-                theme-apply(dark, accent) => {
-                    root.shell-theme-apply(dark, accent);
+                theme-apply(dark, accent, scale) => {
+                    root.shell-theme-apply(dark, accent, scale);
                 }
                 homepage-open => {
                     root.shell-homepage-open();

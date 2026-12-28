@@ -28,107 +28,143 @@ export component LicensePage inherits Rectangle {
 
     background: Theme.bg;
 
-    VerticalLayout {
-        alignment: center;
-        padding: 24px;
+    // 启动页焦点陷阱：首个（复制）与末个（进入试用/导入）控件首尾回绕，
+    // 避免 Tab 焦点落到标题栏窗口按钮。
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
 
-        Card {
-            width: 560px;
-            height: content.preferred-height + 40px;
-
-            content := VerticalLayout {
-                x: 20px;
-                y: 20px;
-                width: parent.width - 40px;
-                height: parent.height - 40px;
-                spacing: 12px;
-
-                Text {
-                    text: "许可证激活";
-                    color: Theme.text;
-                    font-size: 20px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards {
+                    if root.trial-enabled && trial-button.has-focus {
+                        copy-button.take-focus();
+                        return accept;
+                    }
+                    if !root.trial-enabled && import-file-button.has-focus {
+                        copy-button.take-focus();
+                        return accept;
+                    }
+                } else if copy-button.has-focus {
+                    if root.trial-enabled {
+                        trial-button.take-focus();
+                    } else {
+                        import-file-button.take-focus();
+                    }
+                    return accept;
                 }
+            }
+            return reject;
+        }
 
-                HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            padding: 24px;
+
+            Card {
+                width: 560px;
+                height: content.preferred-height + 40px;
+
+                content := VerticalLayout {
+                    x: 20px;
+                    y: 20px;
+                    width: parent.width - 40px;
+                    height: parent.height - 40px;
+                    spacing: 12px;
 
                     Text {
-                        text: "机器指纹：";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-md;
-                        vertical-alignment: center;
+                        text: "许可证激活";
+                        color: Theme.text;
+                        font-size: 20px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
                     }
 
-                    Button {
-                        text: root.copied ? "已复制" : "复制";
-                        variant: 2;
-                        small: true;
-                        clicked => {
-                            root.copy-fingerprint();
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+
+                        Text {
+                            text: "机器指纹：";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-md;
+                            vertical-alignment: center;
+                        }
+
+                        copy-button := Button {
+                            text: root.copied ? "已复制" : "复制";
+                            variant: 2;
+                            small: true;
+                            clicked => {
+                                root.copy-fingerprint();
+                            }
                         }
                     }
-                }
 
-                // 只读六行指纹区域：固定高度内自动换行，超出内容裁剪。
-                Rectangle {
-                    height: 132px;
-                    background: Theme.bg;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius-md;
-                    clip: true;
+                    // 只读六行指纹区域：固定高度内自动换行，超出内容裁剪。
+                    Rectangle {
+                        height: 132px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius-md;
+                        clip: true;
 
-                    Text {
-                        x: 8px;
-                        y: 6px;
-                        width: parent.width - 16px;
-                        height: parent.height - 12px;
-                        text: root.fingerprint;
-                        color: Theme.text;
-                        font-size: 12px;
-                        wrap: char-wrap;
-                        vertical-alignment: top;
-                        accessible-role: text;
-                        accessible-label: "机器指纹";
+                        Text {
+                            x: 8px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            text: root.fingerprint;
+                            color: Theme.text;
+                            font-size: 12px;
+                            wrap: char-wrap;
+                            vertical-alignment: top;
+                            accessible-role: text;
+                            accessible-label: "机器指纹";
+                        }
                     }
-                }
 
-                if root.status-visible : Text {
-                    text: root.status-text;
-                    color: Theme.danger;
-                    font-size: Theme.font-size-md;
-                    wrap: word-wrap;
-                }
-
-                Button {
-                    text: "导入授权文件";
-                    width: parent.width;
-                    clicked => {
-                        root.import-license();
+                    if root.status-visible : Text {
+                        text: root.status-text;
+                        color: Theme.danger;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
                     }
-                }
 
-                Button {
-                    text: "进入试用";
-                    variant: 2;
-                    width: parent.width;
-                    enabled: root.trial-enabled;
-                    clicked => {
-                        root.enter-trial();
+                    import-file-button := Button {
+                        text: "导入授权文件";
+                        width: parent.width;
+                        clicked => {
+                            root.import-license();
+                        }
                     }
-                }
 
-                // 错误提示位于按钮之后，与源导入失败后的反馈位置一致。
-                if root.error-text != "" : Text {
-                    text: root.error-text;
-                    color: Theme.danger;
-                    font-size: Theme.font-size-md;
-                    wrap: word-wrap;
+                    trial-button := Button {
+                        text: "进入试用";
+                        variant: 2;
+                        width: parent.width;
+                        enabled: root.trial-enabled;
+                        clicked => {
+                            root.enter-trial();
+                        }
+                    }
+
+                    // 错误提示位于按钮之后，与源导入失败后的反馈位置一致。
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        color: Theme.danger;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
+    }
+
+    // 启动页首个可聚焦控件：复制机器指纹。
+    init => {
+        copy-button.take-focus();
     }
 }

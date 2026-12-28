@@ -32,11 +32,14 @@ const BASE_FONT_SIZE_SM: f32 = 12.0;
 /// 中号圆角半径（像素），不随 UI 缩放变化。
 const RADIUS_MD: f32 = 6.0;
 
-/// 表格与列表的固定行高（像素），不随 UI 缩放变化。
+/// 表格与列表的 100% 行高（像素），随 UI 缩放折算。
 const ROW_HEIGHT: f32 = 32.0;
 
 /// 主色/危险色按钮上的前景色，固定为白色。
 const ON_PRIMARY: Rgba = Color::from_rgb_u8(0xff, 0xff, 0xff);
+
+/// 模态遮罩与按下反馈的黑色底层。
+const SCRIM: Rgba = Color::from_rgb_u8(0x00, 0x00, 0x00);
 
 /// 强调色选项，决定主色与悬停色的取值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,7 +153,7 @@ pub fn load_preferences(data_dir: &Path) -> ThemePreferences {
             .get("scale")
             .and_then(Value::as_u64)
             .and_then(|scale| u32::try_from(scale).ok())
-            .unwrap_or(100),
+            .map_or(100, clamp_scale),
     }
 }
 
@@ -189,6 +192,7 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_radius_md(tokens.radius_md);
     theme.set_font_size_md(tokens.font_size_md);
     theme.set_on_primary(tokens.on_primary);
+    theme.set_scrim(SCRIM);
     theme.set_font_size_sm(tokens.font_size_sm);
     theme.set_row_height(tokens.row_height);
     theme.set_designer_canvas_bg(tokens.designer_canvas_bg);
@@ -313,18 +317,29 @@ const DARK_PALETTE: Palette = Palette {
 /// `base` 为 100% 档位下的度量值；`percent` 为请求的缩放百分比，
 /// 会先按支持的档位向下取整（低于 50 取 50，高于 200 取 200）。
 pub fn scale_metric(base: f32, percent: u32) -> f32 {
-    base * clamp_scale_percent(percent) as f32 / 100.0
+    base * clamp_scale(percent) as f32 / 100.0
 }
 
 /// 把任意缩放百分比钳制到不高于请求值的最近支持档位。
 ///
-/// `percent` 为请求的缩放百分比；低于最低档时返回最低档，高于最高档时返回最高档。
-fn clamp_scale_percent(percent: u32) -> u32 {
+/// 形参 `percent`：请求的缩放百分比；低于最低档时返回最低档，高于最高档时返回最高档。
+pub fn clamp_scale(percent: u32) -> u32 {
     SCALE_STEPS
         .iter()
         .copied()
         .rfind(|step| *step <= percent)
         .unwrap_or(SCALE_STEPS[0])
+}
+
+/// 返回缩放百分比在支持档位中的下标（先按 [`clamp_scale`] 归一）。
+///
+/// 形参 `percent`：请求的缩放百分比。
+pub fn scale_index(percent: u32) -> i32 {
+    let clamped = clamp_scale(percent);
+    SCALE_STEPS
+        .iter()
+        .position(|step| *step == clamped)
+        .map_or(0, |index| index as i32)
 }
 
 /// 返回强调色对应的主色与悬停色。
@@ -358,7 +373,7 @@ fn accent_colors(accent: AccentColor) -> (Rgba, Rgba) {
 /// 计算一套主题令牌。
 ///
 /// `dark` 表示是否使用深色配色；`accent` 为强调色；`scale_percent` 为 UI 缩放百分比，
-/// 只作用于字号等度量，颜色与圆角不随缩放变化。
+/// 作用于字号与行高等度量，颜色与圆角不随缩放变化。
 pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> ThemeTokens {
     let palette = if dark { DARK_PALETTE } else { LIGHT_PALETTE };
     let (primary, primary_hover) = accent_colors(accent);
@@ -377,7 +392,7 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         font_size_md: scale_metric(BASE_FONT_SIZE_MD, scale_percent),
         on_primary: ON_PRIMARY,
         font_size_sm: scale_metric(BASE_FONT_SIZE_SM, scale_percent),
-        row_height: ROW_HEIGHT,
+        row_height: scale_metric(ROW_HEIGHT, scale_percent),
         // 画布工作区/网格随浅深主题切换；选中/参考线/框选使用源设计器固定色。
         designer_canvas_bg: if dark {
             Color::from_rgb_u8(0x21, 0x26, 0x2d)
@@ -411,7 +426,7 @@ mod tests {
 
     use super::{
         AccentColor, ThemePreferences, compute_theme, load_preferences, save_preferences,
-        scale_metric,
+        scale_index, scale_metric,
     };
     use slint::Color;
 
@@ -452,6 +467,18 @@ mod tests {
     }
 
     #[test]
+    fn should_map_scale_percent_to_supported_index() {
+        assert_eq!(scale_index(50), 0);
+        assert_eq!(scale_index(100), 4);
+        assert_eq!(scale_index(150), 7);
+        assert_eq!(scale_index(200), 9);
+        // 非标准档位按不高于请求值的最近档位归一。
+        assert_eq!(scale_index(60), 0);
+        assert_eq!(scale_index(99), 3);
+        assert_eq!(scale_index(300), 9);
+    }
+
+    #[test]
     fn should_expose_on_primary_and_small_font_tokens() {
         let tokens = compute_theme(false, AccentColor::Blue, 100);
         assert_eq!(tokens.on_primary, Color::from_rgb_u8(255, 255, 255));
@@ -460,7 +487,7 @@ mod tests {
 
         let scaled = compute_theme(false, AccentColor::Blue, 150);
         assert_eq!(scaled.font_size_sm, 18.0);
-        assert_eq!(scaled.row_height, 32.0);
+        assert_eq!(scaled.row_height, 48.0);
     }
 
     #[test]
@@ -502,6 +529,14 @@ mod tests {
         assert!(tolerant.dark);
         assert_eq!(tolerant.accent, AccentColor::Blue);
         assert_eq!(tolerant.scale, 100);
+
+        // 非标准档位读入时按支持档位归一，避免界面显示与 Theme 实际字号不一致。
+        fs::write(
+            dir.join("preferences.json"),
+            r#"{"dark":false,"accent":"blue","scale":60}"#,
+        )
+        .unwrap();
+        assert_eq!(load_preferences(&dir).scale, 50);
 
         fs::remove_dir_all(&dir).unwrap();
     }

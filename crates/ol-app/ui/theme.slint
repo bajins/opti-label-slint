@@ -11,6 +11,8 @@ export global Theme {
     in-out property <color> primary-hover: #0550ae;
     // 主色/危险色按钮上的前景色，固定白色。
     in-out property <color> on-primary: #ffffff;
+    // 模态遮罩与按下反馈的黑色底层（透明度由使用处叠加）。
+    in-out property <color> scrim: #000000;
     in-out property <color> danger: #cf222e;
     in-out property <color> success: #1a7f37;
     in-out property <color> warning: #9a6700;
@@ -21,6 +23,8 @@ export global Theme {
     // 表格与列表固定行高。
     in-out property <length> row-height: 32px;
 
+    // 设计器纸张底色（源 paperFillColor 空/非法时回退白色）。
+    in-out property <color> designer-paper-fill: #ffffff;
     // 设计器画布：工作区灰底、网格线、纸张描边、选中/框选/参考线与标尺配色。
     // 颜色由 Rust 按浅/深主题注入；尺寸为设计器固定布局令牌。
     in-out property <color> designer-canvas-bg: #e0e0e0;

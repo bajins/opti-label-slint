@@ -6,43 +6,60 @@ import { Spinner } from "../widgets/spinner.slint";
 export component LoadingPage inherits Rectangle {
     background: Theme.bg;
 
-    VerticalLayout {
-        alignment: center;
-        spacing: 20px;
+    // 启动页焦点陷阱：加载页无输入控件，Tab 不得移到标题栏窗口按钮。
+    loading-scope := FocusScope {
+        width: 100%;
+        height: 100%;
 
-        // 应用标识占位：主色圆角方块 + 首字。
-        HorizontalLayout {
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
             alignment: center;
+            spacing: 20px;
 
-            Rectangle {
-                width: 96px;
-                height: 96px;
-                border-radius: 24px;
-                background: Theme.primary;
+            // 应用标识占位：主色圆角方块 + 首字。
+            HorizontalLayout {
+                alignment: center;
 
-                Text {
-                    text: "图";
-                    color: #ffffff;
-                    font-size: 40px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Rectangle {
+                    width: 96px;
+                    height: 96px;
+                    border-radius: 24px;
+                    background: Theme.primary;
+
+                    Text {
+                        text: "图";
+                        color: Theme.on-primary;
+                        font-size: 40px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
-        }
 
-        HorizontalLayout {
-            alignment: center;
+            HorizontalLayout {
+                alignment: center;
 
-            Spinner {
-                size: 40px;
+                Spinner {
+                    size: 40px;
+                }
+            }
+
+            Text {
+                text: "图码通";
+                color: Theme.text;
+                font-size: 24px;
+                horizontal-alignment: center;
             }
         }
+    }
 
-        Text {
-            text: "图码通";
-            color: Theme.text;
-            font-size: 24px;
-            horizontal-alignment: center;
-        }
+    init => {
+        loading-scope.focus();
     }
 }

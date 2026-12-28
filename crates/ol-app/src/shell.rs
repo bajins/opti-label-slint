@@ -209,7 +209,9 @@ pub fn bind(controller: &Rc<StartupController>) {
 
     {
         let controller = Rc::clone(controller);
-        window.on_shell_theme_apply(move |dark, accent| apply_theme(&controller, dark, accent));
+        window.on_shell_theme_apply(move |dark, accent, scale| {
+            apply_theme(&controller, dark, accent, scale);
+        });
     }
 
     {
@@ -787,6 +789,7 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     let preferences = *controller.preferences.borrow();
     window.set_shell_theme_dark(preferences.dark);
     window.set_shell_theme_accent(preferences.accent.index());
+    window.set_shell_theme_scale_index(theme::scale_index(preferences.scale));
 
     // 新会话从非全屏开始，避免上一次会话退出后残留原生全屏。
     window.set_shell_fullscreen_active(false);
@@ -1120,21 +1123,32 @@ fn refresh_search(controller: &Rc<StartupController>, query: &str) {
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `dark`：是否深色；
-/// 形参 `accent_index`：强调色色块下标。
-fn apply_theme(controller: &Rc<StartupController>, dark: bool, accent_index: i32) {
+/// 形参 `accent_index`：强调色色块下标；
+/// 形参 `scale_percent`：界面缩放百分比（按支持档位归一后持久化）。
+fn apply_theme(
+    controller: &Rc<StartupController>,
+    dark: bool,
+    accent_index: i32,
+    scale_percent: i32,
+) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
     let accent = AccentColor::from_index(accent_index).unwrap_or(AccentColor::Blue);
+    let scale = u32::try_from(scale_percent)
+        .map(theme::clamp_scale)
+        .unwrap_or(100);
     let preferences = {
         let mut current = controller.preferences.borrow_mut();
         current.dark = dark;
         current.accent = accent;
+        current.scale = scale;
         *current
     };
     theme::apply_preferences(&window, &preferences);
     window.set_shell_theme_dark(preferences.dark);
     window.set_shell_theme_accent(preferences.accent.index());
+    window.set_shell_theme_scale_index(theme::scale_index(preferences.scale));
     if let Err(error) = theme::save_preferences(&controller.context.data_dir, &preferences) {
         warn!("保存主题偏好失败：{error}");
     }

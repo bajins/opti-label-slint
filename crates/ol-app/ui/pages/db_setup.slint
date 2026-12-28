@@ -28,212 +28,234 @@ export component DbSetupPage inherits Rectangle {
 
     background: Theme.bg;
 
-    Card {
-        width: 560px;
-        height: parent.height - 48px;
-        x: (parent.width - self.width) / 2;
-        y: 24px;
+    // 启动页焦点陷阱：数据库名称输入框与初始化按钮首尾回绕，
+    // 避免 Tab 焦点落到标题栏窗口按钮。
+    scope := FocusScope {
+        width: 100%;
+        height: 100%;
 
-        VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
-
-            Text {
-                text: "数据库初始化配置";
-                color: Theme.text;
-                font-size: 20px;
-                font-weight: 600;
-                horizontal-alignment: center;
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards && submit-button.has-focus {
+                    db-name-input.take-focus();
+                    return accept;
+                }
+                if backwards && db-name-input.has-focus {
+                    submit-button.take-focus();
+                    return accept;
+                }
             }
+            return reject;
+        }
 
-            Flickable {
-                vertical-stretch: 1;
-                interactive: true;
-                // 内容宽度固定为卡片内宽，避免与布局收缩相互依赖形成绑定循环。
-                content-width: 520px;
-                content-height: form.preferred-height;
+        Card {
+            width: 560px;
+            height: parent.height - 48px;
+            x: (parent.width - self.width) / 2;
+            y: 24px;
 
-                form := VerticalLayout {
-                    width: 520px;
-                    spacing: 8px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
 
-                    Text {
-                        text: "数据库名称";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    db-name-input := Input {
-                        text <=> root.db-name;
-                        placeholder: "请输入数据库名称";
-                        label: "数据库名称";
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                Text {
+                    text: "数据库初始化配置";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    interactive: true;
+                    // 内容宽度固定为卡片内宽，避免与布局收缩相互依赖形成绑定循环。
+                    content-width: 520px;
+                    content-height: form.preferred-height;
+
+                    form := VerticalLayout {
+                        width: 520px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "数据库名称";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        db-name-input := Input {
+                            text <=> root.db-name;
+                            placeholder: "请输入数据库名称";
+                            label: "数据库名称";
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "数据库账户";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.db-user;
-                        placeholder: "请输入数据库账户";
-                        label: "数据库账户";
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "数据库账户";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.db-user;
+                            placeholder: "请输入数据库账户";
+                            label: "数据库账户";
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "数据库密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.db-password;
-                        placeholder: "请输入数据库密码";
-                        label: "数据库密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "数据库密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.db-password;
+                            placeholder: "请输入数据库密码";
+                            label: "数据库密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "确认数据库密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.confirm-db-password;
-                        placeholder: "请再次输入数据库密码";
-                        label: "确认数据库密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "确认数据库密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.confirm-db-password;
+                            placeholder: "请再次输入数据库密码";
+                            label: "确认数据库密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "文件加密密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.file-password;
-                        placeholder: "请输入文件加密密码";
-                        label: "文件加密密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "文件加密密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.file-password;
+                            placeholder: "请输入文件加密密码";
+                            label: "文件加密密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "确认文件加密密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.confirm-file-password;
-                        placeholder: "请再次输入文件加密密码";
-                        label: "确认文件加密密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "确认文件加密密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.confirm-file-password;
+                            placeholder: "请再次输入文件加密密码";
+                            label: "确认文件加密密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "管理员用户名";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.admin-username;
-                        placeholder: "请输入管理员用户名";
-                        label: "管理员用户名";
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "管理员用户名";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.admin-username;
+                            placeholder: "请输入管理员用户名";
+                            label: "管理员用户名";
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "管理员密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.admin-password;
-                        placeholder: "请输入管理员密码";
-                        label: "管理员密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "管理员密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.admin-password;
+                            placeholder: "请输入管理员密码";
+                            label: "管理员密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    Text {
-                        text: "确认管理员密码";
-                        color: Theme.muted;
-                        font-size: 13px;
-                    }
-                    Input {
-                        text <=> root.confirm-admin-password;
-                        placeholder: "请再次输入管理员密码";
-                        label: "确认管理员密码";
-                        password: true;
-                        enabled: !root.busy;
-                        accepted => {
-                            if !root.busy {
-                                root.submit();
+                        Text {
+                            text: "确认管理员密码";
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                        Input {
+                            text <=> root.confirm-admin-password;
+                            placeholder: "请再次输入管理员密码";
+                            label: "确认管理员密码";
+                            password: true;
+                            enabled: !root.busy;
+                            accepted => {
+                                if !root.busy {
+                                    root.submit();
+                                }
                             }
                         }
-                    }
 
-                    if root.error-text != "" : Text {
-                        text: root.error-text;
-                        color: Theme.danger;
-                        font-size: Theme.font-size-md;
-                        wrap: word-wrap;
-                    }
+                        if root.error-text != "" : Text {
+                            text: root.error-text;
+                            color: Theme.danger;
+                            font-size: Theme.font-size-md;
+                            wrap: word-wrap;
+                        }
 
-                    if root.success : Text {
-                        text: "数据库初始化成功！";
-                        color: Theme.success;
-                        font-size: Theme.font-size-md;
-                    }
+                        if root.success : Text {
+                            text: "数据库初始化成功！";
+                            color: Theme.success;
+                            font-size: Theme.font-size-md;
+                        }
 
-                    Button {
-                        text: root.busy ? "初始化中..." : "初始化数据库";
-                        enabled: !root.busy;
-                        clicked => {
-                            root.submit();
+                        submit-button := Button {
+                            text: root.busy ? "初始化中..." : "初始化数据库";
+                            enabled: !root.busy;
+                            clicked => {
+                                root.submit();
+                            }
                         }
                     }
                 }

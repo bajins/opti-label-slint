@@ -93,90 +93,127 @@ export component DeveloperPage inherits Rectangle {
             height: parent.height - 48px;
             spacing: 12px;
 
-            if root.verified : VerticalLayout {
-                spacing: 10px;
+            // 已通过态：只有返回按钮可聚焦，Tab/Shift+Tab 保持在按钮上。
+            if root.verified : FocusScope {
+                width: 100%;
 
-                Text {
-                    text: "数据库连接信息（已解密）";
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                InfoRow {
-                    label: "数据库名称";
-                    value: root.db-name;
-                }
-                InfoRow {
-                    label: "数据库账户";
-                    value: root.db-user;
-                }
-                InfoRow {
-                    label: "数据库密码";
-                    value: root.db-password;
-                }
-                InfoRow {
-                    label: "文件密码";
-                    value: root.file-password;
-                }
-                InfoRow {
-                    label: "SQLite 路径";
-                    value: root.db-path;
+                capture-key-pressed(event) => {
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        return-button.take-focus();
+                        return accept;
+                    }
+                    return reject;
                 }
 
-                Button {
-                    text: "返回登录";
-                    width: parent.width;
-                    clicked => {
-                        root.back();
+                VerticalLayout {
+                    spacing: 10px;
+
+                    init => {
+                        return-button.take-focus();
+                    }
+
+                    Text {
+                        text: "数据库连接信息（已解密）";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    InfoRow {
+                        label: "数据库名称";
+                        value: root.db-name;
+                    }
+                    InfoRow {
+                        label: "数据库账户";
+                        value: root.db-user;
+                    }
+                    InfoRow {
+                        label: "数据库密码";
+                        value: root.db-password;
+                    }
+                    InfoRow {
+                        label: "文件密码";
+                        value: root.file-password;
+                    }
+                    InfoRow {
+                        label: "SQLite 路径";
+                        value: root.db-path;
+                    }
+
+                    return-button := Button {
+                        text: "返回登录";
+                        width: parent.width;
+                        clicked => {
+                            root.back();
+                        }
                     }
                 }
             }
 
-            if !root.verified : VerticalLayout {
-                spacing: 12px;
+            // 验证态：密码框与验证按钮首尾回绕，Tab 不进入标题栏窗口按钮。
+            if !root.verified : FocusScope {
+                width: 100%;
 
-                // 页面显示后焦点落在密码输入框（源 DeveloperView 首输入框聚焦）。
-                init => {
-                    password-input.take-focus();
-                }
-
-                Text {
-                    text: "开发人员验证";
-                    color: Theme.text;
-                    font-size: 20px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "请输入开发人员密码";
-                    color: Theme.muted;
-                    font-size: 13px;
-                }
-
-                password-input := Input {
-                    text <=> root.password;
-                    placeholder: "开发人员密码";
-                    label: "开发人员密码";
-                    password: true;
-                    accepted => {
-                        root.submit();
+                capture-key-pressed(event) => {
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                        if !backwards && verify-button.has-focus {
+                            password-input.take-focus();
+                            return accept;
+                        }
+                        if backwards && password-input.has-focus {
+                            verify-button.take-focus();
+                            return accept;
+                        }
                     }
+                    return reject;
                 }
 
-                if root.error-text != "" : Text {
-                    text: root.error-text;
-                    color: Theme.danger;
-                    font-size: Theme.font-size-md;
-                }
+                VerticalLayout {
+                    spacing: 12px;
 
-                Button {
-                    text: "验证";
-                    width: parent.width;
-                    clicked => {
-                        root.submit();
+                    // 页面显示后焦点落在密码输入框（源 DeveloperView 首输入框聚焦）。
+                    init => {
+                        password-input.take-focus();
+                    }
+
+                    Text {
+                        text: "开发人员验证";
+                        color: Theme.text;
+                        font-size: 20px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "请输入开发人员密码";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+
+                    password-input := Input {
+                        text <=> root.password;
+                        placeholder: "开发人员密码";
+                        label: "开发人员密码";
+                        password: true;
+                        accepted => {
+                            root.submit();
+                        }
+                    }
+
+                    if root.error-text != "" : Text {
+                        text: root.error-text;
+                        color: Theme.danger;
+                        font-size: Theme.font-size-md;
+                    }
+
+                    verify-button := Button {
+                        text: "验证";
+                        width: parent.width;
+                        clicked => {
+                            root.submit();
+                        }
                     }
                 }
             }

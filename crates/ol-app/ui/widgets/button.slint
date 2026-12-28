@@ -48,7 +48,7 @@ export component Button inherits Rectangle {
 
     // 按下反馈层；危险按钮的悬停也复用该层做轻微变暗。
     Rectangle {
-        background: #000000;
+        background: Theme.scrim;
         border-radius: Theme.radius-md;
         opacity: !root.enabled ? 0 :
             touch.pressed ? 0.14 :
