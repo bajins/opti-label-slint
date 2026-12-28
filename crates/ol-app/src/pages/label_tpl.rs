@@ -724,8 +724,8 @@ pub fn has_image(pending: Option<&Path>, image_path: Option<&str>) -> bool {
 /// 形参 `pending`：待落盘的参考图路径；
 /// 形参 `image_path`：已持久化的参考图路径。
 ///
-/// 待选文件优先并取文件名；否则持久化路径非空白且文件存在时返回完整路径链接；
-/// 其余情况返回 `None`。
+/// 待选文件优先并取文件名；否则持久化路径非空白时返回完整路径链接（文件缺失时仍保留
+/// 链接供点击定位，对齐源 `showImagePath`），其余返回 `None`。
 pub fn image_source(pending: Option<&Path>, image_path: Option<&str>) -> ImageSource {
     if let Some(path) = pending {
         let name = path
@@ -735,9 +735,7 @@ pub fn image_source(pending: Option<&Path>, image_path: Option<&str>) -> ImageSo
         return ImageSource::PendingFile(name);
     }
     match image_path {
-        Some(path) if !java_is_blank(path) && Path::new(path).is_file() => {
-            ImageSource::PersistedLink(path.to_owned())
-        }
+        Some(path) if !java_is_blank(path) => ImageSource::PersistedLink(path.to_owned()),
         _ => ImageSource::None,
     }
 }
@@ -1703,7 +1701,7 @@ fn click_cell_link(controller: &Rc<StartupController>, row_id: i32, column: i32)
     }
     if !Path::new(&path).is_file() {
         controller.toast(
-            ToastKind::Warning,
+            ToastKind::Error,
             format!("{TPL_LIST_IMAGE_MISSING_PREFIX}{path}"),
         );
         return;
@@ -2400,7 +2398,7 @@ fn detail_image_link_clicked(controller: &Rc<StartupController>) {
     }
     if !Path::new(&path).is_file() {
         controller.toast(
-            ToastKind::Warning,
+            ToastKind::Error,
             format!("{TPL_LIST_IMAGE_MISSING_PREFIX}{path}"),
         );
         return;
@@ -2599,15 +2597,14 @@ fn render_image(controller: &Rc<StartupController>, window: &AppWindow, draft: &
                 global.set_image_thumbnail_visible(true);
             }
             Err(_) => {
-                // 文件存在但无法解码：按同一文案提示并回显未选择图片。
+                // 路径文件缺失或无法解码：保留完整路径链接（可点击定位），隐藏缩略图并告警。
                 controller.toast(
                     ToastKind::Warning,
                     format!("{TPL_IMAGE_MISSING_WARNING_PREFIX}{path}"),
                 );
-                global.set_image_label("未选择图片".into());
-                global.set_image_label_visible(true);
-                global.set_image_link("".into());
-                global.set_image_link_visible(false);
+                global.set_image_label_visible(false);
+                global.set_image_link(path.into());
+                global.set_image_link_visible(true);
                 global.set_image_thumbnail(Image::default());
                 global.set_image_thumbnail_visible(false);
             }
@@ -4295,7 +4292,10 @@ mod tests {
         assert_eq!(image_source(None, None), ImageSource::None);
 
         assert!(!has_image(None, Some(&missing_str)));
-        assert_eq!(image_source(None, Some(&missing_str)), ImageSource::None);
+        assert_eq!(
+            image_source(None, Some(&missing_str)),
+            ImageSource::PersistedLink(missing_str.clone())
+        );
         assert_eq!(
             missing_image_warning(None, Some(&missing_str)),
             Some(format!("模板参考图文件加载失败: {missing_str}"))
