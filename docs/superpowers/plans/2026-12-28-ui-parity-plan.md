@@ -25,7 +25,7 @@
 - 纯逻辑修复先写失败测试；视觉批次必须提供受影响页面的 Rust 前后截图，并与 `%TEMP%/optilabel-ui-baseline/` 的源项目截图并排核对。
 - 中文注释；文件头描述核心逻辑，方法注释解释每个形参；注释不引用外部文档章节号。
 - 提交遵循 Conventional Commits；**禁止** `Co-Authored-By`。
-- 不实现设计文档 §3 的排除项；新增保留差异登记 `docs/parity/README.md`（P-295 起）。
+- 不实现设计文档 §3 的排除项；新增保留差异登记 `docs/parity/README.md`（P-296 起）。
 
 ## Review Focus
 
@@ -935,7 +935,7 @@ Expected: 全绿；记录测试数量。
 
 - [ ] **Step 4: 更新 parity**
 
-`docs/parity/README.md` 从 P-295 起登记：源/渲染差异、窗口按钮焦点、主题简化、Snap/Splash 排除、图标字体来源与许可、表格排序实现差异；订正 P-42/P-257/P-260/P-261/P-262/P-294。
+`docs/parity/README.md` 从 P-296 起登记：源/渲染差异、窗口按钮焦点、主题简化、Snap/Splash 排除、图标字体来源与许可、表格排序实现差异；订正 P-42/P-257/P-260/P-261/P-262/P-294。
 
 - [ ] **Step 5: 提交**
 
