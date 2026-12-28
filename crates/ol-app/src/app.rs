@@ -428,11 +428,26 @@ fn restart_application(context: &AppContext, window: &AppWindow) {
         Err(error) => {
             error!("重启应用失败：{error}");
             let log_path = log_directory().display().to_string();
-            window.set_startup_error_text(
-                format!("重启失败：{error}\n请查看日志目录：{log_path}").into(),
-            );
+            // 保留原启动错误正文，在其后追加重启失败与日志目录提示。
+            let original = window.get_startup_error_text().to_string();
+            window
+                .set_startup_error_text(restart_failure_text(&original, &error, &log_path).into());
             window.set_startup_error_log_path(log_path.into());
         }
+    }
+}
+
+/// 构造重启失败正文：保留原启动错误正文，并追加失败原因与日志目录。
+///
+/// 形参 `original`：启动错误页当前正文（可能为空）；
+/// 形参 `error`：启动新进程失败的原因；
+/// 形参 `log_path`：日志目录绝对路径。
+fn restart_failure_text(original: &str, error: &std::io::Error, log_path: &str) -> String {
+    let hint = format!("重启失败：{error}\n请查看日志目录：{log_path}");
+    if original.is_empty() {
+        hint
+    } else {
+        format!("{original}\n{hint}")
     }
 }
 
@@ -574,7 +589,21 @@ fn attempt_native_behaviors(
 
 #[cfg(test)]
 mod tests {
-    use super::initial_window_size;
+    use super::{initial_window_size, restart_failure_text};
+
+    #[test]
+    fn should_append_restart_failure_to_original_startup_error_text() {
+        let error = std::io::Error::other("拒绝访问");
+        let text = restart_failure_text("启动过程中发生异常", &error, "C:/app/logs");
+        // 原启动错误必须保留，失败原因与日志目录追加在后。
+        assert!(text.starts_with("启动过程中发生异常\n"));
+        assert!(text.contains("重启失败：拒绝访问"));
+        assert!(text.contains("请查看日志目录：C:/app/logs"));
+
+        // 无原正文时只显示重启失败提示，不留前导空行。
+        let bare = restart_failure_text("", &error, "C:/app/logs");
+        assert!(bare.starts_with("重启失败：拒绝访问"));
+    }
 
     #[test]
     fn should_size_window_to_source_ratio() {

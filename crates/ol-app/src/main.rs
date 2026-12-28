@@ -102,7 +102,7 @@ fn run() -> Result<(), String> {
             app::show_startup_error(
                 ui.window(),
                 "应用已在运行",
-                "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。",
+                &InstanceError::AlreadyRunning.to_string(),
                 false,
             );
             // 初始尺寸与居中在显示前设置，避免先以默认尺寸显示再跳变。
