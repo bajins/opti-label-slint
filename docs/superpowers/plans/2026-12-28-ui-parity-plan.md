@@ -497,8 +497,9 @@ git commit -m "feat(ui): align header window shell and tray"
 
 **Files:**
 - Modify: `crates/ol-app/ui/pages/shell.slint`
+- Modify: `crates/ol-app/ui/layout/header_bar.slint`（仅用户弹层：吞点击/失焦关闭/退出登录危险样式）
 - Modify: `crates/ol-app/src/shell.rs`
-- Modify: `crates/ol-app/ui/dialogs/message_dialog.slint`（仅关闭/按钮基线，正文滚动在 Task 15）
+- Modify: `crates/ol-app/ui/dialogs/message_dialog.slint`（仅关闭/按钮基线，正文滚动在 Task 14）
 - Modify: `crates/ol-app/ui/app.slint`（关闭行为/退出确认焦点圈闭）
 - Test: `crates/ol-app/src/shell.rs`
 
@@ -507,6 +508,7 @@ git commit -m "feat(ui): align header window shell and tray"
 - 主题：标题「选择主题」、无 footer、3 列视觉网格（浅/深 2 卡 + 5 色块 + 缩放）；浅/深与色块 `FocusScope`，方向键/Enter/Space 应用。
 - 诊断：管理员可见，显示版本/日志目录/API 端口/数据库路径，提供「复制信息」；登记 P-07。
 - 关闭行为/退出确认：Tab/Backtab 捕获；初始焦点取消；危险按钮在左；登出/到期 `reset_dialogs` 清空所有应用级弹窗可见性。
+- 用户弹层（Task 6 遗留）：弹层根吞掉非交互区点击，避免落到 Shell 关闭层；点击顶栏窗口按钮/拖动区导致焦点移出时关闭弹层；「退出登录」按源使用整宽 danger 填充按钮 + 白字（danger-emphasis），或登记 parity。
 
 - [ ] **Step 1: 写失败测试（搜索空态/会话复位）**
 
@@ -531,9 +533,9 @@ fn should_clear_dialogs_on_session_reset() {
 
 按 Interfaces 修改 `SearchDialog`/`ThemeDialog`；主题选项用 `FocusScope` + `focus-on-tab-navigation`，`take-focus()` 供打开时聚焦；色块 `accessible-label` 用「强调色 N」而非同名。
 
-- [ ] **Step 4: 实现诊断与关闭弹窗**
+- [ ] **Step 4: 实现诊断、关闭弹窗与用户弹层**
 
-诊断 `IconButton`/按钮打开信息页；关闭行为/退出确认根 `FocusScope` 捕获 `Key.Tab`/`Key.Backtab` 在按钮间循环；`I4` 在 `clear_session_state`/`reset_dialogs` 中清空 `DialogState.kind` 与 `about/ocr-log/rulegen/close` 可见性。`I13`：关闭行为选择后先写配置再执行；托盘不可用回退退出确认时同样持久化选择。
+诊断 `IconButton`/按钮打开信息页；关闭行为/退出确认根 `FocusScope` 捕获 `Key.Tab`/`Key.Backtab` 在按钮间循环；`I4` 在 `clear_session_state`/`reset_dialogs` 中清空 `DialogState.kind` 与 `about/ocr-log/rulegen/close` 可见性。`I13`：关闭行为选择后先写配置再执行；托盘不可用回退退出确认时同样持久化选择。用户弹层：根加吞点击层；焦点移出（顶栏按钮/拖动）时关闭；退出登录改整宽 danger 填充按钮。
 
 - [ ] **Step 5: 键盘走查与截图**
 
