@@ -64,7 +64,7 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7WF9d0zYaQQZRKt0Asq2zyxd7PxHRn12LPnr
 
 ## 3. 校验流程（`license/LicenseValidator.java`）
 
-配置：`TRIAL_DAYS` `${app.license.trial-days:30}`（默认 30，非 7）、`expiryWarningDays` `${app.license.expiry-warning-days:30}`、`expiryDangerDays` `${app.license.expiry-danger-days:7}`。
+配置：`TRIAL_DAYS` `${app.license.trial-days:30}`（默认 30，非 7）、`expiryWarningDays` `${app.license.expiry-warning-days:30}`、`expiryDangerDays` `${app.license.expiry-danger-days:7}`。Rust 从外部 `data/optilabel.yml` 的 `app.license` 分组读取并注入 `LicenseValidator`/标题栏倒计时；缺失或类型不符时保持 30/30/7（2026-12-28）。
 
 ### 3.1 `isValid()`
 1. `cachedValid != null` 直接返回缓存（true/false 均缓存）。

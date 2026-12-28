@@ -35,7 +35,7 @@
 ### A1 全局约定
 - 实体继承 `BaseEntity`：`id BIGINT IDENTITY PK`、`remark VARCHAR(500)`、`created_by VARCHAR(50) NOT NULL`、`created_at TIMESTAMP NOT NULL`、`updated_by VARCHAR(50) NOT NULL`、`updated_at TIMESTAMP NOT NULL`。审计：当前 `UserSession` 用户名，未登录回退 `"system"`。
 - 无二级索引，仅唯一约束/外键。无逻辑删除。
-- 原 DB：H2 文件 `./data/{dbName}`，`CIPHER=AES;WRITE_DELAY=0`，默认 `dbName=optilabel,user=sa,password="",filePassword="optilabel"`。Rust 版：SQLite(SQLCipher) 文件 `./data/{dbName}.db`。
+- 原 DB：H2 文件 `./data/{dbName}`，`CIPHER=AES;WRITE_DELAY=0`，默认 `dbName=optilabel,user=sa,password="",filePassword="optilabel"`。Rust 版：SQLite(SQLCipher) 文件 `./data/{dbName}.db`。数据库名兼容源项目既有名称（允许中文、点号、空格与任意长度），仅拒绝空名、`.`/`..`、路径分隔符（`/`、`\`）、NUL/控制字符及 Windows 非法文件名字符（`<>:"|?*`）；路径始终限定在数据目录下（2026-12-28 裁决）。
 - `.dbpass` 字段 `dbName,dbUser,dbPassword,filePassword,firstInstallDate,lastBootTime`（详见 01 规格）。
 
 ### A2 表结构（所有表含 BaseEntity 6 列）
@@ -204,7 +204,7 @@
 - `print.*`：`print-dpi: 300`、`fonts-use-ttf: true`、`fonts-dir-path: fonts`、`fonts-default: SimSun`、`fonts-optional:`(空)、`datas-path: datas`、`datas-file-name:`(空)、`multicolumn-print: false`、`default-render-mode: vector`、`default-content-to-pdf: true`、`default-template-format: json`、`default-text-to-outlines: false`、`default-embed-subset: false`。
 - `discovery.*`：`enabled: false`、`client-id:`、`client-name:`、`port:`、`peer-timeout: 15000`、`evict-interval: 5000`；`udp`: `enabled:false, multicast-group:239.255.255.250, multicast-port:54321, heartbeat-interval:5, ttl:1, network-interface:`；`mdns`: `enabled:false, service-type:"_print-discovery._tcp.local.", renew-interval-seconds:10`；`gossip`: `enabled:false, tcp-port:54322, udp-port:54323, seed-nodes:, protocol-period:1, indirect-probes:3, suspect-timeout:5`。
 - `app`: `name: 图码通`、`version: 1.0.0`、`homepage:`(空)；`app.license.trial-days:30`、`app.license.expiry-warning-days:30`、`app.license.expiry-danger-days:7`。
-- `./data/optilabel.yml` 模板：中文注释 + `server.port`、`print.*`、`discovery.*` 全量键（值与内置默认一致；首次缺失生成，已存在不覆盖）。
+- `./data/optilabel.yml` 模板：中文注释 + `server.port`、`print.*`、`discovery.*` 全量键 + `app.license.trial-days/expiry-warning-days/expiry-danger-days`（值与内置默认一致；首次缺失生成，已存在不覆盖；应用名称/版本不写入模板）。
 
 ### C6 日志
 - `./logs/optilabel.log`，滚动 `./logs/optilabel.%d{yyyy-MM-dd}.%i.log.gz`，maxFileSize=10MB，maxHistory=30，totalSizeCap=500MB；pattern `%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36}:%line - %msg%n`，UTF-8。
