@@ -182,6 +182,7 @@ git commit -m "feat(ui): add ikonli icon fonts and brand assets"
 **Files:**
 - Modify: `crates/ol-app/ui/theme.slint`
 - Modify: `crates/ol-app/src/theme.rs`
+- Modify: `crates/ol-app/ui/widgets/icon.slint`（尺寸/圆角/字面量迁移到令牌）
 - Test: `crates/ol-app/src/theme.rs`（内联测试）
 
 **Interfaces:**
@@ -236,7 +237,7 @@ Expected: FAIL（字段/方法不存在）。
 
 - [ ] **Step 5: 迁移主色文字用法并运行测试**
 
-在 `ui/**` 中把“文字/图标颜色”使用 `Theme.primary` 的位置改为 `Theme.accent-fg`（填充按钮背景仍用 `primary`/`accent-emphasis`）；至少覆盖侧栏选中、链接、Tab 选中、表头排序、状态文字。运行 `... cargo test -p ol-app theme::tests`、`... cargo clippy -p ol-app --all-targets -- -D warnings`。
+在 `ui/**` 中把“文字/图标颜色”使用 `Theme.primary` 的位置改为 `Theme.accent-fg`（填充按钮背景仍用 `primary`/`accent-emphasis`）；至少覆盖侧栏选中、链接、Tab 选中、表头排序、状态文字。同步把 `icon.slint` 的 26/32px、14/16px、2px 字面量改为主题令牌，并把按下反馈层移到字形之下（与 `button.slint` 一致）。运行 `... cargo test -p ol-app theme::tests`、`... cargo clippy -p ol-app --all-targets -- -D warnings`。
 
 - [ ] **Step 6: 提交**
 
