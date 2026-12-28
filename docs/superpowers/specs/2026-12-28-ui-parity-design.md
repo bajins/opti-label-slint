@@ -72,7 +72,8 @@ Rust + Slint 重构版的功能链路已基本完整：源项目 11 个业务页
 | `accent-emphasis`（填充按钮） | `#0969da` | `#1f6feb` |
 | `accent-subtle`（选中/悬浮底） | `#ddf4ff` | `rgba(56,139,253,0.15)` |
 | `neutral-muted` | `rgba(175,184,193,0.2)` | `rgba(110,118,129,0.2)` |
-| `danger` / `danger-emphasis` | `#cf222e` | `#da3633` |
+| `danger` / `danger-emphasis`（填充/边框） | `#cf222e` | `#da3633` |
+| `danger-fg`（文字/图标） | `#cf222e` | `#f85149` |
 | `success-fg` / `success-emphasis` | `#1a7f37` / `#2da44e` | `#3fb950` / `#238636` |
 | `warning-fg` / `warning-emphasis` | `#9a6700` / `#bf8700` | `#d29922` / `#9e6a03` |
 | `shadow` | `#d0d7de` | `#010409` |
@@ -96,6 +97,7 @@ Rust + Slint 重构版的功能链路已基本完整：源项目 11 个业务页
 
 **状态语义**
 
+- 危险文字/图标用 `danger-fg`；危险填充按钮、边框、错误边框与色条用 `danger`/`danger-emphasis`。`danger` 保留为 emphasis 别名，不得再用于文字色。
 - 普通按钮 hover `#eaeef2`（暗色 `bg-subtle`）、pressed `bg-subtle`、disabled 0.4。
 - 主按钮 hover 保持 `accent-emphasis`，不加深。
 - 输入聚焦 1px `accent-emphasis`。
