@@ -681,16 +681,22 @@ git commit -m "feat(ui): align ocr core pages"
 - Modify: `crates/ol-app/ui/pages/sup_mtrl.slint`
 - Modify: `crates/ol-app/ui/dialogs/{sup_form_dialog,sup_mtrl_form_dialog,field_form_dialog,tpl_sup_rel_dialog,tpl_rule_view_dialog}.slint`
 - Modify: `crates/ol-app/src/pages/{label_tpl,sup,sup_mtrl}.rs`
+- 条件修改：`crates/ol-app/ui/widgets/form_row.slint`（R13：仅当真实表单验证发现横向拉伸失效时，作为共享控件小补丁修复）
 - Test: 相关内联测试
 
 **Interfaces:**
 - 标签模板详情：基本信息/参考图卡可折叠（使用 Task 3 的 `Card.collapsible/expanded`），三处帮助入口用 `FeatherIcon help-circle`；关联供应商子表表头三态全选；规则/供应商子表列头排序（或按 P-2 明确登记不支持）；待选参考图显示完整路径。
 - 供应商/物料：工具栏图标、导入按钮导入中禁用、导入错误 `MessageDialog` 可滚动；表单 FormRow 130px + 字段错误态。
-- 分页表格使用 Task 4 的新列模型（min-width 像素 + stretch），按源列宽设置。
+- 分页表格使用 Task 4 的新列模型（min-width 像素 + stretch），按源列宽设置；`label_tpl` 的 `SubTable` 必须消费 `TableColumn.stretch`，不再把 `min-width` 当权重。
+- R13：先在一个真实表单中实例化 FormRow 并截图；若 Input 未横向拉伸，修 `FormRow`（水平伸展/首选宽契约）并补布局测试，再继续其他表单。
 
 **已确认缺口（来自审计）：**
-- 标签模板：帮助入口 3 处、卡片折叠 2 处、子表三态全选、子表排序、待选图完整路径（P-32/P-269 已登记部分）。
+- 标签模板：帮助入口 3 处、卡片折叠 2 处、子表三态全选、子表排序、待选图完整路径（P-32/P-269 已登记部分）；SubTable 仍按旧 min-width 权重布局。
 - 供应商/物料：导入中按钮禁用、导入长错误无滚动、表单标签在上而非 130px 左标签。
+
+- [ ] **Step 0: 验证 FormRow（R13）**
+
+在供应商表单中放入一个 FormRow + Input，运行/截图检查 Input 是否横向撑满右侧剩余宽度。若否，修 `form_row.slint`（水平伸展/首选宽）并增加布局契约测试；若是，记录证据并继续。
 
 - [ ] **Step 1: 写失败测试（折叠/帮助状态）**
 
@@ -712,7 +718,7 @@ fn should_toggle_detail_cards_independently() {
 
 - [ ] **Step 3: 实现页面视觉与交互**
 
-按测试点 + 设计 §5.5 清单；帮助图标可点击/键盘聚焦并打开 Popover；子表全选三态；排序失败时保持原序并 toast（若源排序能力无法等价实现，登记 P-295+）。
+按测试点 + 设计 §5.5 清单；帮助图标可点击/键盘聚焦并打开 Popover；子表全选三态；排序失败时保持原序并 toast（若源排序能力无法等价实现，登记 P-296+）。
 
 - [ ] **Step 4: 截图对照**
 
