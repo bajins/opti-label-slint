@@ -645,6 +645,7 @@ export component DesignerPropertyPane inherits Rectangle {
         height: parent.height - 42px;
         content-width: self.width;
         content-height: Math.max(group-stack.preferred-height, self.height);
+        content-y <=> DesignerPaneState.property-scroll-y;
 
         group-stack := VerticalLayout {
             x: 0;

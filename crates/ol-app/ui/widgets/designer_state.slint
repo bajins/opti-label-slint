@@ -110,6 +110,8 @@ export global DesignerPaneState {
     in-out property <bool> text-input-focused: false;
     // 对话框关闭后的焦点归还请求（递增触发设计器根 FocusScope 取焦点）。
     in-out property <int> focus-request: 0;
+    // 属性面板滚动偏移（选中变化/模型重建时保持，切换模板时清零）。
+    in-out property <length> property-scroll-y: 0px;
 
     // ==================== 画布位图与布局 ====================
     // 后台 render_preview 生成的纸张 RGBA 位图。

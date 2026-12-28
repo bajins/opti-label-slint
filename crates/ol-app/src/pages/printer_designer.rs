@@ -434,6 +434,7 @@ impl DesignerController {
         *self.print.borrow_mut() = None;
         self.print_timer.stop();
         self.reset_text_focus();
+        self.with_global(|global| global.set_property_scroll_y(0.0));
         self.hide_overlays();
         let viewport = (self.layout.get().viewport_w, self.layout.get().viewport_h);
         self.layout.set(CanvasLayout::new(1.0, viewport));

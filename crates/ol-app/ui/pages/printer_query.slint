@@ -146,6 +146,18 @@ export component PrinterQueryPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
+    // 两张表的内置滚动条几何（Flickable 本身不绘制滚动条）。
+    property <float> local-viewport-h: local-flick.height / 1px;
+    property <float> local-content-h: Math.max(local-rows.preferred-height / 1px, local-viewport-h);
+    property <float> local-max-scroll: Math.max(local-content-h - local-viewport-h, 0.0);
+    property <float> local-thumb-h: local-max-scroll > 0.0 ? Math.max(24.0, local-viewport-h * local-viewport-h / local-content-h) : 0.0;
+    property <float> local-thumb-y: local-max-scroll > 0.0 ? (-local-flick.content-y / 1px) / local-max-scroll * (local-viewport-h - local-thumb-h) : 0.0;
+    property <float> remote-viewport-h: remote-flick.height / 1px;
+    property <float> remote-content-h: Math.max(remote-rows.preferred-height / 1px, remote-viewport-h);
+    property <float> remote-max-scroll: Math.max(remote-content-h - remote-viewport-h, 0.0);
+    property <float> remote-thumb-h: remote-max-scroll > 0.0 ? Math.max(24.0, remote-viewport-h * remote-viewport-h / remote-content-h) : 0.0;
+    property <float> remote-thumb-y: remote-max-scroll > 0.0 ? (-remote-flick.content-y / 1px) / remote-max-scroll * (remote-viewport-h - remote-thumb-h) : 0.0;
+
     VerticalLayout {
         padding: 12px;
         spacing: 8px;
@@ -282,6 +294,39 @@ export component PrinterQueryPage inherits Rectangle {
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             accessible-role: text;
+                        }
+
+                        // 本机表垂直滚动条（视觉 + 拖动）。
+                        if root.local-max-scroll > 0.0 : Rectangle {
+                            x: parent.width - 10px;
+                            y: root.local-thumb-y * 1px;
+                            width: 6px;
+                            height: root.local-thumb-h * 1px;
+                            border-radius: 3px;
+                            background: Theme.muted.with-alpha(0.45);
+
+                            local-thumb-touch := TouchArea {
+                                property <length> last-y;
+                                property <bool> dragging;
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down {
+                                        self.dragging = true;
+                                        self.last-y = self.mouse-y;
+                                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                        self.dragging = false;
+                                    } else if event.kind == PointerEventKind.move && self.dragging {
+                                        let dy = (self.mouse-y - self.last-y) / 1px;
+                                        self.last-y = self.mouse-y;
+                                        let ratio = root.local-max-scroll / Math.max(root.local-viewport-h - root.local-thumb-h, 1.0);
+                                        let next = -local-flick.content-y / 1px + dy * ratio;
+                                        local-flick.content-y = -Math.max(0.0, Math.min(root.local-max-scroll, next)) * 1px;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -445,6 +490,39 @@ export component PrinterQueryPage inherits Rectangle {
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             accessible-role: text;
+                        }
+
+                        // 远程表垂直滚动条（视觉 + 拖动）。
+                        if root.remote-max-scroll > 0.0 : Rectangle {
+                            x: parent.width - 10px;
+                            y: root.remote-thumb-y * 1px;
+                            width: 6px;
+                            height: root.remote-thumb-h * 1px;
+                            border-radius: 3px;
+                            background: Theme.muted.with-alpha(0.45);
+
+                            remote-thumb-touch := TouchArea {
+                                property <length> last-y;
+                                property <bool> dragging;
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down {
+                                        self.dragging = true;
+                                        self.last-y = self.mouse-y;
+                                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                        self.dragging = false;
+                                    } else if event.kind == PointerEventKind.move && self.dragging {
+                                        let dy = (self.mouse-y - self.last-y) / 1px;
+                                        self.last-y = self.mouse-y;
+                                        let ratio = root.remote-max-scroll / Math.max(root.remote-viewport-h - root.remote-thumb-h, 1.0);
+                                        let next = -remote-flick.content-y / 1px + dy * ratio;
+                                        remote-flick.content-y = -Math.max(0.0, Math.min(root.remote-max-scroll, next)) * 1px;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
