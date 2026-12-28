@@ -8,10 +8,13 @@
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
+import { IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
 import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { Spinner } from "../widgets/spinner.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboItem } from "../widgets/types.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { RuleGenTestDialog, RuleGenTestState } from "rulegen_test_dialog.slint";
 import { RuleGenEscapeDialog, RuleGenEscapeState, RuleGenEscapeTemplate } from "rulegen_escape_template_dialog.slint";
 import { RuleGenConfirmDialog, RuleGenConfirmState, RuleGenResultRow } from "rulegen_confirm_dialog.slint";
@@ -151,6 +154,8 @@ export global RuleGenState {
     in-out property <int> qr-master-sync-seq: 0;
     // 焦点请求序号：打开工作台或二级弹窗关闭后递增，把焦点送回工作台默认按钮。
     in-out property <int> focus-seq: 0;
+    // 焦点请求目标：0 默认按钮（编辑态确认/查看态测试）、1 测试按钮（测试弹窗关闭后回到触发入口）。
+    in-out property <int> focus-target: 0;
     // 二级弹窗类别：0 无、1 消息确认、2 测试、3 格式转换模板、4 确认配置结果、5 二维码内容输入。
     in-out property <int> sub-dialog: 0;
     // 拖选预览：类别（0 行轨、1 码轨）、锚点/当前行与偏移。
@@ -161,7 +166,7 @@ export global RuleGenState {
     in-out property <int> drag-current-line: -1;
     in-out property <int> drag-current-offset: 0;
 
-    // 工作台关闭（取消/✕/Esc）。
+    // 工作台关闭（取消/右上关闭 X/Esc）。
     callback close();
     // 打开测试弹窗。
     callback test-requested();
@@ -230,6 +235,127 @@ export global RuleGenMessageState {
     in-out property <string> accept-text;
     in-out property <string> banner;
     in-out property <bool> danger: true;
+}
+
+// 下划线标签页头（源 genrule-tab-button）：选中 bg-subtle + 2px accent 下划线 + 加粗，
+// 支持鼠标、Enter/Space 与可见焦点环；标签条底部 1px 分割线由所在行绘制。
+component RuleGenTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    out property <bool> has-focus: tab-focus.has-focus;
+    callback clicked();
+
+    // 把键盘焦点移动到标签。
+    function take-focus() {
+        tab-focus.focus();
+    }
+
+    preferred-width: tab-label.preferred-width + Theme.spacing-24;
+    height: 100%;
+    background: root.selected
+        ? Theme.bg-subtle
+        : (tab-touch.has-hover ? Theme.bg-subtle : transparent);
+    border-radius: Theme.radius-md;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        tab-focus.focus();
+        root.clicked();
+    }
+
+    tab-label := Text {
+        x: Theme.spacing-12;
+        y: 0;
+        width: parent.width - Theme.spacing-24;
+        height: parent.height - Theme.spacing-2;
+        text: root.label;
+        color: root.selected ? Theme.accent-fg : Theme.text;
+        font-size: Theme.font-size-md;
+        font-weight: root.selected ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    if root.selected : Rectangle {
+        y: parent.height - Theme.spacing-2;
+        width: parent.width;
+        height: Theme.spacing-2;
+        background: Theme.accent-emphasis;
+        accessible-role: none;
+    }
+
+    if tab-focus.has-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        border-width: Theme.focus-ring-width;
+        border-radius: Theme.radius-md;
+        border-color: Theme.accent-emphasis;
+        accessible-role: none;
+    }
+
+    tab-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            tab-focus.focus();
+            root.clicked();
+        }
+    }
+
+    tab-focus := FocusScope {
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+// 识别失败横幅（源 genrule-error-banner）：最大 420px、danger 浅底描边、文本换行 + 重试。
+component RuleGenErrorBanner inherits Rectangle {
+    in property <string> message;
+    callback retry();
+
+    max-width: 420px;
+    height: banner-row.preferred-height + Theme.spacing-16;
+    background: Theme.danger.with-alpha(0.08);
+    border-width: 1px;
+    border-color: Theme.danger;
+    border-radius: Theme.radius-md;
+
+    banner-row := HorizontalLayout {
+        x: Theme.spacing-8;
+        y: Theme.spacing-8;
+        width: parent.width - Theme.spacing-16;
+        spacing: Theme.spacing-8;
+        cross-axis-alignment: center;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.message;
+            color: Theme.danger-fg;
+            font-size: Theme.font-size-sm;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+
+        Button {
+            text: "重试";
+            small: true;
+            variant: 2;
+            clicked => {
+                root.retry();
+            }
+        }
+    }
 }
 
 // 可选文本条：按 `\n` 拆行后逐字符等宽网格，支持拖选范围与实时预览高亮。
@@ -427,7 +553,7 @@ component RuleGenSegmentView inherits Rectangle {
         cross-axis-alignment: center;
 
         chip := Rectangle {
-            width: 24%;
+            width: 35%;
             height: 28px;
             border-radius: Theme.radius-md;
             background: RuleGenState.selected-segment == root.segment.identity
@@ -441,11 +567,18 @@ component RuleGenSegmentView inherits Rectangle {
                 width: parent.width - 8px;
                 height: parent.height;
                 text: segment.text;
-                color: Theme.text;
+                color: Theme.success-fg;
                 font-size: Theme.font-size-sm;
+                font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
+            }
+
+            Tooltip {
+                text: root.read-only
+                    ? @markdown("全文: \{segment.text}")
+                    : @markdown("双击取消该段\n全文: \{segment.text}");
             }
 
             chip-touch := TouchArea {
@@ -466,7 +599,7 @@ component RuleGenSegmentView inherits Rectangle {
         }
 
         ComboBox {
-            width: 12%;
+            width: 10%;
             items: root.tier-items;
             selected-index: root.segment.tier;
             placeholder: "档位";
@@ -478,7 +611,7 @@ component RuleGenSegmentView inherits Rectangle {
         }
 
         SearchableComboBox {
-            width: 17%;
+            width: 15%;
             items: root.segment.fields;
             text: root.segment.field;
             placeholder: root.segment.field-label;
@@ -495,34 +628,59 @@ component RuleGenSegmentView inherits Rectangle {
         }
 
         Input {
-            width: 12%;
+            width: 10%;
             text: root.segment.ref-text;
             read-only: true;
             label: "提取引用";
         }
 
-        escape-area := TextArea {
-            width: 24%;
-            height: 40px;
-            rows: 2;
-            text <=> root.escape-draft;
-            placeholder: "格式转换";
-            label: "替换规则";
-            read-only: root.read-only;
-            blurred => {
-                RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
-            }
-        }
+        // 格式转换列（30%）：替换规则多行输入 + 模板库图标入口（源 icon-only LIST 按钮）。
+        HorizontalLayout {
+            width: 30%;
+            spacing: Theme.spacing-4;
+            cross-axis-alignment: center;
 
-        if !root.read-only : Button {
-            width: 44px;
-            text: "模板";
-            small: true;
-            variant: 2;
-            accessible-text: "格式转换模板";
-            clicked => {
-                RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
-                RuleGenState.escape-open(root.segment.identity);
+            escape-wrap := Rectangle {
+                horizontal-stretch: 1;
+                height: 40px;
+                background: transparent;
+
+                Tooltip {
+                    text: @markdown("格式转换(每行一条 源=>目标，如 年周码转日期)，灰度后确认才生效");
+                }
+
+                escape-area := TextArea {
+                    width: 100%;
+                    height: 100%;
+                    rows: 2;
+                    text <=> root.escape-draft;
+                    placeholder: "格式转换";
+                    label: "替换规则";
+                    read-only: root.read-only;
+                    blurred => {
+                        RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
+                    }
+                }
+            }
+
+            if !root.read-only : Rectangle {
+                width: Theme.control-height-sm;
+                height: Theme.control-height-sm;
+                background: transparent;
+
+                Tooltip {
+                    text: @markdown("格式转换(如 年周码转日期)");
+                }
+
+                IconButton {
+                    glyph: FeatherIcons.list;
+                    label: "格式转换模板";
+                    size: 0;
+                    clicked => {
+                        RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
+                        RuleGenState.escape-open(root.segment.identity);
+                    }
+                }
             }
         }
     }
@@ -547,7 +705,7 @@ component RuleGenIgnoredView inherits Rectangle {
         cross-axis-alignment: center;
 
         ignored-chip := Rectangle {
-            width: 24%;
+            width: 35%;
             height: 26px;
             border-radius: Theme.radius-md;
             background: Theme.warning.with-alpha(0.20);
@@ -557,11 +715,16 @@ component RuleGenIgnoredView inherits Rectangle {
                 width: parent.width - 8px;
                 height: parent.height;
                 text: ignored.text;
-                color: Theme.text;
+                color: Theme.warning-fg;
                 font-size: Theme.font-size-sm;
+                font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
+            }
+
+            Tooltip {
+                text: @markdown("忽略通配区间: 跨标签取值可变，合成时折叠为非捕获通配\n全文: \{ignored.text}");
             }
 
             TouchArea {
@@ -628,6 +791,7 @@ component RuleGenMasterRow inherits Rectangle {
             text: root.title;
             color: Theme.text;
             font-size: Theme.font-size-sm;
+            font-weight: 600;
             vertical-alignment: center;
         }
 
@@ -646,8 +810,8 @@ component RuleGenMasterRow inherits Rectangle {
         }
 
         if root.anchor-visible : Button {
-            text: "锚点模式";
             small: true;
+            text: "锚点模式";
             variant: root.anchor-mode ? 0 : 2;
             enabled: !root.read-only;
             clicked => {
@@ -656,9 +820,10 @@ component RuleGenMasterRow inherits Rectangle {
         }
 
         if !root.read-only : Button {
-            text: "恢复";
             small: true;
             variant: 2;
+            text: "恢复";
+            icon-glyph: FeatherIcons.rotate_ccw;
             clicked => {
                 RuleGenState.master-restore(root.track);
             }
@@ -687,23 +852,34 @@ component RuleGenQrCardView inherits Rectangle {
     callback release(float, float);
 
     width: 100%;
-    height: card-layout.preferred-height + 12px;
+    height: card-layout.preferred-height + Theme.spacing-16;
     border-radius: Theme.radius-md;
-    border-width: root.data.selected ? 2px : 1px;
-    border-color: root.data.selected ? Theme.primary : Theme.border;
-    background: root.data.selected ? Theme.bg : Theme.surface;
-    opacity: root.data.selected ? 1 : 0.72;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.bg-inset;
+    opacity: root.data.selected ? 1 : 0.55;
+
+    // 选中卡左侧 2px 强调条（源 genrule-qr-card-selected 左边框）。
+    if root.data.selected : Rectangle {
+        x: 0;
+        y: 0;
+        width: Theme.spacing-2;
+        height: 100%;
+        background: Theme.accent-emphasis;
+        border-radius: Theme.radius-md;
+        accessible-role: none;
+    }
 
     card-layout := VerticalLayout {
-        x: 6px;
-        y: 6px;
-        width: parent.width - 12px;
-        height: parent.height - 12px;
+        x: Theme.spacing-8;
+        y: Theme.spacing-8;
+        width: parent.width - Theme.spacing-16;
+        height: parent.height - Theme.spacing-16;
         spacing: Theme.spacing-6;
 
         HorizontalLayout {
             width: 100%;
-            height: 26px;
+            height: Theme.control-height-sm;
             spacing: Theme.spacing-6;
             cross-axis-alignment: center;
 
@@ -727,35 +903,35 @@ component RuleGenQrCardView inherits Rectangle {
             }
 
             if root.data.selected && !root.view-only : Button {
-                text: "编辑";
                 small: true;
                 variant: 2;
+                text: "编辑";
                 clicked => {
                     root.edit();
                 }
             }
 
             if root.data.selected && !root.view-only && root.data.manual : Button {
-                text: "删除";
                 small: true;
                 variant: 2;
+                text: "删除";
                 clicked => {
                     root.delete();
                 }
             }
 
             if root.data.selected && !root.view-only : Button {
-                text: "清除标记";
                 small: true;
                 variant: 2;
+                text: "清除标记";
                 clicked => {
                     root.clear();
                 }
             }
 
             if root.data.selected && !root.view-only : Button {
-                text: "忽略未标";
                 small: true;
+                text: "忽略未标";
                 variant: root.qr-ignore-unmarked ? 0 : 2;
                 clicked => {
                     root.ignore-unmarked-toggle();
@@ -832,9 +1008,10 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             : cancel-button.has-focus;
     }
 
-    // 默认按钮：编辑态「确认」（回车提交确认链），查看态「测试」（只读回测入口）。
-    function focus-default-control() {
-        if RuleGenState.view-only {
+    // 默认按钮：编辑态「确认」（回车提交确认链），查看态「测试」（只读回测入口）；
+    // target=1 时固定回到「测试」按钮（测试弹窗关闭后回到触发入口）。
+    function focus-default-control(target: int) {
+        if target == 1 || RuleGenState.view-only {
             test-button.take-focus();
         } else {
             confirm-button.take-focus();
@@ -889,196 +1066,452 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            // 弹窗三级阴影：12px 模糊 + 2px 偏移。
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             VerticalLayout {
-                x: 16px;
-                y: 12px;
-                width: parent.width - 32px;
-                height: parent.height - 24px;
+                x: Theme.spacing-16;
+                y: Theme.spacing-12;
+                width: parent.width - Theme.spacing-16 * 2;
+                height: parent.height - Theme.spacing-12 * 2;
                 spacing: Theme.spacing-8;
 
-                // 头部：标题 + 关闭。
+                // 头部：标题（17.5px）+ 右上关闭 X。
                 HorizontalLayout {
-                    height: 30px;
+                    height: Theme.control-height-sm;
                     spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
 
                     Text {
                         text: "从图生成 · 规则配置";
+                        horizontal-stretch: 1;
                         color: Theme.text;
-                        font-size: 18px;
+                        font-size: Theme.font-title-4;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
-
-                    close-button := Button {
-                        text: "✕";
-                        accessible-text: "关闭";
-                        small: true;
-                        variant: 4;
+                    close-button := IconButton {
+                        glyph: FeatherIcons.x;
+                        label: "关闭";
+                        size: 0;
                         clicked => {
                             RuleGenState.close();
                         }
                     }
                 }
 
-                // 标签页行：识别文本 / 二维码文本 | 忽略通配 | 参考图。
-                HorizontalLayout {
-                    height: 30px;
-                    spacing: Theme.spacing-8;
+                // 标签页行（40px）：下划线标签（识别文本 / 二维码文本）| 忽略通配 | 参考图。
+                Rectangle {
+                    height: Theme.toolbar-height;
+                    background: transparent;
 
-                    text-tab := Button {
-                        text: "识别文本";
-                        small: true;
-                        variant: RuleGenState.active-tab == 0 ? 0 : 2;
-                        clicked => {
-                            RuleGenState.tab-changed(0);
+                    HorizontalLayout {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
+                        height: parent.height - Theme.spacing-1;
+                        spacing: Theme.spacing-8;
+                        cross-axis-alignment: center;
+
+                        text-tab := RuleGenTab {
+                            label: "识别文本";
+                            selected: RuleGenState.active-tab == 0;
+                            clicked => {
+                                RuleGenState.tab-changed(0);
+                            }
                         }
-                    }
 
-                    qr-tab := Button {
-                        text: "二维码文本";
-                        small: true;
-                        variant: RuleGenState.active-tab == 1 ? 0 : 2;
-                        clicked => {
-                            RuleGenState.tab-changed(1);
+                        qr-tab := RuleGenTab {
+                            label: "二维码文本";
+                            selected: RuleGenState.active-tab == 1;
+                            clicked => {
+                                RuleGenState.tab-changed(1);
+                            }
                         }
-                    }
 
-                    Rectangle { horizontal-stretch: 1; }
+                        Rectangle { horizontal-stretch: 1; }
 
-                    if !RuleGenState.view-only : Button {
-                        text: "忽略通配";
-                        small: true;
-                        variant: (RuleGenState.active-tab == 0
-                            ? RuleGenState.line-ignored-mode
-                            : RuleGenState.qr-ignored-mode) ? 0 : 2;
-                        accessible-text: "忽略通配（对当前标签页生效）";
-                        clicked => {
-                            let on = RuleGenState.active-tab == 0
+                        if !RuleGenState.view-only : Button {
+                            small: true;
+                            text: "忽略通配";
+                            variant: (RuleGenState.active-tab == 0
                                 ? RuleGenState.line-ignored-mode
-                                : RuleGenState.qr-ignored-mode;
-                            RuleGenState.ignored-mode-changed(!on);
+                                : RuleGenState.qr-ignored-mode) ? 0 : 2;
+                            accessible-text: "忽略通配（对当前标签页生效）";
+                            clicked => {
+                                let on = RuleGenState.active-tab == 0
+                                    ? RuleGenState.line-ignored-mode
+                                    : RuleGenState.qr-ignored-mode;
+                                RuleGenState.ignored-mode-changed(!on);
+                            }
+                        }
+
+                        reference-button := Button {
+                            small: true;
+                            variant: 2;
+                            text: "参考图";
+                            icon-glyph: FeatherIcons.image;
+                            clicked => {
+                                RuleGenState.reference-image();
+                            }
                         }
                     }
 
-                    reference-button := Button {
-                        text: "参考图";
-                        small: true;
-                        variant: 2;
-                        clicked => {
-                            RuleGenState.reference-image();
-                        }
+                    // 底部 1px 分割线：选中标签的 2px 下划线叠在其上方。
+                    Rectangle {
+                        y: parent.height - Theme.spacing-1;
+                        width: parent.width;
+                        height: Theme.spacing-1;
+                        background: Theme.border;
+                        accessible-role: none;
                     }
                 }
 
-                // 主体：左侧图片画布 + 右侧双轨内容。
-                HorizontalLayout {
+                // 主体：左侧图片画布 + 右侧双轨内容；识别中遮罩覆盖整个主体并拦截交互。
+                body := Rectangle {
                     vertical-stretch: 1;
-                    spacing: Theme.spacing-10;
+                    background: transparent;
 
-                    // 左侧画布：参考图与行/段/二维码叠层。
-                    Rectangle {
-                        width: 36%;
+                    HorizontalLayout {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
                         height: 100%;
-                        background: Theme.surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        border-radius: Theme.radius-md;
-                        clip: true;
+                        spacing: Theme.spacing-10;
 
-                        canvas := Rectangle {
-                            x: 8px;
-                            y: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height - 16px;
+                        // 左侧画布：参考图与行/段/二维码叠层。
+                        Rectangle {
+                            width: 36%;
+                            height: 100%;
+                            background: Theme.surface;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: Theme.radius-md;
                             clip: true;
 
-                            property <float> fit-scale: RuleGenState.image-width > 0
-                                && RuleGenState.image-height > 0
-                                ? Math.min(
-                                    (self.width - 0px) / 1px / RuleGenState.image-width,
-                                    (self.height - 0px) / 1px / RuleGenState.image-height
-                                )
-                                : 1.0;
-                            property <length> draw-width: RuleGenState.image-width * self.fit-scale * 1px;
-                            property <length> draw-height: RuleGenState.image-height * self.fit-scale * 1px;
-                            property <length> draw-x: (self.width - self.draw-width) / 2;
-                            property <length> draw-y: (self.height - self.draw-height) / 2;
+                            canvas := Rectangle {
+                                x: 8px;
+                                y: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height - 16px;
+                                clip: true;
 
-                            Image {
-                                x: canvas.draw-x;
-                                y: canvas.draw-y;
-                                width: canvas.draw-width;
-                                height: canvas.draw-height;
-                                source: RuleGenState.image;
-                                image-fit: contain;
-                                accessible-label: "模板参考图";
-                            }
+                                property <float> fit-scale: RuleGenState.image-width > 0
+                                    && RuleGenState.image-height > 0
+                                    ? Math.min(
+                                        (self.width - 0px) / 1px / RuleGenState.image-width,
+                                        (self.height - 0px) / 1px / RuleGenState.image-height
+                                    )
+                                    : 1.0;
+                                property <length> draw-width: RuleGenState.image-width * self.fit-scale * 1px;
+                                property <length> draw-height: RuleGenState.image-height * self.fit-scale * 1px;
+                                property <length> draw-x: (self.width - self.draw-width) / 2;
+                                property <length> draw-y: (self.height - self.draw-height) / 2;
 
-                            if RuleGenState.image-width == 0 : Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "参考图不可用";
-                                color: Theme.muted;
-                                font-size: Theme.font-size-md;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                                Image {
+                                    x: canvas.draw-x;
+                                    y: canvas.draw-y;
+                                    width: canvas.draw-width;
+                                    height: canvas.draw-height;
+                                    source: RuleGenState.image;
+                                    image-fit: contain;
+                                    accessible-label: "模板参考图";
+                                }
 
-                            // 画布点击：回传图片像素坐标（未命中叠层时由 Rust 做行命中）。
-                            TouchArea {
-                                x: 0;
-                                y: 0;
-                                width: 100%;
-                                height: 100%;
-                                clicked => {
-                                    let px = ((self.mouse-x - canvas.draw-x) / canvas.fit-scale) / 1px;
-                                    let py = ((self.mouse-y - canvas.draw-y) / canvas.fit-scale) / 1px;
-                                    RuleGenState.image-clicked(px, py);
+                                if RuleGenState.image-width == 0 : Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "参考图不可用";
+                                    color: Theme.muted;
+                                    font-size: Theme.font-size-md;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                // 画布点击：回传图片像素坐标（未命中叠层时由 Rust 做行命中）。
+                                TouchArea {
+                                    x: 0;
+                                    y: 0;
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => {
+                                        let px = ((self.mouse-x - canvas.draw-x) / canvas.fit-scale) / 1px;
+                                        let py = ((self.mouse-y - canvas.draw-y) / canvas.fit-scale) / 1px;
+                                        RuleGenState.image-clicked(px, py);
+                                    }
+                                }
+
+                                for overlay in RuleGenState.overlays : Rectangle {
+                                    x: canvas.draw-x + overlay.x * canvas.fit-scale * 1px;
+                                    y: canvas.draw-y + overlay.y * canvas.fit-scale * 1px;
+                                    width: max(2px, overlay.width * canvas.fit-scale * 1px);
+                                    height: max(2px, overlay.height * canvas.fit-scale * 1px);
+                                    background: overlay.kind == 1
+                                        ? (RuleGenState.selected-segment == overlay.identity
+                                            ? Theme.primary.with-alpha(0.34)
+                                            : Theme.success.with-alpha(0.22))
+                                        : overlay.kind == 2
+                                            ? Theme.warning.with-alpha(0.24)
+                                            : overlay.kind == 3
+                                                ? Theme.primary.with-alpha(0.16)
+                                                : transparent;
+                                    border-width: overlay.kind == 0 || overlay.kind == 3 ? 1px : 0px;
+                                    border-color: Theme.muted.with-alpha(0.55);
+
+                                    if overlay.kind == 1 || overlay.kind == 3 : TouchArea {
+                                        mouse-cursor: pointer;
+                                        accessible-role: button;
+                                        accessible-label: overlay.kind == 1 ? "段叠层" : "二维码叠层";
+                                        accessible-action-default => {
+                                            if overlay.kind == 1 {
+                                                RuleGenState.segment-select(overlay.identity);
+                                            } else {
+                                                RuleGenState.qr-select(overlay.identity);
+                                            }
+                                        }
+                                        clicked => {
+                                            if overlay.kind == 1 {
+                                                RuleGenState.segment-select(overlay.identity);
+                                            } else {
+                                                RuleGenState.qr-select(overlay.identity);
+                                            }
+                                        }
+                                        double-clicked => {
+                                            if overlay.kind == 1 && !RuleGenState.view-only {
+                                                RuleGenState.segment-cancel(overlay.identity);
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        }
 
-                            for overlay in RuleGenState.overlays : Rectangle {
-                                x: canvas.draw-x + overlay.x * canvas.fit-scale * 1px;
-                                y: canvas.draw-y + overlay.y * canvas.fit-scale * 1px;
-                                width: max(2px, overlay.width * canvas.fit-scale * 1px);
-                                height: max(2px, overlay.height * canvas.fit-scale * 1px);
-                                background: overlay.kind == 1
-                                    ? (RuleGenState.selected-segment == overlay.identity
-                                        ? Theme.primary.with-alpha(0.34)
-                                        : Theme.success.with-alpha(0.22))
-                                    : overlay.kind == 2
-                                        ? Theme.warning.with-alpha(0.24)
-                                        : overlay.kind == 3
-                                            ? Theme.primary.with-alpha(0.16)
-                                            : transparent;
-                                border-width: overlay.kind == 0 || overlay.kind == 3 ? 1px : 0px;
-                                border-color: Theme.muted.with-alpha(0.55);
+                        // 右侧：subtle 面板（源 genrule-text-left/right）+ 错误提示 + 当前 Tab 内容。
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 100%;
+                            background: Theme.bg-subtle;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: Theme.radius-md;
 
-                                if overlay.kind == 1 || overlay.kind == 3 : TouchArea {
-                                    mouse-cursor: pointer;
-                                    accessible-role: button;
-                                    accessible-label: overlay.kind == 1 ? "段叠层" : "二维码叠层";
-                                    accessible-action-default => {
-                                        if overlay.kind == 1 {
-                                            RuleGenState.segment-select(overlay.identity);
-                                        } else {
-                                            RuleGenState.qr-select(overlay.identity);
+                            VerticalLayout {
+                                x: Theme.spacing-8;
+                                y: Theme.spacing-8;
+                                width: parent.width - Theme.spacing-16;
+                                height: parent.height - Theme.spacing-16;
+                                spacing: Theme.spacing-6;
+
+                                if RuleGenState.lines-error != "" && RuleGenState.active-tab == 0 : RuleGenErrorBanner {
+                                    message: RuleGenState.lines-error;
+                                    retry => {
+                                        RuleGenState.retry();
+                                    }
+                                }
+
+                                if RuleGenState.qr-error != "" && RuleGenState.active-tab == 1 : RuleGenErrorBanner {
+                                    message: RuleGenState.qr-error;
+                                    retry => {
+                                        RuleGenState.retry();
+                                    }
+                                }
+
+                                // 识别文本标签页：左全文拖选 + 右匹配规则/段配置。
+                                if RuleGenState.active-tab == 0 : HorizontalLayout {
+                                    vertical-stretch: 1;
+                                    spacing: Theme.spacing-8;
+
+                                    VerticalLayout {
+                                        width: 46%;
+                                        spacing: Theme.spacing-6;
+
+                                        HorizontalLayout {
+                                            height: 26px;
+                                            spacing: Theme.spacing-6;
+
+                                            if RuleGenState.view-only : Text {
+                                                text: "查看模式(只读)";
+                                                color: Theme.muted;
+                                                font-size: Theme.font-size-sm;
+                                                vertical-alignment: center;
+                                            }
+
+                                            if !RuleGenState.view-only : Button {
+                                                small: true;
+                                                variant: 2;
+                                                text: "清除标记";
+                                                clicked => {
+                                                    RuleGenState.line-clear();
+                                                }
+                                            }
+
+                                            if !RuleGenState.view-only : Button {
+                                                small: true;
+                                                text: "忽略未标";
+                                                variant: RuleGenState.line-ignore-unmarked ? 0 : 2;
+                                                clicked => {
+                                                    RuleGenState.line-ignore-unmarked-toggle();
+                                                }
+                                            }
+
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+
+                                        Flickable {
+                                            vertical-stretch: 1;
+                                            interactive: true;
+                                            content-width: max(lines-layout.preferred-width + 16px, self.width);
+                                            content-height: lines-layout.preferred-height;
+
+                                            lines-layout := VerticalLayout {
+                                                width: parent.content-width;
+                                                spacing: Theme.spacing-4;
+
+                                                for line in RuleGenState.lines : RuleGenTextStrip {
+                                                    rows: line.rows;
+                                                    unit-count: line.unit-count;
+                                                    mode: 0;
+                                                    line-index: line.index;
+                                                    interactive: !RuleGenState.view-only;
+
+                                                    pressed(x, y) => {
+                                                        RuleGenState.line-press(line.index, x, y);
+                                                    }
+                                                    dragged(x, y) => {
+                                                        RuleGenState.line-drag(x, y);
+                                                    }
+                                                    released(x, y) => {
+                                                        RuleGenState.line-release(x, y);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if RuleGenState.lines.length == 0 && !RuleGenState.lines-loading : Text {
+                                            width: 100%;
+                                            text: RuleGenState.empty-lines-hint;
+                                            color: Theme.muted;
+                                            font-size: Theme.font-size-sm;
+                                            wrap: word-wrap;
                                         }
                                     }
-                                    clicked => {
-                                        if overlay.kind == 1 {
-                                            RuleGenState.segment-select(overlay.identity);
-                                        } else {
-                                            RuleGenState.qr-select(overlay.identity);
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Theme.spacing-6;
+
+                                        RuleGenMasterRow {
+                                            title: "匹配规则";
+                                            track: 0;
+                                            display: RuleGenState.ocr-master-display;
+                                            sync-seq: RuleGenState.ocr-master-sync-seq;
+                                            anchor-visible: true;
+                                            anchor-mode: RuleGenState.anchor-mode;
+                                            read-only: RuleGenState.view-only;
+                                        }
+
+                                        Flickable {
+                                            vertical-stretch: 1;
+                                            interactive: true;
+                                            content-width: parent.width;
+                                            content-height: line-config-layout.preferred-height;
+
+                                            line-config-layout := VerticalLayout {
+                                                width: parent.width;
+                                                spacing: Theme.spacing-4;
+
+                                                for segment in RuleGenState.line-segments : RuleGenSegmentView {
+                                                    segment: segment;
+                                                    read-only: RuleGenState.view-only;
+                                                }
+
+                                                if RuleGenState.line-segments.length > 0
+                                                    && RuleGenState.line-ignored.length > 0 : Rectangle {
+                                                    height: 1px;
+                                                    background: Theme.border;
+                                                }
+
+                                                for ignored in RuleGenState.line-ignored : RuleGenIgnoredView {
+                                                    ignored: ignored;
+                                                    read-only: RuleGenState.view-only;
+                                                }
+                                            }
                                         }
                                     }
-                                    double-clicked => {
-                                        if overlay.kind == 1 && !RuleGenState.view-only {
-                                            RuleGenState.segment-cancel(overlay.identity);
+                                }
+
+                                // 二维码文本标签页：无码时添加入口 + 码卡列表。
+                                if RuleGenState.active-tab == 1 : VerticalLayout {
+                                    vertical-stretch: 1;
+                                    spacing: Theme.spacing-6;
+
+                                    if !RuleGenState.view-only && RuleGenState.qr-cards.length == 0
+                                        && !RuleGenState.qr-loading : HorizontalLayout {
+                                        height: Theme.control-height-sm;
+                                        alignment: end;
+
+                                        Button {
+                                            small: true;
+                                            variant: 2;
+                                            text: "添加";
+                                            icon-glyph: FeatherIcons.plus;
+                                            clicked => {
+                                                RuleGenState.qr-add();
+                                            }
+                                        }
+                                    }
+
+                                    Flickable {
+                                        vertical-stretch: 1;
+                                        interactive: true;
+                                        content-width: parent.width;
+                                        content-height: qr-layout.preferred-height;
+
+                                        qr-layout := VerticalLayout {
+                                            width: parent.width;
+                                            spacing: Theme.spacing-8;
+
+                                            for qr-card in RuleGenState.qr-cards : RuleGenQrCardView {
+                                                data: qr-card;
+                                                view-only: RuleGenState.view-only;
+                                                qr-ignore-unmarked: RuleGenState.qr-ignore-unmarked;
+                                                segments: RuleGenState.qr-segments;
+                                                ignored: RuleGenState.qr-ignored;
+                                                master-display: RuleGenState.qr-master-display;
+                                                master-sync-seq: RuleGenState.qr-master-sync-seq;
+                                                ambiguity: RuleGenState.qr-ambiguity;
+
+                                                select => {
+                                                    RuleGenState.qr-select(qr-card.index);
+                                                }
+                                                edit => {
+                                                    RuleGenState.qr-edit(qr-card.index);
+                                                }
+                                                delete => {
+                                                    RuleGenState.qr-delete(qr-card.index);
+                                                }
+                                                clear => {
+                                                    RuleGenState.qr-clear();
+                                                }
+                                                ignore-unmarked-toggle => {
+                                                    RuleGenState.qr-ignore-unmarked-toggle();
+                                                }
+                                                press(x, y) => {
+                                                    RuleGenState.qr-press(qr-card.index, x, y);
+                                                }
+                                                drag(x, y) => {
+                                                    RuleGenState.qr-drag(x, y);
+                                                }
+                                                release(x, y) => {
+                                                    RuleGenState.qr-release(x, y);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1086,284 +1519,46 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         }
                     }
 
-                    // 右侧：错误提示 + 当前 Tab 内容。
-                    VerticalLayout {
-                        horizontal-stretch: 1;
+                    // 识别中遮罩（源 StackPane 加载遮罩）：覆盖主体、拦截交互，居中 28px 旋转指示 + 文案。
+                    if RuleGenState.active-tab == 0 ? RuleGenState.lines-loading : RuleGenState.qr-loading : Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: 100%;
                         height: 100%;
-                        spacing: Theme.spacing-6;
+                        background: Theme.bg.with-alpha(0.62);
+                        border-radius: Theme.radius-md;
+                        accessible-role: progress-indicator;
+                        accessible-label: "识别中…";
 
-                        if RuleGenState.lines-error != "" && RuleGenState.active-tab == 0 : Rectangle {
-                            height: 28px;
-                            background: Theme.danger.with-alpha(0.08);
-                            border-width: 1px;
-                            border-color: Theme.danger;
-                            border-radius: Theme.radius-md;
-
-                            HorizontalLayout {
-                                x: 8px;
-                                y: 0;
-                                width: parent.width - 16px;
-                                height: parent.height;
-                                spacing: Theme.spacing-8;
-
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: RuleGenState.lines-error;
-                                    color: Theme.danger-fg;
-                                    font-size: Theme.font-size-sm;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                Button {
-                                    text: "重试";
-                                    small: true;
-                                    variant: 2;
-                                    clicked => {
-                                        RuleGenState.retry();
-                                    }
-                                }
-                            }
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: wait;
                         }
 
-                        if RuleGenState.qr-error != "" && RuleGenState.active-tab == 1 : Rectangle {
-                            height: 28px;
-                            background: Theme.danger.with-alpha(0.08);
-                            border-width: 1px;
-                            border-color: Theme.danger;
-                            border-radius: Theme.radius-md;
-
-                            HorizontalLayout {
-                                x: 8px;
-                                y: 0;
-                                width: parent.width - 16px;
-                                height: parent.height;
-                                spacing: Theme.spacing-8;
-
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: RuleGenState.qr-error;
-                                    color: Theme.danger-fg;
-                                    font-size: Theme.font-size-sm;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                Button {
-                                    text: "重试";
-                                    small: true;
-                                    variant: 2;
-                                    clicked => {
-                                        RuleGenState.retry();
-                                    }
-                                }
-                            }
-                        }
-
-                        // 识别文本标签页：左全文拖选 + 右匹配规则/段配置。
-                        if RuleGenState.active-tab == 0 : HorizontalLayout {
-                            vertical-stretch: 1;
+                        VerticalLayout {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
                             spacing: Theme.spacing-8;
 
-                            VerticalLayout {
-                                width: 46%;
-                                spacing: Theme.spacing-6;
+                            HorizontalLayout {
+                                alignment: center;
 
-                                HorizontalLayout {
-                                    height: 26px;
-                                    spacing: Theme.spacing-6;
-
-                                    if RuleGenState.view-only : Text {
-                                        text: "查看模式(只读)";
-                                        color: Theme.muted;
-                                        font-size: Theme.font-size-sm;
-                                        vertical-alignment: center;
-                                    }
-
-                                    if !RuleGenState.view-only : Button {
-                                        text: "清除标记";
-                                        small: true;
-                                        variant: 2;
-                                        clicked => {
-                                            RuleGenState.line-clear();
-                                        }
-                                    }
-
-                                    if !RuleGenState.view-only : Button {
-                                        text: "忽略未标";
-                                        small: true;
-                                        variant: RuleGenState.line-ignore-unmarked ? 0 : 2;
-                                        clicked => {
-                                            RuleGenState.line-ignore-unmarked-toggle();
-                                        }
-                                    }
-
-                                    Rectangle { horizontal-stretch: 1; }
-                                }
-
-                                Flickable {
-                                    vertical-stretch: 1;
-                                    interactive: true;
-                                    content-width: max(lines-layout.preferred-width + 16px, self.width);
-                                    content-height: lines-layout.preferred-height;
-
-                                    lines-layout := VerticalLayout {
-                                        width: parent.content-width;
-                                        spacing: Theme.spacing-4;
-
-                                        for line in RuleGenState.lines : RuleGenTextStrip {
-                                            rows: line.rows;
-                                            unit-count: line.unit-count;
-                                            mode: 0;
-                                            line-index: line.index;
-                                            interactive: !RuleGenState.view-only;
-
-                                            pressed(x, y) => {
-                                                RuleGenState.line-press(line.index, x, y);
-                                            }
-                                            dragged(x, y) => {
-                                                RuleGenState.line-drag(x, y);
-                                            }
-                                            released(x, y) => {
-                                                RuleGenState.line-release(x, y);
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if RuleGenState.lines.length == 0 && !RuleGenState.lines-loading : Text {
-                                    width: 100%;
-                                    text: RuleGenState.empty-lines-hint;
-                                    color: Theme.muted;
-                                    font-size: Theme.font-size-sm;
-                                    wrap: word-wrap;
-                                }
-
-                                if RuleGenState.lines-loading : Text {
-                                    width: 100%;
-                                    text: "识别中…";
-                                    color: Theme.muted;
-                                    font-size: Theme.font-size-sm;
+                                Spinner {
+                                    size: 28px;
                                 }
                             }
 
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: Theme.spacing-6;
-
-                                RuleGenMasterRow {
-                                    title: "匹配规则";
-                                    track: 0;
-                                    display: RuleGenState.ocr-master-display;
-                                    sync-seq: RuleGenState.ocr-master-sync-seq;
-                                    anchor-visible: true;
-                                    anchor-mode: RuleGenState.anchor-mode;
-                                    read-only: RuleGenState.view-only;
-                                }
-
-                                Flickable {
-                                    vertical-stretch: 1;
-                                    interactive: true;
-                                    content-width: parent.width;
-                                    content-height: line-config-layout.preferred-height;
-
-                                    line-config-layout := VerticalLayout {
-                                        width: parent.width;
-                                        spacing: Theme.spacing-4;
-
-                                        for segment in RuleGenState.line-segments : RuleGenSegmentView {
-                                            segment: segment;
-                                            read-only: RuleGenState.view-only;
-                                        }
-
-                                        if RuleGenState.line-segments.length > 0
-                                            && RuleGenState.line-ignored.length > 0 : Rectangle {
-                                            height: 1px;
-                                            background: Theme.border;
-                                        }
-
-                                        for ignored in RuleGenState.line-ignored : RuleGenIgnoredView {
-                                            ignored: ignored;
-                                            read-only: RuleGenState.view-only;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 二维码文本标签页：无码时添加入口 + 码卡列表。
-                        if RuleGenState.active-tab == 1 : VerticalLayout {
-                            vertical-stretch: 1;
-                            spacing: Theme.spacing-6;
-
-                            if !RuleGenState.view-only && RuleGenState.qr-cards.length == 0
-                                && !RuleGenState.qr-loading : HorizontalLayout {
-                                height: 26px;
-                                alignment: end;
-
-                                Button {
-                                    text: "添加";
-                                    small: true;
-                                    variant: 2;
-                                    clicked => {
-                                        RuleGenState.qr-add();
-                                    }
-                                }
-                            }
-
-                            Flickable {
-                                vertical-stretch: 1;
-                                interactive: true;
-                                content-width: parent.width;
-                                content-height: qr-layout.preferred-height;
-
-                                qr-layout := VerticalLayout {
-                                    width: parent.width;
-                                    spacing: Theme.spacing-8;
-
-                                    for qr-card in RuleGenState.qr-cards : RuleGenQrCardView {
-                                        data: qr-card;
-                                        view-only: RuleGenState.view-only;
-                                        qr-ignore-unmarked: RuleGenState.qr-ignore-unmarked;
-                                        segments: RuleGenState.qr-segments;
-                                        ignored: RuleGenState.qr-ignored;
-                                        master-display: RuleGenState.qr-master-display;
-                                        master-sync-seq: RuleGenState.qr-master-sync-seq;
-                                        ambiguity: RuleGenState.qr-ambiguity;
-
-                                        select => {
-                                            RuleGenState.qr-select(qr-card.index);
-                                        }
-                                        edit => {
-                                            RuleGenState.qr-edit(qr-card.index);
-                                        }
-                                        delete => {
-                                            RuleGenState.qr-delete(qr-card.index);
-                                        }
-                                        clear => {
-                                            RuleGenState.qr-clear();
-                                        }
-                                        ignore-unmarked-toggle => {
-                                            RuleGenState.qr-ignore-unmarked-toggle();
-                                        }
-                                        press(x, y) => {
-                                            RuleGenState.qr-press(qr-card.index, x, y);
-                                        }
-                                        drag(x, y) => {
-                                            RuleGenState.qr-drag(x, y);
-                                        }
-                                        release(x, y) => {
-                                            RuleGenState.qr-release(x, y);
-                                        }
-                                    }
-                                }
-                            }
-
-                            if RuleGenState.qr-loading : Text {
+                            Text {
                                 width: 100%;
                                 text: "识别中…";
                                 color: Theme.muted;
                                 font-size: Theme.font-size-sm;
+                                horizontal-alignment: center;
+                                accessible-role: none;
                             }
                         }
                     }
@@ -1428,7 +1623,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
         if RuleGenState.sub-dialog != 0 : Rectangle {
             width: 100%;
             height: 100%;
-            background: Colors.black.with-alpha(0.25);
+            background: Theme.scrim.with-alpha(0.25);
 
             TouchArea {
                 width: 100%;
@@ -1444,12 +1639,25 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             accessible-label: RuleGenMessageState.title;
 
             capture-key-pressed(event) => {
-                // Tab/Shift+Tab 在「危险按钮」与「取消」之间循环，二者构成完整焦点域。
+                // Tab/Shift+Tab 在「危险按钮」「取消」「右上关闭 X」之间循环，构成完整焦点域。
                 if event.text == Key.Tab || event.text == Key.Backtab {
-                    if danger-button.has-focus {
-                        cancel-message.take-focus();
+                    let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                    if backwards {
+                        if danger-button.has-focus {
+                            message-close.take-focus();
+                        } else if message-close.has-focus {
+                            cancel-message.take-focus();
+                        } else {
+                            danger-button.take-focus();
+                        }
                     } else {
-                        danger-button.take-focus();
+                        if danger-button.has-focus {
+                            cancel-message.take-focus();
+                        } else if cancel-message.has-focus {
+                            message-close.take-focus();
+                        } else {
+                            danger-button.take-focus();
+                        }
                     }
                     return accept;
                 }
@@ -1467,25 +1675,48 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
             message-card := Rectangle {
                 width: 460px;
-                height: message-body.preferred-height + 40px;
+                height: message-body.preferred-height + Theme.spacing-20 * 2;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 background: Theme.bg;
                 border-width: 1px;
                 border-color: Theme.danger;
-                border-radius: Theme.radius-md;
+                border-radius: Theme.radius-card;
+                drop-shadow-blur: Theme.shadow-blur-3;
+                drop-shadow-offset-y: Theme.shadow-offset-y;
+                drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
                 message-body := VerticalLayout {
-                    x: 20px;
-                    y: 16px;
-                    width: parent.width - 40px;
+                    x: Theme.spacing-20;
+                    y: Theme.spacing-20;
+                    width: parent.width - Theme.spacing-20 * 2;
+                    height: parent.height - Theme.spacing-20 * 2;
                     spacing: Theme.spacing-10;
 
-                    Text {
-                        text: RuleGenMessageState.title;
-                        color: Theme.danger-fg;
-                        font-size: 16px;
-                        font-weight: 600;
+                    HorizontalLayout {
+                        height: Theme.control-height-sm;
+                        spacing: Theme.spacing-8;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: RuleGenMessageState.title;
+                            color: Theme.danger-fg;
+                            font-size: Theme.font-title-4;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: text;
+                        }
+
+                        message-close := IconButton {
+                            glyph: FeatherIcons.x;
+                            label: "关闭";
+                            size: 0;
+                            clicked => {
+                                RuleGenState.message-resolve(false);
+                            }
+                        }
                     }
 
                     Text {
@@ -1496,16 +1727,16 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                     }
 
                     if RuleGenMessageState.banner != "" : Rectangle {
-                        height: message-banner.preferred-height + 12px;
+                        height: message-banner.preferred-height + Theme.spacing-12;
                         background: Theme.danger.with-alpha(0.08);
                         border-width: 1px;
                         border-color: Theme.danger;
                         border-radius: Theme.radius-md;
 
                         message-banner := Text {
-                            x: 8px;
-                            y: 6px;
-                            width: parent.width - 16px;
+                            x: Theme.spacing-8;
+                            y: Theme.spacing-6;
+                            width: parent.width - Theme.spacing-16;
                             text: RuleGenMessageState.banner;
                             color: Theme.danger-fg;
                             font-size: Theme.font-size-sm;
@@ -1520,6 +1751,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         danger-button := Button {
                             text: RuleGenMessageState.accept-text;
                             variant: 3;
+                            small: true;
                             clicked => {
                                 RuleGenState.message-resolve(true);
                             }
@@ -1528,6 +1760,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         cancel-message := Button {
                             text: "取消";
                             variant: 2;
+                            small: true;
                             clicked => {
                                 RuleGenState.message-resolve(false);
                             }
@@ -1558,14 +1791,14 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
     property <int> focus-mirror: RuleGenState.focus-seq;
 
     // 打开工作台/二级弹窗关闭后由 Rust 递增焦点请求序号：二级层已退场时把焦点
-    // 送回工作台默认按钮（编辑态「确认」、查看态「测试」），避免焦点悬空。
+    // 送回工作台目标按钮（默认：编辑态「确认」、查看态「测试」；测试弹窗关闭回「测试」）。
     changed focus-mirror => {
         if RuleGenState.sub-dialog == 0 {
-            root.focus-default-control();
+            root.focus-default-control(RuleGenState.focus-target);
         }
     }
 
     init => {
-        root.focus-default-control();
+        root.focus-default-control(0);
     }
 }

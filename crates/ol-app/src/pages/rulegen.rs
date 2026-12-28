@@ -2412,7 +2412,7 @@ pub fn open(controller: &Rc<StartupController>, page: &LabelTplPage, input: Rule
     open_layer(controller, DialogLayer::RuleGenWorkbench);
     let _ = window;
     start_recognition(controller, page);
-    request_workbench_focus(controller);
+    request_workbench_focus(controller, 0);
 }
 
 /// 进程级会话令牌序列。
@@ -4162,6 +4162,7 @@ pub fn reset_window_state(window: &AppWindow) {
     state.set_ocr_master_sync_seq(0);
     state.set_qr_master_sync_seq(0);
     state.set_focus_seq(0);
+    state.set_focus_target(0);
 }
 
 /// 重置工作台界面全局状态（会话结束/登出）。
@@ -4265,12 +4266,14 @@ fn force_master_sync(controller: &Rc<StartupController>, track: usize) {
     }
 }
 
-/// 请求把焦点送回工作台默认按钮（打开或二级弹窗关闭后由 `focus-seq` 响应）。
+/// 请求把焦点送回工作台按钮（打开或二级弹窗关闭后由 `focus-seq` 响应）。
 ///
-/// 形参 `controller`：启动流控制器。
-fn request_workbench_focus(controller: &Rc<StartupController>) {
+/// 形参 `controller`：启动流控制器；
+/// 形参 `target`：焦点目标（0 默认按钮、1 测试按钮）。
+fn request_workbench_focus(controller: &Rc<StartupController>, target: i32) {
     if let Some(window) = controller.window.upgrade() {
         let state = window.global::<RuleGenState>();
+        state.set_focus_target(target);
         state.set_focus_seq(state.get_focus_seq().wrapping_add(1));
     }
 }
@@ -4281,6 +4284,15 @@ fn request_workbench_focus(controller: &Rc<StartupController>) {
 /// 形参 `next`：变更后的二级弹窗下标。
 pub fn should_restore_workbench_focus(previous: i32, next: i32) -> bool {
     previous != 0 && next == 0
+}
+
+/// 二级弹窗关闭后的工作台焦点目标：测试弹窗（下标 2）关闭回「测试」按钮（源焦点
+/// 始终留在触发测试的按钮上），其余回默认按钮。
+///
+/// 形参 `previous`：变更前的二级弹窗下标；
+/// 形参 `next`：变更后的二级弹窗下标。
+pub fn workbench_focus_target(previous: i32, next: i32) -> i32 {
+    if next == 0 && previous == 2 { 1 } else { 0 }
 }
 
 /// 渲染全部工作台界面状态（主区 + 二级弹窗 + 拖选预览）。
@@ -4430,7 +4442,7 @@ fn render_sub_dialog_and_kind(controller: &Rc<StartupController>, page: &LabelTp
         let previous = state.get_sub_dialog();
         state.set_sub_dialog(index);
         if should_restore_workbench_focus(previous, index) {
-            request_workbench_focus(controller);
+            request_workbench_focus(controller, workbench_focus_target(previous, index));
         }
     }
 }
@@ -6966,5 +6978,93 @@ mod tests {
         assert!(!should_restore_workbench_focus(0, 0));
         assert!(!should_restore_workbench_focus(0, 2));
         assert!(!should_restore_workbench_focus(2, 3));
+    }
+
+    #[test]
+    fn should_return_focus_to_test_button_after_test_dialog_closes() {
+        // 源测试弹窗不夺焦：焦点留在工作台「测试」，关闭后仍回到「测试」。
+        assert_eq!(workbench_focus_target(2, 0), 1);
+        // 其余二级弹窗关闭回到默认按钮（编辑态确认/查看态测试）。
+        assert_eq!(workbench_focus_target(1, 0), 0);
+        assert_eq!(workbench_focus_target(3, 0), 0);
+        assert_eq!(workbench_focus_target(4, 0), 0);
+        assert_eq!(workbench_focus_target(5, 0), 0);
+        // 未发生关闭（打开/层间切换）不改变焦点目标。
+        assert_eq!(workbench_focus_target(0, 2), 0);
+        assert_eq!(workbench_focus_target(1, 4), 0);
+    }
+
+    #[test]
+    fn should_keep_rulegen_visual_and_accessibility_contract() {
+        let workbench =
+            include_str!("../../ui/dialogs/rulegen_workbench_dialog.slint").replace("\r\n", "\n");
+        let test_dialog =
+            include_str!("../../ui/dialogs/rulegen_test_dialog.slint").replace("\r\n", "\n");
+        let confirm =
+            include_str!("../../ui/dialogs/rulegen_confirm_dialog.slint").replace("\r\n", "\n");
+        let escape = include_str!("../../ui/dialogs/rulegen_escape_template_dialog.slint")
+            .replace("\r\n", "\n");
+        let qr =
+            include_str!("../../ui/dialogs/rulegen_qr_content_dialog.slint").replace("\r\n", "\n");
+
+        // 识别中遮罩：覆盖主体、拦截输入、Spinner + 文案、读屏进度语义。
+        assert!(workbench.contains("accessible-role: progress-indicator"));
+        assert!(workbench.contains("Spinner {"));
+        assert!(workbench.contains("background: Theme.bg.with-alpha(0.62)"));
+        assert!(workbench.contains("mouse-cursor: wait"));
+        assert!(workbench.contains("accessible-label: \"识别中…\""));
+
+        // 工具栏/按钮 Ikonli 图标与下划线标签（无 Unicode 字形占位）。
+        assert!(workbench.contains("component RuleGenTab"));
+        assert!(workbench.contains("height: Theme.toolbar-height"));
+        assert!(workbench.contains("FeatherIcons.x"));
+        assert!(workbench.contains("FeatherIcons.image"));
+        assert!(workbench.contains("FeatherIcons.rotate_ccw"));
+        assert!(workbench.contains("FeatherIcons.plus"));
+        assert!(workbench.contains("FeatherIcons.list"));
+        assert!(
+            workbench.contains("FeatherIcons.check") || test_dialog.contains("FeatherIcons.check")
+        );
+        for source in [&workbench, &test_dialog, &confirm, &escape, &qr] {
+            assert!(!source.contains("\"✕\""), "关闭按钮不得使用 ✕ 文本占位");
+            assert!(
+                source.contains("FeatherIcons.x"),
+                "弹窗右上关闭应为 Feather x 图标"
+            );
+            assert!(
+                source.contains("Theme.font-title-4"),
+                "弹窗标题应为 17.5px 令牌"
+            );
+            assert!(
+                source.contains("drop-shadow-blur: Theme.shadow-blur-3"),
+                "弹窗应带 DialogFrame 阴影"
+            );
+        }
+        assert!(
+            !test_dialog.contains("\"✓\""),
+            "测试命中标记不得使用 ✓ 文本占位"
+        );
+        assert!(
+            !workbench.contains("Colors.black"),
+            "遮罩应使用 Theme.scrim"
+        );
+
+        // 弹窗尺寸/按钮基线：测试弹窗 800px；确认警示区带可见滚动条；footer 26px 按钮。
+        assert!(test_dialog.contains("width: min(800px, parent.width - 80px)"));
+        assert!(confirm.contains("TableScrollBar"));
+        assert!(confirm.contains("label: \"警示滚动条\""));
+        assert!(escape.contains("apply-button := Button {\n                        text: \"确认\";\n                        small: true;"));
+        assert!(qr.contains("confirm-button := Button {\n                        text: \"确认\";\n                        small: true;"));
+        assert!(workbench.contains("danger-button := Button {\n                            text: RuleGenMessageState.accept-text;\n                            variant: 3;\n                            small: true;"));
+
+        // P-279：测试弹窗不抢焦点；确认/格式模板 Esc 走工作台取消链；Rust 已接线。
+        assert!(!test_dialog.contains("init =>"), "测试弹窗不得抢初始焦点");
+        assert!(test_dialog.contains("RuleGenTestState.close()"));
+        assert!(confirm.contains("RuleGenConfirmState.cancel-workbench()"));
+        assert!(escape.contains("RuleGenEscapeState.cancel-workbench()"));
+        let rust = include_str!("rulegen.rs");
+        assert!(rust.contains("confirm_state.on_cancel_workbench"));
+        assert!(rust.contains("escape_state.on_cancel_workbench"));
+        assert!(workbench.contains("focus-default-control(RuleGenState.focus-target)"));
     }
 }

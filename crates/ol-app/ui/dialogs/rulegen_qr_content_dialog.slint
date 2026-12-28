@@ -3,7 +3,9 @@
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 二维码内容输入弹窗全局状态。
 export global RuleGenQrInputState {
@@ -59,38 +61,43 @@ export component RuleGenQrContentDialog inherits Rectangle {
 
         card := Rectangle {
             width: 420px;
-            height: body.preferred-height + 40px;
+            height: body.preferred-height + Theme.spacing-20 * 2;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             body := VerticalLayout {
-                x: 20px;
-                y: 16px;
-                width: parent.width - 40px;
+                x: Theme.spacing-20;
+                y: Theme.spacing-16;
+                width: parent.width - Theme.spacing-20 * 2;
                 spacing: Theme.spacing-10;
 
                 HorizontalLayout {
-                    height: 26px;
+                    height: Theme.control-height-sm;
                     spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
 
                     Text {
                         horizontal-stretch: 1;
                         text: RuleGenQrInputState.title;
                         color: Theme.text;
-                        font-size: 18px;
+                        font-size: Theme.font-title-4;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
                     }
 
-                    close-button := Button {
-                        text: "✕";
-                        accessible-text: "关闭";
-                        small: true;
-                        variant: 4;
+                    close-button := IconButton {
+                        glyph: FeatherIcons.x;
+                        label: "关闭";
+                        size: 0;
                         clicked => {
                             RuleGenQrInputState.cancel();
                         }
@@ -122,6 +129,7 @@ export component RuleGenQrContentDialog inherits Rectangle {
 
                     confirm-button := Button {
                         text: "确认";
+                        small: true;
                         clicked => {
                             RuleGenQrInputState.confirm();
                         }
@@ -129,6 +137,7 @@ export component RuleGenQrContentDialog inherits Rectangle {
 
                     cancel-button := Button {
                         text: "取消";
+                        small: true;
                         variant: 2;
                         clicked => {
                             RuleGenQrInputState.cancel();

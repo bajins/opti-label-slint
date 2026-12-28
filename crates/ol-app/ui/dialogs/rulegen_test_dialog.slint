@@ -1,11 +1,13 @@
 // 从图生成「测试」二级弹窗：用当前合成规则对可编辑的 OCR 全文与各码内容回测，
-// 结果表三列展示目标字段/识别提取值/二维码提取值，码行尾显示命中 ✓。
+// 结果表三列展示目标字段/识别提取值/二维码提取值，码行尾显示命中图标（Feather check）。
 // 输入变化经 300ms 防抖自动重跑，失焦立即重跑；Esc 关闭并回到工作台。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 码内容输入行：行下标、显示文本（控制字符已转义）、是否命中。
 export struct RuleGenTestInput {
@@ -86,52 +88,69 @@ export component RuleGenTestDialog inherits Rectangle {
         }
 
         card := Rectangle {
-            width: min(900px, parent.width - 80px);
+            width: min(800px, parent.width - 80px);
             height: parent.height - 80px;
             x: (parent.width - self.width) / 2;
             y: 40px;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             VerticalLayout {
-                x: 20px;
-                y: 16px;
-                width: parent.width - 40px;
-                height: parent.height - 32px;
+                x: Theme.spacing-20;
+                y: Theme.spacing-16;
+                width: parent.width - Theme.spacing-20 * 2;
+                height: parent.height - Theme.spacing-16 * 2;
                 spacing: Theme.spacing-10;
 
                 HorizontalLayout {
-                    height: 32px;
+                    height: Theme.control-height-sm;
                     spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
 
                     Text {
+                        horizontal-stretch: 1;
                         text: "测试";
                         color: Theme.text;
-                        font-size: 18px;
+                        font-size: Theme.font-title-4;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
-
-                    close-button := Button {
-                        text: "✕";
-                        accessible-text: "关闭";
-                        small: true;
-                        variant: 4;
+                    close-button := IconButton {
+                        glyph: FeatherIcons.x;
+                        label: "关闭";
+                        size: 0;
                         clicked => {
                             RuleGenTestState.close();
                         }
                     }
                 }
 
-                Text {
-                    text: "识别文本";
-                    color: Theme.text;
-                    font-size: Theme.font-size-sm;
-                    font-weight: 600;
+                // 分节条（源 genrule-section-bar）：subtle 底 + 底部分割线 + 加粗标题。
+                Rectangle {
+                    height: Theme.control-height;
+                    background: Theme.bg-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    Text {
+                        x: Theme.spacing-10;
+                        width: parent.width - Theme.spacing-20;
+                        height: parent.height;
+                        text: "识别文本";
+                        color: Theme.text;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                    }
                 }
 
                 ocr-area := TextArea {
@@ -143,11 +162,23 @@ export component RuleGenTestDialog inherits Rectangle {
                     rows: 6;
                 }
 
-                Text {
-                    text: "二维码";
-                    color: Theme.text;
-                    font-size: Theme.font-size-sm;
-                    font-weight: 600;
+                Rectangle {
+                    height: Theme.control-height;
+                    background: Theme.bg-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    Text {
+                        x: Theme.spacing-10;
+                        width: parent.width - Theme.spacing-20;
+                        height: parent.height;
+                        text: "二维码";
+                        color: Theme.text;
+                        font-size: Theme.font-size-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                    }
                 }
 
                 Flickable {
@@ -182,13 +213,18 @@ export component RuleGenTestDialog inherits Rectangle {
                                 }
                             }
 
-                            Text {
+                            if index < RuleGenTestState.qr-hits.length && RuleGenTestState.qr-hits[index] : Rectangle {
                                 width: 20px;
-                                text: index < RuleGenTestState.qr-hits.length && RuleGenTestState.qr-hits[index] ? "✓" : "";
-                                color: Theme.success;
-                                font-size: Theme.font-size-md;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                                height: parent.height;
+                                background: transparent;
+
+                                FeatherIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: FeatherIcons.check;
+                                    icon-size: Theme.icon-size-sm;
+                                    icon-color: Theme.success;
+                                }
                             }
                         }
                     }

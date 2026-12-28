@@ -3,8 +3,11 @@
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
+import { TableScrollBar } from "../widgets/paginated_table.slint";
 import { TextArea } from "../widgets/text_area.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 规则编辑行：目标字段与三列可编辑文本。
 export struct RuleGenResultRow {
@@ -172,34 +175,38 @@ export component RuleGenConfirmDialog inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             VerticalLayout {
-                x: 20px;
-                y: 16px;
-                width: parent.width - 40px;
-                height: parent.height - 32px;
+                x: Theme.spacing-20;
+                y: Theme.spacing-16;
+                width: parent.width - Theme.spacing-20 * 2;
+                height: parent.height - Theme.spacing-16 * 2;
                 spacing: Theme.spacing-10;
 
                 HorizontalLayout {
-                    height: 32px;
+                    height: Theme.control-height-sm;
                     spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
 
                     Text {
+                        horizontal-stretch: 1;
                         text: "确认配置结果";
                         color: Theme.text;
-                        font-size: 18px;
+                        font-size: Theme.font-title-4;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
-
-                    header-back := Button {
-                        text: "✕";
-                        accessible-text: "返回";
-                        small: true;
-                        variant: 4;
+                    header-back := IconButton {
+                        glyph: FeatherIcons.x;
+                        label: "返回";
+                        size: 0;
                         clicked => {
                             RuleGenConfirmState.back();
                         }
@@ -208,13 +215,14 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                 if RuleGenConfirmState.ocr-visible : HorizontalLayout {
                     spacing: Theme.spacing-8;
-                    height: 32px;
+                    height: Theme.control-height;
 
                     Text {
                         width: 96px;
                         text: "识别匹配规则";
                         color: Theme.text;
                         font-size: Theme.font-size-sm;
+                        font-weight: 600;
                         vertical-alignment: center;
                     }
 
@@ -235,6 +243,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                         text: "恢复";
                         small: true;
                         variant: 2;
+                        icon-glyph: FeatherIcons.rotate_ccw;
                         clicked => {
                             RuleGenConfirmState.master-restore(0);
                         }
@@ -243,13 +252,14 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                 if RuleGenConfirmState.qr-visible : HorizontalLayout {
                     spacing: Theme.spacing-8;
-                    height: 32px;
+                    height: Theme.control-height;
 
                     Text {
                         width: 96px;
                         text: "二维码匹配规则";
                         color: Theme.text;
                         font-size: Theme.font-size-sm;
+                        font-weight: 600;
                         vertical-alignment: center;
                     }
 
@@ -270,6 +280,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
                         text: "恢复";
                         small: true;
                         variant: 2;
+                        icon-glyph: FeatherIcons.rotate_ccw;
                         clicked => {
                             RuleGenConfirmState.master-restore(1);
                         }
@@ -341,24 +352,24 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 }
 
                 if RuleGenConfirmState.anomalies.length > 0 : Rectangle {
-                    height: min(120px, anomalies-flick.preferred-height + 16px);
+                    height: min(120px, anomalies-layout.preferred-height + Theme.spacing-16);
                     background: Theme.warning.with-alpha(0.10);
                     border-width: 1px;
                     border-color: Theme.warning;
                     border-radius: Theme.radius-md;
 
-                    // 源确认弹窗整体位于 ScrollPane；警示较多时允许滚轮/拖动查看。
+                    // 源确认弹窗整体位于 ScrollPane；警示较多时限高滚动，带可见滚动条（滚轮/拖动/键盘）。
                     anomalies-flick := Flickable {
-                        x: 8px;
-                        y: 8px;
-                        width: parent.width - 16px;
-                        height: parent.height - 16px;
+                        x: Theme.spacing-8;
+                        y: Theme.spacing-8;
+                        width: parent.width - Theme.spacing-16;
+                        height: parent.height - Theme.spacing-16;
                         interactive: true;
                         content-width: parent.width;
                         content-height: anomalies-layout.preferred-height;
 
                         anomalies-layout := VerticalLayout {
-                            width: parent.width;
+                            width: parent.width - Theme.spacing-10;
                             spacing: Theme.spacing-4;
 
                             for text in RuleGenConfirmState.anomalies : Text {
@@ -369,6 +380,21 @@ export component RuleGenConfirmDialog inherits Rectangle {
                             }
                         }
                     }
+
+                    anomalies-scroll := TableScrollBar {
+                        x: parent.width - Theme.spacing-10 + Theme.spacing-2;
+                        y: Theme.spacing-2;
+                        width: Theme.spacing-6;
+                        height: parent.height - Theme.spacing-4;
+                        vertical: true;
+                        viewport: anomalies-flick.height / 1px;
+                        content: anomalies-layout.preferred-height / 1px;
+                        position: (-anomalies-flick.content-y) / 1px;
+                        label: "警示滚动条";
+                        scroll-to(offset) => {
+                            anomalies-flick.content-y = -offset * 1px;
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -377,6 +403,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                     Button {
                         text: "返回";
+                        small: true;
                         variant: 2;
                         clicked => {
                             RuleGenConfirmState.back();
@@ -385,6 +412,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
                     apply-button := Button {
                         text: "确认";
+                        small: true;
                         clicked => {
                             RuleGenConfirmState.apply();
                         }
