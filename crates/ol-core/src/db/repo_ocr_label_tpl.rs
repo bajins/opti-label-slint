@@ -287,9 +287,9 @@ impl OcrLabelTplRepo<'_> {
         actor: &str,
     ) -> Result<(), DbError> {
         let existing = self.load_rules(template_id)?;
-        let existing_ids: BTreeMap<&str, i64> = existing
+        let existing_by_field: BTreeMap<&str, &OcrLabelTplRule> = existing
             .iter()
-            .map(|rule| (rule.target_field.as_str(), rule.id))
+            .map(|rule| (rule.target_field.as_str(), rule))
             .collect();
         let input_fields: BTreeSet<&str> = rules
             .iter()
@@ -298,7 +298,16 @@ impl OcrLabelTplRepo<'_> {
         let now = now_timestamp();
 
         for rule in rules {
-            if let Some(&id) = existing_ids.get(rule.target_field.as_str()) {
+            if let Some(old) = existing_by_field.get(rule.target_field.as_str()) {
+                // 对齐 JPA 脏检查：业务列与备注都未变化时不写库，保留原更新审计列。
+                if old.ocr_expression == rule.ocr_expression
+                    && old.escape_expression == rule.escape_expression
+                    && old.qrcode_expression == rule.qrcode_expression
+                    && old.enabled == rule.enabled
+                    && old.remark == rule.remark
+                {
+                    continue;
+                }
                 self.0
                     .execute(
                         "UPDATE ocr_label_tpl_rule SET target_field = ?1, \
@@ -314,7 +323,7 @@ impl OcrLabelTplRepo<'_> {
                             rule.remark,
                             actor,
                             now,
-                            id
+                            old.id
                         ],
                     )
                     .map_err(classify_sqlite)?;
@@ -367,13 +376,21 @@ impl OcrLabelTplRepo<'_> {
         actor: &str,
     ) -> Result<(), DbError> {
         let existing = self.load_sups(template_id)?;
-        let existing_ids: BTreeMap<i64, i64> =
-            existing.iter().map(|link| (link.sup_id, link.id)).collect();
+        let existing_by_sup: BTreeMap<i64, &OcrLabelTplSup> =
+            existing.iter().map(|link| (link.sup_id, link)).collect();
         let input_sup_ids: BTreeSet<i64> = sups.iter().map(|link| link.sup_id).collect();
         let now = now_timestamp();
 
         for link in sups {
-            if let Some(&id) = existing_ids.get(&link.sup_id) {
+            if let Some(old) = existing_by_sup.get(&link.sup_id) {
+                // 对齐 JPA 脏检查：业务列与备注都未变化时不写库，保留原更新审计列。
+                if old.priority == link.priority
+                    && old.identifier == link.identifier
+                    && old.feature_rule == link.feature_rule
+                    && old.remark == link.remark
+                {
+                    continue;
+                }
                 self.0
                     .execute(
                         "UPDATE ocr_label_tpl_sup SET priority = ?1, identifier = ?2, \
@@ -386,7 +403,7 @@ impl OcrLabelTplRepo<'_> {
                             link.remark,
                             actor,
                             now,
-                            id
+                            old.id
                         ],
                     )
                     .map_err(classify_sqlite)?;
@@ -949,6 +966,63 @@ mod tests {
         assert!(!disabled.enabled);
         assert_eq!(disabled.rules.len(), 1);
         assert_eq!(disabled.rules[0].target_field, "dc");
+
+        drop(conn);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_keep_child_audit_when_sync_input_unchanged() {
+        let (dir, conn) = setup_connection();
+        let repo = OcrLabelTplRepo(&conn);
+        let sup = insert_sup(&conn, "SUP-1", "供应商一", true, None);
+        let tpl_id = repo
+            .insert(&template("TPL-AUDIT", "审计模板", 1, true), "alice")
+            .unwrap();
+        repo.sync_rules(
+            tpl_id,
+            &[rule("lotno", Some("e-lot"), true, Some("r1"))],
+            "alice",
+        )
+        .unwrap();
+        repo.sync_sups(
+            tpl_id,
+            &[sup_link(sup, Some(1), Some("ID1"), Some("F1"), Some("L1"))],
+            "alice",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE ocr_label_tpl_rule SET updated_at = '2020-01-02 00:00:00', \
+             updated_by = 'old' WHERE template_id = ?1",
+            [tpl_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE ocr_label_tpl_sup SET updated_at = '2020-01-02 00:00:00', \
+             updated_by = 'old' WHERE template_id = ?1",
+            [tpl_id],
+        )
+        .unwrap();
+
+        // 业务列、备注与匹配键均未变化：源 JPA 脏检查不会产生 UPDATE。
+        repo.sync_rules(
+            tpl_id,
+            &[rule("lotno", Some("e-lot"), true, Some("r1"))],
+            "bob",
+        )
+        .unwrap();
+        repo.sync_sups(
+            tpl_id,
+            &[sup_link(sup, Some(1), Some("ID1"), Some("F1"), Some("L1"))],
+            "bob",
+        )
+        .unwrap();
+
+        let detail = repo.find_detail_by_id(tpl_id).unwrap().unwrap();
+        assert_eq!(detail.rules[0].updated_by, "old");
+        assert_eq!(detail.rules[0].updated_at, "2020-01-02 00:00:00");
+        assert_eq!(detail.sups[0].updated_by, "old");
+        assert_eq!(detail.sups[0].updated_at, "2020-01-02 00:00:00");
 
         drop(conn);
         cleanup(&dir);

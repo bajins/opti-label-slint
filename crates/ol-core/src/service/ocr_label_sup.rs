@@ -218,7 +218,14 @@ impl OcrLabelSupService {
                     if let Some(remark) = normalize_trimmed_text(&row.remark) {
                         changed.remark = Some(remark);
                     }
-                    repo.update(&changed, actor)?;
+                    // 对齐 JPA 脏检查：同编码且字段未变化时不写库，保留原更新审计列；
+                    // 计数仍按源口径把已存在行计为 updated。
+                    if changed.name != original.name
+                        || changed.enabled != original.enabled
+                        || changed.remark != original.remark
+                    {
+                        repo.update(&changed, actor)?;
+                    }
                     updated += 1;
                 } else {
                     let created = OcrLabelSup {
@@ -666,6 +673,43 @@ mod tests {
             "第2行: 供应商编码不能为空\n第3行: 供应商名称不能为空"
         );
         assert_eq!(count_suppliers(&pool), 0);
+
+        drop(service);
+        drop(pool);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn should_keep_supplier_audit_when_import_values_unchanged() {
+        let (dir, pool) = setup_database();
+        let service = OcrLabelSupService::new(pool.clone());
+        let existing = service
+            .save(&new_sup("SUP-1", "名称", true, Some("备注")), "alice")
+            .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            conn.execute(
+                "UPDATE ocr_label_sup SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
+                [existing.id],
+            )
+            .unwrap();
+        }
+
+        let rows = vec![import_row(2, "SUP-1", "名称", true, "")];
+        let summary = service.import_all(&rows, "bob").unwrap();
+        assert_eq!(
+            summary,
+            SupImportSummary {
+                inserted: 0,
+                updated: 1
+            }
+        );
+
+        let reloaded = service.find_by_id(existing.id).unwrap().unwrap();
+        assert_eq!(reloaded.name, "名称");
+        assert_eq!(reloaded.remark.as_deref(), Some("备注"));
+        assert_eq!(reloaded.updated_by, "alice");
+        assert_eq!(reloaded.updated_at, "2020-01-01 00:00:00");
 
         drop(service);
         drop(pool);
