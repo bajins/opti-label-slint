@@ -1168,9 +1168,11 @@ mod tests {
             );
             checked += 1;
         }
+        // 识别日志详情弹窗因正文需随窗口高度伸缩而使用自有弹窗框架（不再引用 FormDialogFrame），
+        // 其字段与两个关闭入口的 Tab 循环由 `pages::ocr_log` 的静态契约测试覆盖。
         assert!(
-            checked >= 16,
-            "expected at least 16 FormDialogFrame dialogs, found {checked}"
+            checked >= 15,
+            "expected at least 15 FormDialogFrame dialogs, found {checked}"
         );
     }
 

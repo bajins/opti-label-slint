@@ -1209,6 +1209,8 @@ impl OcrMatchPage {
                 .is_some_and(|path| !java_is_blank(path)),
         );
         global.set_loading(false);
+        // 回填代际递增：页面监听该属性并在二维码文本更新后全选，便于扫码枪连续覆盖。
+        global.set_qrcode_refill_seq(global.get_qrcode_refill_seq().wrapping_add(1));
     }
 
     /// 同步供应商选中项、可用状态与名称（下拉切换后调用）。
@@ -1382,6 +1384,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     global.set_meta_text(META_WAITING.into());
     global.set_ocr_text("".into());
     global.set_qrcode_text("".into());
+    global.set_qrcode_refill_seq(0);
     global.set_preview_image(Image::default());
     global.set_image_width(0);
     global.set_image_height(0);
@@ -2547,5 +2550,28 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "打印模块尚未接入");
         assert_eq!(META_WAITING, "等待识别");
+    }
+
+    #[test]
+    fn should_wire_qrcode_select_all_for_focus_submit_and_refill() {
+        let source = include_str!("../../ui/pages/ocr_match.slint");
+        // TextArea.select-all() 由 Task 3 提供；页面在入框（获得焦点后）、提交与回填后全选。
+        assert!(
+            source.contains("focus-changed(focused)"),
+            "二维码输入应在入框后全选"
+        );
+        assert!(
+            source.contains("qrcode-refill-mirror: OcrMatchState.qrcode-refill-seq"),
+            "识别回填代际应镜像到页面属性"
+        );
+        assert!(
+            source.contains("changed qrcode-refill-mirror"),
+            "识别回填应触发二维码全选"
+        );
+        let calls = source.matches("qr-area.select-all()").count();
+        assert!(
+            calls >= 3,
+            "二维码输入应在入框、提交与回填后各全选一次，实际 {calls} 处"
+        );
     }
 }

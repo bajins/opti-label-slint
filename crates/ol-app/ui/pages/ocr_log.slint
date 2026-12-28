@@ -1,13 +1,17 @@
 // 识别日志页：工具栏（删除/刷新 + 识别号匹配方式/状态筛选/查询）+ 只读分页表格。
 // 页面列表与筛选状态由 Rust 视图模型驱动：OcrLogState 承载表格数据与操作回调，
 // 双击行打开只读详情弹窗（OcrLogDetailDialog），右键无编辑/复制动作（日志只读）。
+// 视觉基线：全尺寸页 5px 内边距、40px 工具栏/26px 控件/14px 图标、紧凑 32px 行高；
+// 源 OcrLogView 的全部业务/审计列均可排序（服务端白名单覆盖全部列键）。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { Input } from "../widgets/input.slint";
+import { PageContainer } from "../widgets/page_container.slint";
 import { ComboItem } from "../widgets/types.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 识别日志分页表格全局状态：与 Rust PagedTableState 一一对应，另含工具栏筛选状态。
 export global OcrLogState {
@@ -82,139 +86,151 @@ export component OcrLogPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    PageContainer {
+        width: 100%;
+        height: 100%;
 
-        // 顶部工具栏：左侧删除/刷新，右侧识别号与状态筛选、查询。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: OcrLogState.can-delete;
-                clicked => {
-                    OcrLogState.delete-clicked();
+            // 顶部工具栏：左侧删除/刷新，右侧识别号与状态筛选、查询；40px 高、26px 控件。
+            HorizontalLayout {
+                height: Theme.toolbar-height;
+                spacing: Theme.spacing-8;
+                cross-axis-alignment: center;
+
+                Button {
+                    text: "删除";
+                    small: true;
+                    variant: 3;
+                    icon-glyph: FeatherIcons.trash;
+                    enabled: OcrLogState.can-delete;
+                    clicked => {
+                        OcrLogState.delete-clicked();
+                    }
+                }
+
+                Button {
+                    text: "刷新";
+                    small: true;
+                    variant: 2;
+                    icon-glyph: FeatherIcons.refresh_cw;
+                    clicked => {
+                        OcrLogState.refresh-clicked();
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+
+                Text {
+                    text: "识别号";
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                ComboBox {
+                    width: 96px;
+                    height: Theme.control-height-sm;
+                    items: OcrLogState.mode-options;
+                    selected-index <=> OcrLogState.mode-index;
+                    placeholder: "全部";
+                    label: "识别号匹配方式";
+                    selected(index) => {
+                        OcrLogState.mode-changed(index);
+                    }
+                }
+
+                Input {
+                    width: 180px;
+                    height: Theme.control-height-sm;
+                    font-size: Theme.font-small;
+                    text <=> OcrLogState.keyword;
+                    placeholder: "识别号";
+                    label: "识别号";
+                    enabled: OcrLogState.keyword-enabled;
+                    edited(text) => {
+                        OcrLogState.keyword-changed(text);
+                    }
+                    accepted => {
+                        OcrLogState.query-clicked();
+                    }
+                }
+
+                Text {
+                    text: "状态:";
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                ComboBox {
+                    width: 96px;
+                    height: Theme.control-height-sm;
+                    items: OcrLogState.status-options;
+                    selected-index <=> OcrLogState.status-index;
+                    placeholder: "全部";
+                    label: "状态筛选";
+                    selected(index) => {
+                        OcrLogState.status-changed(index);
+                    }
+                }
+
+                Button {
+                    text: "查询";
+                    small: true;
+                    variant: 2;
+                    icon-glyph: FeatherIcons.search;
+                    clicked => {
+                        OcrLogState.query-clicked();
+                    }
                 }
             }
 
-            Button {
-                text: "刷新";
-                small: true;
-                variant: 2;
-                clicked => {
-                    OcrLogState.refresh-clicked();
+            // 分页表格：紧凑行高 32px（源识别日志）、服务端分页、双击查看；日志只读，无右键编辑/复制。
+            PaginatedTableView {
+                vertical-stretch: 1;
+                row-height: Theme.table-row-height-compact;
+                columns: OcrLogState.columns;
+                rows: OcrLogState.rows;
+                total-elements: OcrLogState.total-elements;
+                page-index: OcrLogState.page-index;
+                page-size: OcrLogState.page-size;
+                total-pages: OcrLogState.total-pages;
+                selection-text: OcrLogState.selection-text;
+                select-all-state: OcrLogState.select-all-state;
+                sort-key: OcrLogState.sort-key;
+                sort-asc: OcrLogState.sort-asc;
+                loading: OcrLogState.loading;
+                allow-edit: false;
+                allow-copy: false;
+
+                select-row(id) => {
+                    OcrLogState.select-row(id);
                 }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-                background: transparent;
-            }
-
-            Text {
-                text: "识别号";
-                color: Theme.muted;
-                font-size: Theme.font-size-md;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-
-            ComboBox {
-                width: 96px;
-                items: OcrLogState.mode-options;
-                selected-index <=> OcrLogState.mode-index;
-                placeholder: "全部";
-                label: "识别号匹配方式";
-                selected(index) => {
-                    OcrLogState.mode-changed(index);
+                select-all => {
+                    OcrLogState.select-all();
                 }
-            }
-
-            Input {
-                width: 180px;
-                text <=> OcrLogState.keyword;
-                placeholder: "识别号";
-                label: "识别号";
-                enabled: OcrLogState.keyword-enabled;
-                edited(text) => {
-                    OcrLogState.keyword-changed(text);
+                sort-requested(key) => {
+                    OcrLogState.sort-requested(key);
                 }
-                accepted => {
-                    OcrLogState.query-clicked();
+                page-requested(page) => {
+                    OcrLogState.page-requested(page);
                 }
-            }
-
-            Text {
-                text: "状态:";
-                color: Theme.muted;
-                font-size: Theme.font-size-md;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-
-            ComboBox {
-                width: 96px;
-                items: OcrLogState.status-options;
-                selected-index <=> OcrLogState.status-index;
-                placeholder: "全部";
-                label: "状态筛选";
-                selected(index) => {
-                    OcrLogState.status-changed(index);
+                page-size-changed(size) => {
+                    OcrLogState.page-size-changed(size);
                 }
-            }
-
-            Button {
-                text: "查询";
-                small: true;
-                clicked => {
-                    OcrLogState.query-clicked();
+                jump-requested(text) => {
+                    OcrLogState.jump-requested(text);
                 }
-            }
-        }
-
-        // 分页表格：紧凑行高 32px（源识别日志）、服务端分页、双击查看；日志只读，无右键编辑/复制。
-        PaginatedTableView {
-            vertical-stretch: 1;
-            row-height: Theme.table-row-height-compact;
-            columns: OcrLogState.columns;
-            rows: OcrLogState.rows;
-            total-elements: OcrLogState.total-elements;
-            page-index: OcrLogState.page-index;
-            page-size: OcrLogState.page-size;
-            total-pages: OcrLogState.total-pages;
-            selection-text: OcrLogState.selection-text;
-            select-all-state: OcrLogState.select-all-state;
-            sort-key: OcrLogState.sort-key;
-            sort-asc: OcrLogState.sort-asc;
-            loading: OcrLogState.loading;
-            allow-edit: false;
-            allow-copy: false;
-
-            select-row(id) => {
-                OcrLogState.select-row(id);
-            }
-            select-all => {
-                OcrLogState.select-all();
-            }
-            sort-requested(key) => {
-                OcrLogState.sort-requested(key);
-            }
-            page-requested(page) => {
-                OcrLogState.page-requested(page);
-            }
-            page-size-changed(size) => {
-                OcrLogState.page-size-changed(size);
-            }
-            jump-requested(text) => {
-                OcrLogState.jump-requested(text);
-            }
-            row-view(id) => {
-                OcrLogState.row-view(id);
+                row-view(id) => {
+                    OcrLogState.row-view(id);
+                }
             }
         }
     }

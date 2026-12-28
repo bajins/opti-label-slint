@@ -181,6 +181,7 @@ fn table_cell(text: String, kind: CellKind) -> TableCell {
 ///
 /// 列顺序为字段编码、字段名称、启用、备注与四列审计；全部列可排序，排序键与仓储白名单
 /// 一致：`field_code/field_name/enabled/remark/created_by/created_at/updated_by/updated_at`。
+/// 最小宽取源 `TableUtils` 像素值（字符数 × 15 + 40；启用列 90、时间列 170、审计人列 110）。
 fn table_columns() -> Vec<TableColumn> {
     let text_column = |key: &str, title: &str, min_width: i32| TableColumn {
         key: key.into(),
@@ -201,14 +202,14 @@ fn table_columns() -> Vec<TableColumn> {
         sortable: true,
     };
     vec![
-        text_column("field_code", "字段编码", 8),
-        text_column("field_name", "字段名称", 8),
-        center_column("enabled", "启用", 2, CellKind::Enabled),
-        text_column("remark", "备注", 2),
-        center_column("created_by", "创建人", 3, CellKind::Text),
-        center_column("created_at", "创建时间", 3, CellKind::DateTime),
-        center_column("updated_by", "更新人", 3, CellKind::Text),
-        center_column("updated_at", "更新时间", 3, CellKind::DateTime),
+        text_column("field_code", "字段编码", 160),
+        text_column("field_name", "字段名称", 160),
+        center_column("enabled", "启用", 90, CellKind::Enabled),
+        text_column("remark", "备注", 70),
+        center_column("created_by", "创建人", 110, CellKind::Text),
+        center_column("created_at", "创建时间", 170, CellKind::DateTime),
+        center_column("updated_by", "更新人", 110, CellKind::Text),
+        center_column("updated_at", "更新时间", 170, CellKind::DateTime),
     ]
 }
 
@@ -1363,9 +1364,9 @@ mod tests {
         );
         assert!(columns.iter().all(|column| column.sortable));
         assert_eq!(columns.len(), 8);
-        assert_eq!(columns[0].min_width, 8);
-        assert_eq!(columns[1].min_width, 8);
-        assert_eq!(columns[2].min_width, 2);
+        // 最小宽取源 TableUtils 像素值：字符数 × 15 + 40；启用列 90、时间列 170、审计人列 110。
+        let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
+        assert_eq!(widths, [160, 160, 90, 70, 110, 170, 110, 170]);
         assert_eq!(columns[2].kind, CellKind::Enabled.index());
         assert_eq!(columns[2].align, CellAlign::Center.index());
         assert_eq!(columns[0].align, CellAlign::Left.index());

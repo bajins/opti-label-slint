@@ -173,7 +173,9 @@ fn table_cell(text: String, kind: CellKind) -> TableCell {
 /// 构建识别日志表格列定义（不含表格内置的勾选列）。
 ///
 /// 列顺序为识别号、图像路径、状态、OCR结果、二维码结果、匹配数据、打印时间与四列审计；
-/// 仅打印时间列可排序（排序键 `printed_at`，与仓储白名单一致），状态与审计列居中。
+/// 全部列可排序（对齐源 `OcrLogView` 的状态/审计 sortKey 与默认可排序业务列），排序键与
+/// 仓储白名单一致。最小宽取源 `TableUtils` 像素值（字符数 × 15 + 40；时间列 170、审计人列
+/// 110），状态与审计列居中。
 fn table_columns() -> Vec<TableColumn> {
     let text_column = |key: &str, title: &str, min_width: i32| TableColumn {
         key: key.into(),
@@ -182,30 +184,29 @@ fn table_columns() -> Vec<TableColumn> {
         stretch: 1,
         align: CellAlign::Left.index(),
         kind: CellKind::Text.index(),
-        sortable: false,
+        sortable: true,
     };
-    let center_column =
-        |key: &str, title: &str, min_width: i32, kind: CellKind, sortable: bool| TableColumn {
-            key: key.into(),
-            title: title.into(),
-            min_width,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: kind.index(),
-            sortable,
-        };
+    let center_column = |key: &str, title: &str, min_width: i32, kind: CellKind| TableColumn {
+        key: key.into(),
+        title: title.into(),
+        min_width,
+        stretch: 1,
+        align: CellAlign::Center.index(),
+        kind: kind.index(),
+        sortable: true,
+    };
     vec![
-        text_column("ocr_no", "识别号", 6),
-        text_column("image_path", "图像路径", 8),
-        center_column("status", "状态", 3, CellKind::Status, false),
-        text_column("ocr_result", "OCR结果", 6),
-        text_column("qrcode_result", "二维码结果", 6),
-        text_column("matched_data", "匹配数据", 6),
-        center_column("printed_at", "打印时间", 6, CellKind::DateTime, true),
-        center_column("created_by", "创建人", 3, CellKind::Text, false),
-        center_column("created_at", "创建时间", 3, CellKind::DateTime, false),
-        center_column("updated_by", "更新人", 3, CellKind::Text, false),
-        center_column("updated_at", "更新时间", 3, CellKind::DateTime, false),
+        text_column("ocr_no", "识别号", 130),
+        text_column("image_path", "图像路径", 160),
+        center_column("status", "状态", 85, CellKind::Status),
+        text_column("ocr_result", "OCR结果", 130),
+        text_column("qrcode_result", "二维码结果", 130),
+        text_column("matched_data", "匹配数据", 130),
+        center_column("printed_at", "打印时间", 170, CellKind::DateTime),
+        center_column("created_by", "创建人", 110, CellKind::Text),
+        center_column("created_at", "创建时间", 170, CellKind::DateTime),
+        center_column("updated_by", "更新人", 110, CellKind::Text),
+        center_column("updated_at", "更新时间", 170, CellKind::DateTime),
     ]
 }
 
@@ -1122,7 +1123,8 @@ mod tests {
         assert_eq!(status.title, "状态");
         assert_eq!(status.kind, CellKind::Status.index());
         assert_eq!(status.align, CellAlign::Center.index());
-        assert!(!status.sortable);
+        // 源 OcrLogView 状态列显式声明 sortKey，可排序。
+        assert!(status.sortable);
 
         let row = table_row(&sample_log(), false);
         assert_eq!(row.cells.row_count(), 11);
@@ -1134,6 +1136,63 @@ mod tests {
         failed.status = LogStatus::Failed;
         let failed_row = table_row(&failed, false);
         assert_eq!(failed_row.cells.row_data(2).unwrap().text.as_str(), "失败");
+    }
+
+    #[test]
+    fn should_mark_all_source_columns_sortable() {
+        let columns = table_columns();
+        let sortable: Vec<&str> = columns
+            .iter()
+            .filter(|column| column.sortable)
+            .map(|column| column.key.as_str())
+            .collect();
+        assert_eq!(sortable.len(), columns.len());
+        for key in [
+            "status",
+            "created_at",
+            "updated_at",
+            "created_by",
+            "updated_by",
+            "ocr_no",
+            "image_path",
+            "ocr_result",
+            "qrcode_result",
+            "matched_data",
+            "printed_at",
+        ] {
+            assert!(sortable.contains(&key), "列 {key} 应可排序");
+        }
+    }
+
+    #[test]
+    fn should_keep_ocr_log_detail_scroll_and_field_focus_cycle() {
+        let source = include_str!("../../ui/dialogs/ocr_log_detail_dialog.slint");
+        // 详情正文独立滚动、footer 固定可见，不再复用固定 360px 正文的通用表单框架。
+        assert!(source.contains("body := Flickable"));
+        assert!(!source.contains("FormDialogFrame"));
+        // Tab 焦点循环覆盖全部只读字段与两个关闭入口（P-51 修复）。
+        assert!(source.contains("capture-key-pressed(event)"));
+        assert!(source.contains("cycle-focus(event.text == Key.Backtab || event.modifiers.shift)"));
+        for name in [
+            "ocr-no-input",
+            "image-path-input",
+            "status-input",
+            "ocr-result-input",
+            "qrcode-result-input",
+            "matched-data-input",
+            "printed-at-input",
+            "audit-created-by-input",
+            "audit-created-at-input",
+            "audit-updated-by-input",
+            "audit-updated-at-input",
+            "close-button",
+            "close-x",
+        ] {
+            assert!(
+                source.contains(&format!("{name}.take-focus()")),
+                "焦点循环缺少 {name}"
+            );
+        }
     }
 
     #[test]
@@ -1198,20 +1257,40 @@ mod tests {
                 "updated_at",
             ]
         );
-        // 仅打印时间列可排序（与计划及仓储白名单一致）。
+        // 源 OcrLogView 全部业务列默认可排序（状态/审计列显式 sortKey，其余 PropertyValueFactory）；
+        // 仓储排序白名单已覆盖全部列键。
         let sortable: Vec<&str> = columns
             .iter()
             .filter(|column| column.sortable)
             .map(|column| column.key.as_str())
             .collect();
-        assert_eq!(sortable, ["printed_at"]);
+        assert_eq!(
+            sortable,
+            [
+                "ocr_no",
+                "image_path",
+                "status",
+                "ocr_result",
+                "qrcode_result",
+                "matched_data",
+                "printed_at",
+                "created_by",
+                "created_at",
+                "updated_by",
+                "updated_at",
+            ]
+        );
+        // 最小宽取源 TableUtils 像素值：字符数 × 15 + 40；时间列 170、审计人列 110。
+        let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
+        assert_eq!(
+            widths,
+            [130, 160, 85, 130, 130, 130, 170, 110, 170, 110, 170]
+        );
         assert_eq!(columns[6].kind, CellKind::DateTime.index());
         assert_eq!(columns[6].align, CellAlign::Center.index());
         assert_eq!(columns[8].kind, CellKind::DateTime.index());
         assert_eq!(columns[10].kind, CellKind::DateTime.index());
         assert_eq!(columns[0].align, CellAlign::Left.index());
-        assert_eq!(columns[1].min_width, 8);
-        assert_eq!(columns[2].min_width, 3);
 
         let item = sample_log();
         let row = table_row(&item, true);

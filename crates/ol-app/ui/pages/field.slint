@@ -1,10 +1,13 @@
 // 目标字段管理页：工具栏（新增/删除）+ 分页表格。
 // 页面列表与表单状态由 Rust 视图模型驱动：FieldPageState 承载表格数据与操作回调，
 // FieldFormState 承载目标字段表单弹窗的草稿、模式与错误列表，由 FieldFormDialog 渲染。
+// 视觉基线：全尺寸页 5px 内边距、40px 工具栏/26px 控件/14px 图标、常规 42px 表格行高。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { PageContainer } from "../widgets/page_container.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 目标字段分页表格全局状态：与 Rust PagedTableState 一一对应。
 export global FieldPageState {
@@ -109,80 +112,93 @@ export component FieldPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    PageContainer {
+        width: 100%;
+        height: 100%;
 
-        // 顶部工具栏：仅新增与批量删除。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                clicked => {
-                    FieldPageState.add-clicked();
+            // 顶部工具栏：仅新增与批量删除；40px 高、26px 控件、14px 图标。
+            HorizontalLayout {
+                height: Theme.toolbar-height;
+                spacing: Theme.spacing-8;
+                cross-axis-alignment: center;
+
+                Button {
+                    text: "新增";
+                    small: true;
+                    icon-glyph: FeatherIcons.plus;
+                    clicked => {
+                        FieldPageState.add-clicked();
+                    }
+                }
+
+                Button {
+                    text: "删除";
+                    small: true;
+                    variant: 3;
+                    icon-glyph: FeatherIcons.trash;
+                    enabled: FieldPageState.can-delete;
+                    clicked => {
+                        FieldPageState.delete-clicked();
+                    }
+                }
+
+                // 弹性空白：吸收工具栏剩余宽度，按钮保持 26px 自然宽度（源 Spacer）。
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
                 }
             }
 
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: FieldPageState.can-delete;
-                clicked => {
-                    FieldPageState.delete-clicked();
+            // 分页表格：常规 42px 行高、服务端分页、双击查看、右键编辑/复制。
+            PaginatedTableView {
+                vertical-stretch: 1;
+                row-height: Theme.table-row-height;
+                columns: FieldPageState.columns;
+                rows: FieldPageState.rows;
+                total-elements: FieldPageState.total-elements;
+                page-index: FieldPageState.page-index;
+                page-size: FieldPageState.page-size;
+                total-pages: FieldPageState.total-pages;
+                selection-text: FieldPageState.selection-text;
+                select-all-state: FieldPageState.select-all-state;
+                sort-key: FieldPageState.sort-key;
+                sort-asc: FieldPageState.sort-asc;
+                loading: FieldPageState.loading;
+                allow-edit: true;
+                allow-copy: true;
+                edit-label: "编辑";
+                copy-label: "复制";
+
+                select-row(id) => {
+                    FieldPageState.select-row(id);
                 }
-            }
-        }
-
-        // 分页表格：固定行高、服务端分页、双击查看、右键编辑/复制。
-        PaginatedTableView {
-            vertical-stretch: 1;
-            columns: FieldPageState.columns;
-            rows: FieldPageState.rows;
-            total-elements: FieldPageState.total-elements;
-            page-index: FieldPageState.page-index;
-            page-size: FieldPageState.page-size;
-            total-pages: FieldPageState.total-pages;
-            selection-text: FieldPageState.selection-text;
-            select-all-state: FieldPageState.select-all-state;
-            sort-key: FieldPageState.sort-key;
-            sort-asc: FieldPageState.sort-asc;
-            loading: FieldPageState.loading;
-            allow-edit: true;
-            allow-copy: true;
-            edit-label: "编辑";
-            copy-label: "复制";
-
-            select-row(id) => {
-                FieldPageState.select-row(id);
-            }
-            select-all => {
-                FieldPageState.select-all();
-            }
-            sort-requested(key) => {
-                FieldPageState.sort-requested(key);
-            }
-            page-requested(page) => {
-                FieldPageState.page-requested(page);
-            }
-            page-size-changed(size) => {
-                FieldPageState.page-size-changed(size);
-            }
-            jump-requested(text) => {
-                FieldPageState.jump-requested(text);
-            }
-            row-view(id) => {
-                FieldPageState.row-view(id);
-            }
-            row-edit(id) => {
-                FieldPageState.row-edit(id);
-            }
-            row-copy(id) => {
-                FieldPageState.row-copy(id);
+                select-all => {
+                    FieldPageState.select-all();
+                }
+                sort-requested(key) => {
+                    FieldPageState.sort-requested(key);
+                }
+                page-requested(page) => {
+                    FieldPageState.page-requested(page);
+                }
+                page-size-changed(size) => {
+                    FieldPageState.page-size-changed(size);
+                }
+                jump-requested(text) => {
+                    FieldPageState.jump-requested(text);
+                }
+                row-view(id) => {
+                    FieldPageState.row-view(id);
+                }
+                row-edit(id) => {
+                    FieldPageState.row-edit(id);
+                }
+                row-copy(id) => {
+                    FieldPageState.row-copy(id);
+                }
             }
         }
     }
