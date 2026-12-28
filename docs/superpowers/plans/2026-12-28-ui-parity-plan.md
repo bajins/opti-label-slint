@@ -333,6 +333,7 @@ git commit -m "feat(ui): align base layout and form controls"
 **Interfaces:**
 - `TableColumn` 改为：`key, title, min-width: int`（像素下限）、`stretch: int`（0 固定，>0 伸展权重）、`align, kind, sortable`。
 - `TableColumnSpec`（`src/table.rs`）同步增加 `stretch: u32`，`min_width` 文档改为像素下限；所有构造处补 `stretch`。
+- `MenuItem.icon` 语义为稳定图标 id（如 `edit`/`copy`/`copy-table`），Rust 只传 id；`PopupMenu` 在 Slint 侧映射到 Feather 字形（R11）。
 - `PaginatedTableView` 新增 `in property <int> row-height: Theme.table-row-height;`、`in property <bool> striped: true;`、`in-out property <int> current-row: -1;`、`callback row-activated(int);`。
 - 表头在纵向 Flickable 之外；表体 `content-x` 同步表头 `x`；纵向/横向滚动条可见。
 - 分页四键使用 `FeatherIcon` chevrons，26px；每键 `accessible-label`。
@@ -363,7 +364,7 @@ Expected: FAIL（字段不存在）。
 
 - [ ] **Step 4: 行状态/斑马纹/滚动条/分页图标**
 
-行背景：`current-row == index` → `Theme.table-row-selected`；`striped && index % 2 == 1` → `Theme.bg-subtle`；hover → `Theme.bg-subtle`。`TouchArea.clicked` 设置 `current-row` 并触发 `row-activated`。用自绘 `ScrollBar`（纵向/横向）绑定 Flickable 的 `content-y`/`content-x` 与视口比例。分页四键改 `IconButton`，标签“首页/上一页/下一页/末页”。
+行背景：`current-row == index` → `Theme.table-row-selected`；`striped && index % 2 == 1` → `Theme.bg-subtle`；hover → `Theme.bg-subtle`。`TouchArea.clicked` 设置 `current-row` 并触发 `row-activated`。用自绘 `ScrollBar`（纵向/横向）绑定 Flickable 的 `content-y`/`content-x` 与视口比例。分页四键改 `IconButton`，标签“首页/上一页/下一页/末页”。`PopupMenu` 增加 `menu-icon(id)` 映射（`edit`/`copy`/`copy-table` → Feather），Rust `ContextMenuState` 只传 id。
 
 - [ ] **Step 5: 用一个页面做视觉验证**
 
