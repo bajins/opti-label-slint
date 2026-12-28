@@ -117,10 +117,8 @@ export { RuleGenConfirmState, RuleGenResultRow }
 import { RuleGenQrInputState } from "dialogs/rulegen_qr_content_dialog.slint";
 export { RuleGenQrInputState }
 
-// 关闭行为选择弹窗：关闭行为未配置时询问用户。
+// 关闭行为选择弹窗：关闭行为未配置时询问用户（始终显示三项，托盘不可用时回退退出确认）。
 component CloseActionDialog inherits Rectangle {
-    // 系统托盘是否可用；不可用时隐藏「最小化到托盘」，避免窗口隐藏后无法恢复。
-    in property <bool> tray-available: false;
     // 选择「最小化到托盘」。
     callback hide-to-tray();
     // 选择「退出程序」。
@@ -492,7 +490,7 @@ export component AppWindow inherits Window {
     in-out property <bool> confirm-exit-visible: false;
     // 是否处于试用模式（登录页显示返回许可证激活页的箭头）。
     in-out property <bool> trial-mode: false;
-    // 系统托盘是否可用；不可用时关闭行为弹窗隐藏「最小化到托盘」选项。
+    // 系统托盘是否可用；关闭流程与登录后自动恢复监控据此回退（弹窗始终显示三项）。
     in-out property <bool> tray-available: false;
     // 启动错误页标题与内容。
     in-out property <string> startup-error-title: "启动失败";
@@ -547,6 +545,8 @@ export component AppWindow inherits Window {
     // 导航树键盘焦点行下标（-1 无焦点）。
     in-out property <int> shell-nav-focus: -1;
     in property <[SearchResult]> shell-search-results;
+    // 搜索关键字是否为空（Rust 按 Java trim 语义计算），供搜索弹窗选择空态文案。
+    in property <bool> shell-search-empty: true;
     in property <string> shell-app-name;
     in property <string> shell-version;
     in property <string> shell-homepage;
@@ -840,6 +840,7 @@ export component AppWindow inherits Window {
                 api-port: root.shell-api-port;
                 db-path: root.shell-db-path;
                 search-results: root.shell-search-results;
+                search-empty: root.shell-search-empty;
                 pref-dark: root.shell-theme-dark;
                 pref-accent: root.shell-theme-accent;
                 pref-scale-index: root.shell-theme-scale-index;
@@ -922,7 +923,6 @@ export component AppWindow inherits Window {
                 CloseActionDialog {
                     width: 100%;
                     height: 100%;
-                    tray-available: root.tray-available;
 
                     hide-to-tray => {
                         root.close-hide-to-tray();

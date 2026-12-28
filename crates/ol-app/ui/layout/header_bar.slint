@@ -46,6 +46,9 @@ component UserPopover inherits Rectangle {
     popover-scope := FocusScope {
         width: 100%;
         height: 100%;
+        // 点击弹层内容（用户名/时间/空白）不得把焦点从「退出登录」抢到本焦点域：
+        // 否则 Tab 圈闭时焦点在本域与退出登录之间跳动，会被误判为焦点外移并关闭弹层。
+        focus-on-click: false;
 
         // 焦点域只在弹层存在期间生效：Esc 关闭，Tab/Backtab 始终圈住在「退出登录」。
         key-pressed(event) => {
@@ -183,10 +186,11 @@ component UserPopover inherits Rectangle {
         }
     }
 
-    // 焦点镜像：焦点域（含子元素）是否持有焦点。
-    property <bool> focus-inside: popover-scope.has-focus;
+    // 焦点门控：弹层内唯一可聚焦元素是「退出登录」；镜像它的焦点状态即可判断焦点
+    // 是否仍在弹层内（FocusScope.has-focus 只反映自身是否聚焦，不包含子元素）。
+    property <bool> focus-inside: logout-focus.has-focus;
 
-    // 焦点离开弹层（点击顶栏窗口按钮等）时关闭；HeaderBar 据此不再把焦点抢回用户按钮。
+    // 焦点离开「退出登录」（点击顶栏窗口按钮等）时关闭；HeaderBar 据此不再把焦点抢回用户按钮。
     changed focus-inside => {
         if (!root.focus-inside) {
             root.focus-lost();

@@ -12,6 +12,7 @@ use std::time::Instant;
 use image::{ImageFormat, RgbaImage};
 use ol_core::audit;
 use ol_core::error::AppError;
+use ol_core::javacompat::str::java_trim;
 use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{CloseAction, Role, SYSTEM_ACTOR, User};
 use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
@@ -869,6 +870,7 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     window.set_shell_current_page(PageId::OcrMatch.index());
     window.set_shell_page_title(PageId::OcrMatch.title().into());
     window.set_shell_search_results(ModelRc::new(VecModel::from(Vec::new())));
+    window.set_shell_search_empty(true);
     // 诊断信息页在打开时读取的只读数据：日志目录、API 端口/状态与数据库路径。
     // HTTP 服务随登录前完成的服务装配启动；绑定失败时状态保持「未启动」并由日志暴露原因。
     let diagnostics = diagnostics_info(controller);
@@ -1210,6 +1212,16 @@ fn toggle_group(controller: &Rc<StartupController>, index: i32) {
     }
 }
 
+/// 搜索关键字是否为空：与源 Java 一致，按 `java_trim` 去除首尾空白后判断。
+///
+/// 形参 `query`：搜索框原始关键字。
+///
+/// 仅空白字符（空格、制表符、换行）视为空，用于选择「您的搜索结果将显示在此处」占位文案；
+/// 含任一可见字符时显示「没有匹配的页面」。
+fn search_query_is_empty(query: &str) -> bool {
+    java_trim(query).is_empty()
+}
+
 /// 按关键字刷新搜索结果（匹配标题、类名、关键词与拼音）。
 ///
 /// 形参 `controller`：启动流控制器；
@@ -1219,8 +1231,11 @@ fn refresh_search(controller: &Rc<StartupController>, query: &str) {
         return;
     };
     let role = controller.shell.borrow().role;
-    // 源搜索弹窗在空关键字时不返回结果，必须输入关键字后再选择。
-    let rows: Vec<SearchResult> = if query.trim().is_empty() {
+    // 源搜索弹窗在空关键字时不返回结果，必须输入关键字后再选择。空态文案由 Rust 提供：
+    // 仅空白关键字仍视为空，避免界面用未 trim 的 query 判断而与过滤结果不一致。
+    let empty = search_query_is_empty(query);
+    window.set_shell_search_empty(empty);
+    let rows: Vec<SearchResult> = if empty {
         Vec::new()
     } else {
         nav::search_items(role, query)
@@ -1414,6 +1429,7 @@ fn reset_shell_properties(window: &AppWindow) {
     window.set_shell_nav_rows(ModelRc::new(VecModel::from(Vec::new())));
     window.set_shell_nav_focus(-1);
     window.set_shell_search_results(ModelRc::new(VecModel::from(Vec::new())));
+    window.set_shell_search_empty(true);
     window.set_shell_countdown_visible(false);
 }
 
@@ -1515,7 +1531,7 @@ mod tests {
     use super::{
         AppDialogVisibility, DiagnosticsInfo, ShellState, WATCH_AUTO_START_FAILED_TITLE,
         cached_page, page_snapshot_rect, plan_auto_start, reset_dialog_state, reset_session,
-        with_page,
+        search_query_is_empty, with_page,
     };
 
     #[test]
@@ -1534,16 +1550,47 @@ mod tests {
     }
 
     #[test]
-    fn should_trap_user_popover_focus_only_when_open() {
-        let header = include_str!("../ui/layout/header_bar.slint");
+    fn should_gate_user_popover_on_logout_focus() {
+        let header = include_str!("../ui/layout/header_bar.slint").replace("\r\n", "\n");
         // 弹层只在打开时实例化：隐藏时不产生任何焦点停靠点。
         assert!(header.contains("if root.user-popover-visible : UserPopover"));
-        // 弹层打开时聚焦退出登录，Tab/Backtab 圈闭，Esc 关闭，关闭后把焦点归还用户按钮。
+        // 焦点门控必须镜像唯一的可聚焦子元素「退出登录」，而不是 FocusScope 自身。
+        // FocusScope.has-focus 只表示自身聚焦：初始焦点在 logout-focus 时若用
+        // popover-scope.has-focus，会一直为 false（焦点外移关闭永远不生效）。
+        assert!(header.contains("property <bool> focus-inside: logout-focus.has-focus;"));
+        assert!(
+            !header.contains("popover-scope.has-focus"),
+            "不得用 FocusScope 自身焦点状态判断焦点是否仍在弹层内"
+        );
+        // 点击用户名/时间等内容不得把焦点从「退出登录」抢到 FocusScope，否则 Tab 圈闭
+        // 时焦点在两者之间跳动，会被误判为焦点外移并关闭弹层。
+        assert!(header.contains("focus-on-click: false;"));
+        // 仅当「退出登录」失焦时才通知外部收起弹层。
+        assert!(header.contains(
+            "changed focus-inside => {\n        if (!root.focus-inside) {\n            root.focus-lost();"
+        ));
+        // 打开即聚焦「退出登录」；Tab/Backtab 只把焦点圈回「退出登录」，不关闭弹层。
         assert!(header.contains("init => {\n        logout-focus.focus();"));
-        assert!(header.contains("if event.text == Key.Tab || event.text == Key.Backtab"));
-        assert!(header.contains("user-focus.focus();"));
-        // 旧实现中常驻的 0x0 退出焦点停靠点必须已移除。
+        assert!(header.contains(
+            "if event.text == Key.Tab || event.text == Key.Backtab {\n                logout-focus.focus();"
+        ));
+        // 关闭后把焦点归还用户按钮。
+        assert!(header.contains(
+            "changed user-popover-visible => {\n        if (!root.user-popover-visible) {\n            user-focus.focus();"
+        ));
+        // 旧常驻 0x0 退出焦点停靠点必须已移除。
         assert!(!header.contains("\n    logout-focus := FocusScope {"));
+    }
+
+    #[test]
+    fn should_treat_whitespace_only_search_as_empty() {
+        // 与 Rust 过滤逻辑一致：仅空白（空格/制表符/换行）按空关键字处理，显示占位文案；
+        // 含可见字符的关键字显示「没有匹配的页面」。
+        assert!(search_query_is_empty(""));
+        assert!(search_query_is_empty("   "));
+        assert!(search_query_is_empty("\t\n "));
+        assert!(!search_query_is_empty("识别"));
+        assert!(!search_query_is_empty(" 识别 "));
     }
 
     #[test]
@@ -1852,10 +1899,17 @@ mod tests {
     fn should_align_search_dialog_empty_state_and_navigation() {
         // Slint 源文件使用 CRLF；归一化后按多行片段核对。
         let shell = include_str!("../ui/pages/shell.slint").replace("\r\n", "\n");
-        // 空关键字显示源占位文案，非空无匹配显示「没有匹配的页面」；旧文案必须移除。
-        assert!(shell.contains("您的搜索结果将显示在此处"));
-        assert!(shell.contains("没有匹配的页面"));
+        // 空关键字显示源占位文案，非空无匹配显示「没有匹配的页面」；空态由 Rust 提供的
+        // empty-query 决定（与 Java trim 过滤一致），界面不得直接用未 trim 的 query 判断。
+        assert!(shell.contains(
+            "text: root.empty-query ? \"您的搜索结果将显示在此处\" : \"没有匹配的页面\";"
+        ));
+        assert!(shell.contains("empty-query: root.search-empty;"));
+        assert!(!shell.contains("root.query == \"\""));
         assert!(!shell.contains("未找到匹配页面"));
+        // AppWindow 暴露 Rust 计算的空态布尔值。
+        assert!(include_str!("../ui/app.slint").contains("shell-search-empty: true;"));
+        assert!(include_str!("../ui/app.slint").contains("search-empty: root.shell-search-empty;"));
         // 结果行尾部显示回车图标（Material keyboard_return），提示双击/Enter 打开。
         assert!(shell.contains("glyph: MaterialIcons.keyboard_return;"));
         // 单击只选中并把焦点移入结果列表；双击才导航。
@@ -1888,10 +1942,17 @@ mod tests {
             "主题弹窗不应再有 footer 关闭按钮"
         );
         assert!(theme.contains("label: \"关闭\""));
-        // 3 列视觉网格：两行各 3 格，最后一行强调色 + 跨 2 列的缩放控件。
+        // 3 列视觉网格：3 行卡片 + 第 4 行缩放跨 3 列；colspan 必须是 GridLayout 的直接
+        // 子元素（放在 Row 内不生效）。
         assert!(theme.contains("GridLayout {"));
         assert_eq!(theme.matches("GridLayout {").count(), 1);
-        assert!(theme.contains("colspan: 2;"));
+        assert!(theme.contains("row: 3;"));
+        assert!(theme.contains("colspan: 3;"));
+        assert!(!theme.contains("colspan: 2;"));
+        assert!(!theme.contains("Row {"));
+        // 焦点环外扩 4px，与激活态描边之间留白，便于区分（组件定义位于 ThemeDialog 之前）。
+        assert!(shell.contains("x: -Theme.spacing-4;"));
+        assert!(shell.contains("width: parent.width + Theme.spacing-4 * 2;"));
         // 浅/深与色块均可聚焦、方向键移动、Enter/Space 应用；色块按编号区分无障碍名称。
         assert!(shell.contains("accessible-role: radio-button;"));
         assert!(shell.contains("accessible-label: \"强调色 \" + root.index;"));
@@ -1945,6 +2006,10 @@ mod tests {
         assert!(app.contains("cancel-button := Button"));
         assert!(app.contains("// Tab/Backtab 在三个按钮间循环，焦点不逃逸到标题栏/页面（I3）。"));
         assert!(app.contains("// 取消按钮为默认按钮：弹窗出现时获得初始焦点，Enter 触发取消。"));
+        // 关闭行为弹窗始终显示三项；托盘可用性只参与关闭判定与 I13 回退，不再作为
+        // 弹窗参数（旧 tray-available 属性/实参已移除）。
+        assert!(!app.contains("in property <bool> tray-available"));
+        assert!(!app.contains("tray-available: root.tray-available;"));
         // 退出确认弹窗：Tab 圈闭，危险按钮在左、取消在右，Enter/Esc 仍为取消。
         assert!(app.contains(
             "// 捕获阶段拦截 Tab/Backtab：在「退出」「取消」之间循环，焦点不逃逸（I3）；"

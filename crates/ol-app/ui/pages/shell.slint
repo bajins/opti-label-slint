@@ -67,6 +67,9 @@ component SearchDialog inherits Rectangle {
     in-out property <int> selected: 0;
     // 搜索关键字。
     in-out property <string> query;
+    // 关键字是否为空（按 Java trim 语义，由 Rust 计算）：空关键字显示源占位文案，
+    // 非空无匹配显示「没有匹配的页面」。
+    in property <bool> empty-query: true;
     // 关键字变化。
     callback query-changed(string);
     // 打开指定页面。
@@ -352,7 +355,7 @@ component SearchDialog inherits Rectangle {
                     if root.results.length == 0 : Text {
                         width: 100%;
                         height: 100%;
-                        text: root.query == "" ? "您的搜索结果将显示在此处" : "没有匹配的页面";
+                        text: root.empty-query ? "您的搜索结果将显示在此处" : "没有匹配的页面";
                         color: Theme.muted;
                         font-size: Theme.font-title-4;
                         horizontal-alignment: center;
@@ -475,11 +478,13 @@ component ThemeOption inherits Rectangle {
         }
     }
 
-    // 焦点环：Tab/方向键到达时显示；卡片本就带描边，焦点环用强调色内描边。
+    // 焦点环：外扩 4px 的强调色描边，与激活态（卡片自身描边）之间留白，二者可区分。
     if option-scope.has-focus : Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: parent.border-radius;
+        x: -Theme.spacing-4;
+        y: -Theme.spacing-4;
+        width: parent.width + Theme.spacing-4 * 2;
+        height: parent.height + Theme.spacing-4 * 2;
+        border-radius: parent.border-radius + Theme.spacing-4;
         background: transparent;
         border-width: Theme.focus-ring-width;
         border-color: Theme.accent-emphasis;
@@ -568,11 +573,13 @@ component AccentSwatch inherits Rectangle {
         }
     }
 
-    // 焦点环：Tab/方向键到达时显示。
+    // 焦点环：外扩 4px 的强调色描边，与激活态色块边框区分。
     if swatch-scope.has-focus : Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: parent.border-radius;
+        x: -Theme.spacing-4;
+        y: -Theme.spacing-4;
+        width: parent.width + Theme.spacing-4 * 2;
+        height: parent.height + Theme.spacing-4 * 2;
+        border-radius: parent.border-radius + Theme.spacing-4;
         background: transparent;
         border-width: Theme.focus-ring-width;
         border-color: Theme.accent-emphasis;
@@ -827,133 +834,143 @@ component ThemeDialog inherits Rectangle {
                     }
                 }
 
-                // 3 列视觉网格：浅/深 2 卡 + 5 个强调色块；最后一行余下两列放界面缩放。
-                // GridLayout 在纵向布局中需显式占满可用宽度，三列按卡片拉伸均分。
+                // 3 列视觉网格：浅/深 2 卡 + 5 个强调色块（3 行）；第 4 行缩放跨 3 列。
+                // GridLayout 在纵向布局中需显式占满可用宽度，列按卡片固定宽度均分。
                 GridLayout {
                     horizontal-stretch: 1;
                     spacing: Theme.spacing-10;
 
-                    Row {
-                        light-option := ThemeOption {
+                    light-option := ThemeOption {
+                        row: 0;
+                        col: 0;
                         tile-width: root.tile-width;
-                            title: "浅色";
-                            active: !root.dark;
-                            clicked => {
-                                root.dark = false;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
-                        }
-
-                        dark-option := ThemeOption {
-                        tile-width: root.tile-width;
-                            title: "深色";
-                            active: root.dark;
-                            clicked => {
-                                root.dark = true;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
-                        }
-
-                        accent-option-0 := AccentSwatch {
-                        tile-width: root.tile-width;
-                            index: 1;
-                            name: "蓝色";
-                            swatch: #0969da;
-                            active: root.accent == 0;
-                            clicked => {
-                                root.accent = 0;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
+                        title: "浅色";
+                        active: !root.dark;
+                        clicked => {
+                            root.dark = false;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
 
-                    Row {
-                        accent-option-1 := AccentSwatch {
+                    dark-option := ThemeOption {
+                        row: 0;
+                        col: 1;
                         tile-width: root.tile-width;
-                            index: 2;
-                            name: "紫色";
-                            swatch: #8250df;
-                            active: root.accent == 1;
-                            clicked => {
-                                root.accent = 1;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
-                        }
-
-                        accent-option-2 := AccentSwatch {
-                        tile-width: root.tile-width;
-                            index: 3;
-                            name: "绿色";
-                            swatch: #1a7f37;
-                            active: root.accent == 2;
-                            clicked => {
-                                root.accent = 2;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
-                        }
-
-                        accent-option-3 := AccentSwatch {
-                        tile-width: root.tile-width;
-                            index: 4;
-                            name: "橙色";
-                            swatch: #bc4c00;
-                            active: root.accent == 3;
-                            clicked => {
-                                root.accent = 3;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
+                        title: "深色";
+                        active: root.dark;
+                        clicked => {
+                            root.dark = true;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
                         }
                     }
 
-                    Row {
-                        accent-option-4 := AccentSwatch {
+                    accent-option-0 := AccentSwatch {
+                        row: 0;
+                        col: 2;
                         tile-width: root.tile-width;
-                            index: 5;
-                            name: "红色";
-                            swatch: #cf222e;
-                            active: root.accent == 4;
-                            clicked => {
-                                root.accent = 4;
-                                root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
-                            }
+                        index: 1;
+                        name: "蓝色";
+                        swatch: #0969da;
+                        active: root.accent == 0;
+                        clicked => {
+                            root.accent = 0;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+
+                    accent-option-1 := AccentSwatch {
+                        row: 1;
+                        col: 0;
+                        tile-width: root.tile-width;
+                        index: 2;
+                        name: "紫色";
+                        swatch: #8250df;
+                        active: root.accent == 1;
+                        clicked => {
+                            root.accent = 1;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+
+                    accent-option-2 := AccentSwatch {
+                        row: 1;
+                        col: 1;
+                        tile-width: root.tile-width;
+                        index: 3;
+                        name: "绿色";
+                        swatch: #1a7f37;
+                        active: root.accent == 2;
+                        clicked => {
+                            root.accent = 2;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+
+                    accent-option-3 := AccentSwatch {
+                        row: 1;
+                        col: 2;
+                        tile-width: root.tile-width;
+                        index: 4;
+                        name: "橙色";
+                        swatch: #bc4c00;
+                        active: root.accent == 3;
+                        clicked => {
+                            root.accent = 3;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+
+                    accent-option-4 := AccentSwatch {
+                        row: 2;
+                        col: 0;
+                        tile-width: root.tile-width;
+                        index: 5;
+                        name: "红色";
+                        swatch: #cf222e;
+                        active: root.accent == 4;
+                        clicked => {
+                            root.accent = 4;
+                            root.apply(root.dark, root.accent, root.scale-percents[root.scale-index]);
+                        }
+                    }
+
+                    // 界面缩放：独占第 4 行并跨 3 列。
+                    HorizontalLayout {
+                        row: 3;
+                        col: 0;
+                        colspan: 3;
+                        spacing: Theme.spacing-10;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "界面缩放";
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            width: 80px;
+                            vertical-alignment: center;
+                            accessible-role: none;
                         }
 
-                        // 界面缩放：占最后一行余下两列。
-                        HorizontalLayout {
-                            colspan: 2;
-                            spacing: Theme.spacing-10;
-                            cross-axis-alignment: center;
-
-                            Text {
-                                text: "界面缩放";
-                                color: Theme.muted;
-                                font-size: Theme.font-small;
-                                width: 80px;
-                                vertical-alignment: center;
-                                accessible-role: none;
-                            }
-
-                            scale-combo := ComboBox {
-                                horizontal-stretch: 1;
-                                items: [
-                                    { label: "50%", value: "50" },
-                                    { label: "75%", value: "75" },
-                                    { label: "80%", value: "80" },
-                                    { label: "90%", value: "90" },
-                                    { label: "100%", value: "100" },
-                                    { label: "110%", value: "110" },
-                                    { label: "125%", value: "125" },
-                                    { label: "150%", value: "150" },
-                                    { label: "175%", value: "175" },
-                                    { label: "200%", value: "200" }
-                                ];
-                                selected-index: root.scale-index;
-                                label: "界面缩放";
-                                selected(index) => {
-                                    if index >= 0 && index < root.scale-percents.length {
-                                        root.scale-index = index;
-                                        root.apply(root.dark, root.accent, root.scale-percents[index]);
-                                    }
+                        scale-combo := ComboBox {
+                            horizontal-stretch: 1;
+                            items: [
+                                { label: "50%", value: "50" },
+                                { label: "75%", value: "75" },
+                                { label: "80%", value: "80" },
+                                { label: "90%", value: "90" },
+                                { label: "100%", value: "100" },
+                                { label: "110%", value: "110" },
+                                { label: "125%", value: "125" },
+                                { label: "150%", value: "150" },
+                                { label: "175%", value: "175" },
+                                { label: "200%", value: "200" }
+                            ];
+                            selected-index: root.scale-index;
+                            label: "界面缩放";
+                            selected(index) => {
+                                if index >= 0 && index < root.scale-percents.length {
+                                    root.scale-index = index;
+                                    root.apply(root.dark, root.accent, root.scale-percents[index]);
                                 }
                             }
                         }
@@ -1223,6 +1240,8 @@ export component Shell inherits Rectangle {
     in property <string> db-path;
     // 搜索结果。
     in property <[SearchResult]> search-results;
+    // 搜索关键字是否为空（Rust 按 Java trim 语义计算），用于空态文案。
+    in property <bool> search-empty: true;
     // 当前生效的主题偏好（用于打开弹窗时回填草稿）。
     in property <bool> pref-dark: false;
     // 当前生效的强调色下标。
@@ -1594,6 +1613,7 @@ export component Shell inherits Rectangle {
         if root.search-visible : SearchDialog {
             results: root.search-results;
             query <=> root.search-query;
+            empty-query: root.search-empty;
 
             query-changed(text) => {
                 root.search-query-changed(text);
