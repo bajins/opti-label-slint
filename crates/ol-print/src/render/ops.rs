@@ -972,7 +972,12 @@ fn emit_barcode(
     let height_pt = barcode_dimension(model.code_height, model.height, context);
     if format.is_matrix() {
         // 矩阵码按 qrErrorLevel 编码后裁剪白边并按整数倍率放大；源矩阵路径不消费旋转与码文字。
-        let matrix = match encode_matrix(format, text, model.qr_error_level.as_deref()) {
+        let matrix = match encode_matrix(
+            format,
+            text,
+            model.qr_error_level.as_deref(),
+            context.panel.char_set.as_deref(),
+        ) {
             Ok(matrix) => matrix,
             Err(error) => {
                 warn!("矩阵码编码失败，跳过绘制：{error}");

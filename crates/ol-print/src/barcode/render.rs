@@ -493,7 +493,7 @@ pub fn render_barcode(
     let rotation = normalize_rotation(rotate);
     let barcode_format = BarcodeFormat::from_name(format).unwrap_or(BarcodeFormat::Code128);
     if barcode_format.is_matrix() {
-        let matrix = encode_matrix(barcode_format, code_text, None)?;
+        let matrix = encode_matrix(barcode_format, code_text, None, None)?;
         let Some(mut image) = render_matrix_image(&matrix, width as f32, height as f32)? else {
             return Ok(None);
         };

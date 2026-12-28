@@ -317,31 +317,50 @@ fn rxing_matrix_format(format: BarcodeFormat) -> Result<rxing::BarcodeFormat, Ap
     }
 }
 
+/// 归一化模板字符集名到 rxing 可识别的名称（对齐 Java ZXing `CharacterSetECI` 别名）。
+///
+/// 形参 `charset`：模板 `charSet` 或默认值。
+///
+/// 统一小写；`GBK`/`GB2312`/`EUC_CN` 在 Java ZXing 中共享 `GB18030` 枚举，rxing 未收录
+/// 这些别名，故映射为 `gb18030`；`SJIS` 映射为 `shift_jis`，`ISO88591` 映射为 `iso-8859-1`。
+fn normalize_charset(charset: &str) -> String {
+    let lower = charset.to_lowercase();
+    match lower.as_str() {
+        "gbk" | "gb2312" | "euc_cn" | "euc-cn" => "gb18030".to_owned(),
+        "sjis" | "shift-jis" => "shift_jis".to_owned(),
+        "iso88591" => "iso-8859-1".to_owned(),
+        _ => lower,
+    }
+}
+
 /// 编码矩阵码为位矩阵。
 ///
 /// 形参 `format`：矩阵码（QR/DataMatrix/Aztec/PDF417）；
 /// 形参 `text`：编码内容；
-/// 形参 `ecc`：QR 纠错等级（H/L/M，其余默认 Q）；其他矩阵码忽略。
+/// 形参 `ecc`：QR 纠错等级（H/L/M，其余默认 Q）；其他矩阵码忽略；
+/// 形参 `char_set`：模板面板字符集（`None` 按源 Graphics 分支使用 `UTF-8`，统一转小写）。
 ///
-/// QR 固定 `CHARACTER_SET=UTF-8`、`MARGIN=1`；其他矩阵码使用 rxing 默认提示。
+/// 所有矩阵码均设置 `CHARACTER_SET` 与 `MARGIN=1`；仅 QR 设置纠错等级。
 /// 返回的位矩阵包含编码库默认静区，渲染层再裁剪有效包围盒。
 pub fn encode_matrix(
     format: BarcodeFormat,
     text: &str,
     ecc: Option<&str>,
+    char_set: Option<&str>,
 ) -> Result<BitMatrix, AppError> {
     require_content("矩阵码", text)?;
     let rxing_format = rxing_matrix_format(format)?;
     let (width, height) = (0, 0);
-    let hints = if matches!(format, BarcodeFormat::QrCode) {
-        rxing::EncodeHints {
-            CharacterSet: Some("UTF-8".to_owned()),
-            Margin: Some("1".to_owned()),
-            ErrorCorrection: Some(qr_error_correction(ecc).to_owned()),
-            ..rxing::EncodeHints::default()
-        }
-    } else {
-        rxing::EncodeHints::default()
+    let charset = normalize_charset(char_set.unwrap_or("UTF-8"));
+    let hints = rxing::EncodeHints {
+        CharacterSet: Some(charset),
+        Margin: Some("1".to_owned()),
+        ErrorCorrection: if matches!(format, BarcodeFormat::QrCode) {
+            Some(qr_error_correction(ecc).to_owned())
+        } else {
+            None
+        },
+        ..rxing::EncodeHints::default()
     };
     let writer = rxing::MultiFormatWriter;
     let matrix = writer
@@ -542,7 +561,10 @@ mod tests {
             BarcodeFormat::Ean13,
             BarcodeFormat::Postnet,
         ] {
-            assert!(encode_matrix(format, "HELLO", None).is_err(), "{format:?}");
+            assert!(
+                encode_matrix(format, "HELLO", None, None).is_err(),
+                "{format:?}"
+            );
         }
     }
 
@@ -553,6 +575,7 @@ mod tests {
                 BarcodeFormat::QrCode,
                 "HELLO",
                 if ecc.is_empty() { None } else { Some(ecc) },
+                None,
             )
             .expect("QR 编码");
             // MARGIN=1：位矩阵边长为内容模块数 + 2。
@@ -564,8 +587,8 @@ mod tests {
             );
             assert_eq!(matrix.width() % 2, 1, "QR 含两侧各 1 模块静区后仍为奇数");
         }
-        let low = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("L")).expect("L");
-        let high = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("H")).expect("H");
+        let low = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("L"), None).expect("L");
+        let high = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("H"), None).expect("H");
         let low_bits: Vec<bool> = (0..low.height())
             .flat_map(|y| (0..low.width()).map(move |x| (x, y)))
             .map(|(x, y)| low.get(x, y))
@@ -579,9 +602,9 @@ mod tests {
 
     #[test]
     fn should_default_qr_ecc_to_q() {
-        let default = encode_matrix(BarcodeFormat::QrCode, "HELLO", None).expect("默认");
-        let q = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("Q")).expect("Q");
-        let unknown = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("h")).expect("未知");
+        let default = encode_matrix(BarcodeFormat::QrCode, "HELLO", None, None).expect("默认");
+        let q = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("Q"), None).expect("Q");
+        let unknown = encode_matrix(BarcodeFormat::QrCode, "HELLO", Some("h"), None).expect("未知");
         let bits = |matrix: &BitMatrix| -> Vec<bool> {
             (0..matrix.height())
                 .flat_map(|y| (0..matrix.width()).map(move |x| (x, y)))
@@ -594,8 +617,29 @@ mod tests {
 
     #[test]
     fn should_encode_utf8_qr() {
-        let matrix = encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M")).expect("QR");
+        let matrix = encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M"), None).expect("QR");
         assert!(matrix.width() >= 21);
+    }
+
+    #[test]
+    fn should_use_template_charset_for_matrix_codes() {
+        let bits = |matrix: &BitMatrix| -> Vec<bool> {
+            (0..matrix.height())
+                .flat_map(|y| (0..matrix.width()).map(move |x| (x, y)))
+                .map(|(x, y)| matrix.get(x, y))
+                .collect()
+        };
+        let default =
+            encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M"), None).expect("默认字符集");
+        let upper = encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M"), Some("UTF-8"))
+            .expect("显式 UTF-8");
+        let lower = encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M"), Some("utf-8"))
+            .expect("小写 UTF-8");
+        assert_eq!(bits(&default), bits(&upper), "缺省应等同 UTF-8");
+        assert_eq!(bits(&upper), bits(&lower), "字符集名应大小写不敏感");
+        let gbk =
+            encode_matrix(BarcodeFormat::QrCode, "标签测试", Some("M"), Some("GBK")).expect("GBK");
+        assert_ne!(bits(&upper), bits(&gbk), "非 UTF-8 字符集应改变编码字节");
     }
 
     #[test]
@@ -605,7 +649,7 @@ mod tests {
             BarcodeFormat::Aztec,
             BarcodeFormat::Pdf417,
         ] {
-            let matrix = encode_matrix(format, "HELLO", None).expect("矩阵码编码");
+            let matrix = encode_matrix(format, "HELLO", None, None).expect("矩阵码编码");
             assert!(matrix.width() > 0 && matrix.height() > 0, "{format:?}");
         }
     }
@@ -627,7 +671,7 @@ mod tests {
             BarcodeFormat::Aztec,
             BarcodeFormat::Pdf417,
         ] {
-            assert!(encode_matrix(format, "", None).is_err(), "{format:?}");
+            assert!(encode_matrix(format, "", None, None).is_err(), "{format:?}");
         }
     }
 
