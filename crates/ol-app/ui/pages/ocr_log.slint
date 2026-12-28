@@ -177,9 +177,10 @@ export component OcrLogPage inherits Rectangle {
             }
         }
 
-        // 分页表格：固定行高、服务端分页、双击查看；日志只读，无右键编辑/复制。
+        // 分页表格：紧凑行高 32px（源识别日志）、服务端分页、双击查看；日志只读，无右键编辑/复制。
         PaginatedTableView {
             vertical-stretch: 1;
+            row-height: Theme.table-row-height-compact;
             columns: OcrLogState.columns;
             rows: OcrLogState.rows;
             total-elements: OcrLogState.total-elements;

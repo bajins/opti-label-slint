@@ -75,16 +75,21 @@ impl CellKind {
     }
 }
 
-/// 表格列定义：排序键、标题、最小宽度权重、对齐、单元格类型与是否可排序。
+/// 表格列定义：排序键、标题、最小像素宽度与伸展权重、对齐、单元格类型与是否可排序。
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "对齐设计契约的列定义，供后续阶段使用")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "对齐设计契约的列定义，供后续阶段使用")
+)]
 pub struct TableColumnSpec {
     /// 排序键（由各仓储白名单解释）。
     pub key: String,
     /// 列头展示标题。
     pub title: String,
-    /// 最小宽度权重（同时作为列宽比例平铺的权重）。
+    /// 列宽像素下限；视口不足时按该宽度横向滚动，不再压缩。
     pub min_width: u32,
+    /// 伸展权重：0 表示固定宽度，大于 0 时按权重分配视口剩余宽度。
+    pub stretch: u32,
     /// 单元格水平对齐方式。
     pub align: CellAlign,
     /// 单元格渲染类型。
@@ -402,6 +407,14 @@ impl RowMenuAction {
             RowMenuAction::Copy => 1,
         }
     }
+
+    /// 返回菜单项的稳定图标 id；由 Slint 侧映射为 Feather 字形，Rust 不写字体码点。
+    fn icon_id(self) -> &'static str {
+        match self {
+            RowMenuAction::Edit => "edit",
+            RowMenuAction::Copy => "copy",
+        }
+    }
 }
 
 /// 菜单激活结果：动作、目标行主键与触发激活的拥有者实例编号。
@@ -453,6 +466,8 @@ struct RowMenuSnapshot {
     open: bool,
     /// 菜单项列表。
     items: Vec<MenuItem>,
+    /// 与菜单项同下标的稳定图标 id。
+    icons: Vec<&'static str>,
     /// 当前选中项下标。
     selected: Option<usize>,
     /// 打开位置横坐标。
@@ -585,6 +600,7 @@ impl RowMenuModel {
         RowMenuSnapshot {
             open: self.state.open,
             items: self.state.items.clone(),
+            icons: self.actions.iter().map(|action| action.icon_id()).collect(),
             selected: self.state.selected,
             x: self.state.x,
             y: self.state.y,
@@ -621,11 +637,12 @@ fn sync_menu_state(window: &AppWindow, snapshot: &RowMenuSnapshot) {
     let items: Vec<SlintMenuItem> = snapshot
         .items
         .iter()
-        .map(|item| SlintMenuItem {
+        .enumerate()
+        .map(|(index, item)| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
-            // 菜单图标为稳定 id，由 Slint 侧映射为字形（Task 4 填充）；Rust 不写字体码点。
-            icon: "".into(),
+            // 菜单图标为稳定 id，由 Slint 侧映射为字形；Rust 不写字体码点。
+            icon: snapshot.icons.get(index).copied().unwrap_or("").into(),
         })
         .collect();
     // 先写入菜单项、选中态与归属，最后切换可见性，避免浮层闪现旧内容。
@@ -822,8 +839,9 @@ pub fn bind_menu(window: Weak<AppWindow>) {
 mod tests {
     use super::{
         CellAlign, CellKind, PagedTableState, RowMenuAction, RowMenuActivation, RowMenuModel,
-        RowMenuRequest, SelectionState, format_enabled,
+        RowMenuRequest, SelectionState, TableColumnSpec, format_enabled,
     };
+    use crate::app::TableColumn;
     use ol_core::paging::{DEFAULT_PAGE_SIZE, PageQuery, SortSpec};
 
     fn sort_spec(key: &str, ascending: bool) -> SortSpec {
@@ -831,6 +849,33 @@ mod tests {
             key: key.to_owned(),
             ascending,
         }
+    }
+
+    #[test]
+    fn should_keep_min_width_and_stretch_separate() {
+        let column = TableColumn {
+            key: "name".into(),
+            title: "名称".into(),
+            min_width: 120,
+            stretch: 1,
+            align: 0,
+            kind: 0,
+            sortable: true,
+        };
+        assert_eq!(column.min_width, 120);
+        assert_eq!(column.stretch, 1);
+
+        let spec = TableColumnSpec {
+            key: "name".to_owned(),
+            title: "名称".to_owned(),
+            min_width: 120,
+            stretch: 1,
+            align: CellAlign::Left,
+            kind: CellKind::Text,
+            sortable: true,
+        };
+        assert_eq!(spec.min_width, 120);
+        assert_eq!(spec.stretch, 1);
     }
 
     fn menu_request(
@@ -1205,6 +1250,17 @@ mod tests {
         assert_eq!(menu.owner_id, -1);
         assert!(menu.state.items.is_empty());
         assert_eq!(menu.activate(3), None);
+    }
+
+    #[test]
+    fn should_map_row_menu_icons_to_stable_ids() {
+        let mut menu = RowMenuModel::new();
+        menu.open(&menu_request(1, 7, 0.0, 0.0, true, true));
+        assert_eq!(menu.snapshot().icons, ["edit", "copy"]);
+
+        // 仅允许复制时图标 id 随菜单项收敛。
+        menu.open(&menu_request(1, 7, 0.0, 0.0, false, true));
+        assert_eq!(menu.snapshot().icons, ["copy"]);
     }
 
     #[test]

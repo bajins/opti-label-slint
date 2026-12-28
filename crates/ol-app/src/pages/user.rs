@@ -295,6 +295,7 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
+        stretch: 1,
         align: align.index(),
         kind: CellKind::Text.index(),
         sortable: true,
@@ -303,19 +304,22 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
+        stretch: 1,
         align: CellAlign::Center.index(),
         kind: kind.index(),
         sortable: true,
     };
     vec![
-        text_column("username", "用户名", 3, CellAlign::Left),
-        center_column("role", "角色", 2, CellKind::Text),
-        center_column("enabled", "启用", 2, CellKind::Enabled),
-        text_column("remark", "备注", 2, CellAlign::Left),
-        center_column("created_by", "创建人", 3, CellKind::Text),
-        center_column("created_at", "创建时间", 3, CellKind::DateTime),
-        center_column("updated_by", "更新人", 3, CellKind::Text),
-        center_column("updated_at", "更新时间", 3, CellKind::DateTime),
+        // 视觉 spike：按源 UserManageView 的最小像素宽设置（85/70/90/70/110/170/110/170），
+        // 窄窗下触发横向滚动；页面任务再与源逐列复核。
+        text_column("username", "用户名", 85, CellAlign::Left),
+        center_column("role", "角色", 70, CellKind::Text),
+        center_column("enabled", "启用", 90, CellKind::Enabled),
+        text_column("remark", "备注", 70, CellAlign::Left),
+        center_column("created_by", "创建人", 110, CellKind::Text),
+        center_column("created_at", "创建时间", 170, CellKind::DateTime),
+        center_column("updated_by", "更新人", 110, CellKind::Text),
+        center_column("updated_at", "更新时间", 170, CellKind::DateTime),
     ]
 }
 

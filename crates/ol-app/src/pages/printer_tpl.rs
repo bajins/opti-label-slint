@@ -874,6 +874,7 @@ fn table_columns() -> Vec<TableColumn> {
             key: key.into(),
             title: title.into(),
             min_width,
+            stretch: 1,
             align: align.index(),
             kind: kind.index(),
             sortable: true,

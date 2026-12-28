@@ -1,4 +1,6 @@
-// 分页表格控件：勾选列 + 按最小宽度权重平铺的业务列 + 服务端分页底栏 + 根内右键菜单。
+// 分页表格控件：勾选列 + 固定表头 + 可纵横滚动的数据区 + 服务端分页底栏 + 根内右键菜单。
+// 表头位于纵向滚动区之外，横向位置跟随表体 content-x，滚动时列严格对齐；
+// 列模型把像素下限（min-width）与伸展权重（stretch）分开，视口不足时横向滚动而不压缩列。
 // 右键菜单的显隐、菜单项与选中项由 Rust 侧 context_menu::ContextMenuState 经全局
 // TableMenuState 驱动；组件只负责渲染、坐标换算与事件转发。
 // 同一时刻只允许一个分页表格展示右键菜单（浮层坐标为相对本组件根的坐标）。
@@ -8,16 +10,20 @@ import { Button } from "button.slint";
 import { ComboBox } from "combo_box.slint";
 import { EllipsisText } from "ellipsis_text.slint";
 import { PopupMenu } from "context_menu.slint";
+import { FeatherIcon, IconButton } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { ComboItem, MenuItem } from "types.slint";
 
-// 表格列定义：min-width 同时作为列宽平铺权重，align 0 左/1 中/2 右，kind 0..5 对应单元格类型。
+// 表格列定义：min-width 为像素下限，stretch 为伸展权重（0 固定），align 0 左/1 中/2 右，kind 0..5 对应单元格类型。
 export struct TableColumn {
     // 排序键。
     key: string,
     // 列头标题。
     title: string,
-    // 最小宽度与平铺权重（像素/权重）。
+    // 列宽像素下限；视口不足时按该宽度横向滚动，不再压缩列。
     min-width: int,
+    // 伸展权重：0 固定宽度，大于 0 时按权重分配视口剩余宽度。
+    stretch: int,
     // 水平对齐：0 左、1 中、2 右。
     align: int,
     // 单元格类型：0 文本、1 启用、2 时间、3 数字、4 状态、5 链接。
@@ -81,7 +87,7 @@ export global TableMenuState {
     callback close-requested(instance_id: int);
 }
 
-// 表头单元格：可排序列提供按钮语义、焦点环与点击排序；当前排序列显示 ▲/▼。
+// 表头单元格：加粗标题、可排序列提供按钮语义、焦点环与点击排序；当前排序列显示 Feather 箭头。
 component TableHeaderCell inherits Rectangle {
     // 列定义。
     in property <TableColumn> column;
@@ -111,26 +117,29 @@ component TableHeaderCell inherits Rectangle {
             root.sort-requested(root.column.key);
         }
 
-        EllipsisText {
-            x: 8px;
+        Text {
+            x: Theme.spacing-8;
             y: 0;
-            width: parent.width - 30px;
+            width: parent.width - (root.sorted ? Theme.spacing-32 : Theme.spacing-16);
             height: parent.height;
             text: root.column.title;
             color: Theme.text;
-            align: root.column.align;
+            font-size: Theme.font-size-md;
+            font-weight: 700;
+            horizontal-alignment: root.column.align == 1 ? center : (root.column.align == 2 ? right : left);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
         }
 
-        if root.sorted : Text {
-            x: parent.width - 20px;
-            y: 0;
-            width: 12px;
-            height: parent.height;
-            text: root.sort-asc ? "▲" : "▼";
-            color: Theme.accent-fg;
-            font-size: Theme.font-size-sm;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        // 排序指示：Feather chevron-down，升序时旋转 180° 作为向上箭头。
+        if root.sorted : FeatherIcon {
+            x: parent.width - Theme.spacing-20;
+            y: (parent.height - self.height) / 2;
+            glyph: FeatherIcons.chevron_down;
+            icon-size: Theme.icon-size-sm;
+            icon-color: Theme.accent-fg;
+            transform-rotation: root.sort-asc ? 180deg : 0deg;
             accessible-role: none;
         }
 
@@ -175,14 +184,19 @@ component TableHeaderCell inherits Rectangle {
         width: parent.width;
         height: parent.height;
 
-        EllipsisText {
-            x: 8px;
+        Text {
+            x: Theme.spacing-8;
             y: 0;
-            width: parent.width - 16px;
+            width: parent.width - Theme.spacing-16;
             height: parent.height;
             text: root.column.title;
             color: Theme.text;
-            align: root.column.align;
+            font-size: Theme.font-size-md;
+            font-weight: 700;
+            horizontal-alignment: root.column.align == 1 ? center : (root.column.align == 2 ? right : left);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
         }
     }
 }
@@ -304,7 +318,161 @@ component TableDataCell inherits Rectangle {
     }
 }
 
-// 分页表格：表头 + 可横向滚动的固定行高行 + 底栏分页导航 + 右键菜单浮层。
+// 可见滚动条：按视口/内容比例绘制滑块，支持拖动、轨道点击、键盘与读屏增减动作。
+// vertical 为 true 时纵向布局，否则横向布局；position 为已滚动距离（正数像素）。
+component TableScrollBar inherits Rectangle {
+    // 是否纵向。
+    in property <bool> vertical: true;
+    // 视口长度（像素）。
+    in property <float> viewport: 1.0;
+    // 内容长度（像素）。
+    in property <float> content: 1.0;
+    // 当前滚动距离（像素，正数，等于 -Flickable.content-x/y）。
+    in property <float> position: 0.0;
+    // 无障碍名称。
+    in property <string> label;
+    // 请求滚动到指定距离（像素）。
+    callback scroll-to(float);
+
+    // 可滚动范围。
+    property <float> max-scroll: Math.max(root.content - root.viewport, 0.0);
+    // 轨道长度（纵向取高度，横向取宽度）。
+    property <float> track-px: root.vertical ? root.height / 1px : root.width / 1px;
+    // 滑块长度：按视口占比缩放，最短 24px。
+    property <float> thumb-length: root.max-scroll > 0.0
+        ? Math.max(
+            Theme.spacing-24 / 1px,
+            root.track-px * root.viewport / Math.max(root.content, 1.0)
+        )
+        : 0.0;
+    // 滑块起点（0..轨道长度-滑块长度）。
+    property <float> thumb-offset: root.max-scroll > 0.0
+        ? Math.max(0.0, Math.min(root.position, root.max-scroll))
+            / root.max-scroll
+            * Math.max(root.track-px - root.thumb-length, 0.0)
+        : 0.0;
+    // 焦点是否在本滚动条。
+    out property <bool> has-focus: focus-scope.has-focus;
+
+    // 无实际可滚动距离时整体隐藏，避免出现无滑块的空滚动条。
+    visible: root.max-scroll > 0.0;
+
+    // 把滚动距离夹在有效范围后通知外部。
+    function scroll-to-clamped(offset: float) {
+        root.scroll-to(Math.max(0.0, Math.min(root.max-scroll, offset)));
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.position;
+    accessible-value-minimum: 0.0;
+    accessible-value-maximum: root.max-scroll;
+    accessible-action-increment => {
+        root.scroll-to-clamped(root.position + root.viewport * 0.9);
+    }
+    accessible-action-decrement => {
+        root.scroll-to-clamped(root.position - root.viewport * 0.9);
+    }
+    forward-focus: focus-scope;
+
+    // 轨道：点击空白处按指针位置定位滑块。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            if root.max-scroll > 0.0 {
+                let pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px;
+                let range = Math.max(root.track-px - root.thumb-length, 1.0);
+                root.scroll-to-clamped(
+                    (pointer - root.thumb-length / 2.0) / range * root.max-scroll
+                );
+            }
+        }
+    }
+
+    // 滑块：拖动时按指针位移换算滚动距离。
+    thumb := Rectangle {
+        x: root.vertical ? (root.width - self.width) / 2 : root.thumb-offset * 1px;
+        y: root.vertical ? root.thumb-offset * 1px : (root.height - self.height) / 2;
+        width: root.vertical ? Theme.spacing-6 : root.thumb-length * 1px;
+        height: root.vertical ? root.thumb-length * 1px : Theme.spacing-6;
+        border-radius: Theme.spacing-4;
+        background: root.has-focus
+            ? Theme.primary
+            : (thumb-touch.has-hover || thumb-touch.pressed
+                ? Theme.muted.with-alpha(0.65)
+                : Theme.muted.with-alpha(0.45));
+
+        if root.has-focus : Rectangle {
+            width: 100%;
+            height: 100%;
+            border-width: Theme.focus-ring-width;
+            border-color: Theme.primary;
+            border-radius: Theme.spacing-4;
+            background: transparent;
+            accessible-role: none;
+        }
+
+        thumb-touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            // 拖动上一帧的指针位置与拖动状态。
+            property <float> last-pointer: 0.0;
+            property <bool> dragging: false;
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    focus-scope.focus();
+                    self.dragging = true;
+                    self.last-pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px;
+                } else if event.kind == PointerEventKind.up
+                    || event.kind == PointerEventKind.cancel {
+                    self.dragging = false;
+                } else if event.kind == PointerEventKind.move && self.dragging {
+                    let pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px;
+                    let delta = pointer - self.last-pointer;
+                    self.last-pointer = pointer;
+                    let range = Math.max(root.track-px - root.thumb-length, 1.0);
+                    root.scroll-to-clamped(root.position + delta * root.max-scroll / range);
+                }
+            }
+        }
+    }
+
+    // 键盘与读屏焦点：方向键按视口步进滚动。
+    focus-scope := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        key-pressed(event) => {
+            if root.vertical {
+                if event.text == Key.UpArrow {
+                    root.scroll-to-clamped(root.position - root.viewport * 0.9);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.scroll-to-clamped(root.position + root.viewport * 0.9);
+                    return accept;
+                }
+            } else {
+                if event.text == Key.LeftArrow {
+                    root.scroll-to-clamped(root.position - root.viewport * 0.9);
+                    return accept;
+                }
+                if event.text == Key.RightArrow {
+                    root.scroll-to-clamped(root.position + root.viewport * 0.9);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
+}
+
+// 分页表格：固定表头 + 可纵横滚动的固定行高行 + 底栏分页导航 + 右键菜单浮层。
 export component PaginatedTableView inherits Rectangle {
     // 列定义。
     in property <[TableColumn]> columns;
@@ -338,8 +506,12 @@ export component PaginatedTableView inherits Rectangle {
     in property <string> edit-label: "编辑";
     // 复制菜单项文案。
     in property <string> copy-label: "复制";
-    // 数据行高度。
-    in property <length> row-height: 32px;
+    // 数据行高度：默认常规 42px，识别日志等紧凑页可设为 table-row-height-compact。
+    in property <length> row-height: Theme.table-row-height;
+    // 是否绘制斑马纹（奇数行使用 bg-subtle）。
+    in property <bool> striped: true;
+    // 当前选中行在当页的下标；-1 表示无。
+    in-out property <int> current-row: -1;
     // 键盘焦点当前所在数据行下标（Tab 进入数据行区后由 Up/Down 移动）。
     property <int> focused-row: 0;
 
@@ -363,6 +535,8 @@ export component PaginatedTableView inherits Rectangle {
     callback row-copy(int);
     // 链接单元格点击：行编号与列下标。
     callback cell-link-clicked(int, int);
+    // 行单击激活（设置当前行后触发），参数为行编号。
+    callback row-activated(int);
 
     // 每页条数下拉选项。
     property <[ComboItem]> page-size-items: [
@@ -387,6 +561,15 @@ export component PaginatedTableView inherits Rectangle {
     property <int> menu-instance-id: 0;
     // 缺列时的占位单元格。
     property <TableCell> empty-cell: { text: "", kind: 0 };
+    // 列最小宽之和（不含视口约束），作为横向溢出的判定依据。
+    property <length> columns-width: header-row.preferred-width;
+    // 横向是否溢出：列宽之和超过表体可用宽度（预留纵向滚动条槽位）。
+    property <bool> hbar-visible: root.columns-width > body-area.width - Theme.spacing-10;
+    // 纵向是否溢出：行总高超过表体可用高度（预留横向滚动条槽位）。
+    property <bool> vbar-visible: body-content.preferred-height
+        > body-area.height - (root.hbar-visible ? Theme.spacing-10 : Theme.spacing-0);
+    // 表格内容宽度：至少占满表体视口；列最小宽之和超出时横向滚动。
+    property <length> content-width: max(flick.width, root.columns-width);
 
     // 把每页条数换算为下拉下标；非法值回退到默认 20 条的下标。
     function page-size-to-index(size: int) -> int {
@@ -433,6 +616,20 @@ export component PaginatedTableView inherits Rectangle {
         return "第 " + (index + 1) + " 行";
     }
 
+    // 行底色优先级：当前行 > 勾选 > 悬停/斑马纹 > 普通底色。
+    function row-background(index: int, selected: bool, hover: bool) -> color {
+        if root.current-row == index {
+            return Theme.table-row-selected;
+        }
+        if selected {
+            return Theme.primary.with-alpha(0.08);
+        }
+        if hover || (root.striped && Math.mod(index, 2) == 1) {
+            return Theme.bg-subtle;
+        }
+        return Theme.bg;
+    }
+
     // 在组件根坐标指定位置委托 Rust 状态机打开行右键菜单；无可用项不触发。
     function open-row-menu-at(row_id: int, menu_x: length, menu_y: length) {
         if root.allow-edit || root.allow-copy {
@@ -464,7 +661,11 @@ export component PaginatedTableView inherits Rectangle {
             return;
         }
         let row_id = root.rows[root.focused-row].id;
-        let menu_y = root.row-height * (root.focused-row + 1) + root.row-height / 2 + flick.content-y;
+        // 表头位于纵向滚动区之外，菜单纵坐标需叠加表头高度。
+        let menu_y = Theme.table-header-height
+            + root.row-height * root.focused-row
+            + root.row-height / 2
+            + flick.content-y;
         root.open-row-menu-at(row_id, 12px, menu_y);
     }
 
@@ -476,8 +677,8 @@ export component PaginatedTableView inherits Rectangle {
         }
         let next = Math.min(Math.max(index, 0), root.rows.length - 1);
         root.focused-row = next;
-        // 表头占一行高度，数据行顶部位于 (next + 1) * row-height。
-        let row_top = root.row-height * (next + 1);
+        // 表头固定在滚动区之外，数据行顶部位于 next * row-height。
+        let row_top = root.row-height * next;
         let view_top = -flick.content-y;
         let view_bottom = view_top + flick.height;
         if row_top < view_top {
@@ -532,9 +733,19 @@ export component PaginatedTableView inherits Rectangle {
     accessible-role: table;
     accessible-label: "数据表格";
 
-    // 每页条数变化时同步下拉选中项。
+    // 每页条数变化时同步下拉选中项，并清除跨页的当前行高亮。
     changed page-size => {
         root.page-size-combo-index = root.page-size-to-index(root.page-size);
+        root.current-row = -1;
+    }
+
+    // 翻页或排序后行含义已变化，清除当前行高亮避免指向错误记录。
+    changed page-index => {
+        root.current-row = -1;
+    }
+
+    changed sort-key => {
+        root.current-row = -1;
     }
 
     // 行数据或列定义变化时关闭本实例打开的菜单，并修正键盘焦点行下标避免越界。
@@ -543,6 +754,10 @@ export component PaginatedTableView inherits Rectangle {
             root.focused-row = 0;
         } else if root.focused-row >= root.rows.length {
             root.focused-row = root.rows.length - 1;
+        }
+        // 当前行下标越界（翻页/筛选后行数变少）时清除选中，避免高亮错误行。
+        if root.current-row >= root.rows.length {
+            root.current-row = -1;
         }
         root.close-owned-menu();
     }
@@ -641,26 +856,16 @@ export component PaginatedTableView inherits Rectangle {
     VerticalLayout {
         spacing: Theme.spacing-0;
 
-        // 数据区：单个 Flickable 同时承载表头与数据行，保证横向滚动时列严格对齐。
-        flick := Flickable {
-            vertical-stretch: 1;
-            interactive: true;
-            content-width: max(self.width, header-row.preferred-width);
-            content-height: table-content.preferred-height;
-
-            table-content := VerticalLayout {
-                width: max(flick.width, header-row.preferred-width);
-                spacing: Theme.spacing-0;
-
-                // 表头。
-                Rectangle {
-                    height: root.row-height;
-                    background: Theme.surface;
+        // 表头：固定在纵向滚动区之外，横向位置与表体 content-x 同步。
+        Rectangle {
+            height: Theme.table-header-height;
+            background: Theme.surface;
+            clip: true;
 
                     header-row := HorizontalLayout {
-                        x: 0;
+                        x: flick.content-x;
                         y: 0;
-                        width: parent.width;
+                        width: root.content-width;
                         height: parent.height;
                         spacing: Theme.spacing-0;
 
@@ -742,7 +947,7 @@ export component PaginatedTableView inherits Rectangle {
                         for item[index] in root.columns : TableHeaderCell {
                             min-width: item.min-width * 1px;
                             preferred-width: item.min-width * 1px;
-                            horizontal-stretch: item.min-width;
+                            horizontal-stretch: item.stretch;
                             column: item;
                             sort-key: root.sort-key;
                             sort-asc: root.sort-asc;
@@ -761,6 +966,21 @@ export component PaginatedTableView inherits Rectangle {
                         accessible-role: none;
                     }
                 }
+
+        // 表体：纵向/横向滚动区；滚动条占用独立槽位，不遮挡数据行。
+        body-area := Rectangle {
+            vertical-stretch: 1;
+
+            flick := Flickable {
+                width: parent.width - (root.vbar-visible ? Theme.spacing-10 : Theme.spacing-0);
+                height: parent.height - (root.hbar-visible ? Theme.spacing-10 : Theme.spacing-0);
+                interactive: true;
+                content-width: root.content-width;
+                content-height: max(self.height, body-content.preferred-height);
+
+                body-content := VerticalLayout {
+                    width: root.content-width;
+                    spacing: Theme.spacing-0;
 
                 // 加载中：显示 6 行骨架占位。
                 if root.loading : VerticalLayout {
@@ -794,7 +1014,7 @@ export component PaginatedTableView inherits Rectangle {
                             for item[index] in root.columns : Rectangle {
                                 min-width: item.min-width * 1px;
                                 preferred-width: item.min-width * 1px;
-                                horizontal-stretch: item.min-width;
+                                horizontal-stretch: item.stretch;
 
                                 Rectangle {
                                     x: 8px;
@@ -829,18 +1049,26 @@ export component PaginatedTableView inherits Rectangle {
                     spacing: Theme.spacing-0;
                     for row[index] in root.rows : Rectangle {
                         height: root.row-height;
-                        background: row.selected ? Theme.primary.with-alpha(0.08) : (row-touch.has-hover ? Theme.surface : Theme.bg);
+                        background: root.row-background(index, row.selected, row-touch.has-hover);
                         accessible-role: list-item;
                         accessible-label: root.row-label(index);
                         accessible-action-default => {
                             root.focused-row = index;
+                            root.current-row = index;
                             root.row-view(row.id);
                         }
 
-                        // 行背景交互层：双击查看、右键打开菜单；位于内容下方不遮挡勾选与链接。
+                        // 行背景交互层：单击选中并激活、双击查看、右键打开菜单；位于内容下方不遮挡勾选与链接。
                         row-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.focused-row = index;
+                                root.current-row = index;
+                                root.row-activated(row.id);
+                            }
                             double-clicked => {
                                 root.focused-row = index;
+                                root.current-row = index;
                                 root.row-view(row.id);
                             }
                             pointer-event(event) => {
@@ -940,7 +1168,7 @@ export component PaginatedTableView inherits Rectangle {
                             for item[col-index] in root.columns : TableDataCell {
                                 min-width: item.min-width * 1px;
                                 preferred-width: item.min-width * 1px;
-                                horizontal-stretch: item.min-width;
+                                horizontal-stretch: item.stretch;
                                 cell: col-index < row.cells.length ? row.cells[col-index] : root.empty-cell;
                                 column: item;
                                 has-cell: col-index < row.cells.length;
@@ -979,9 +1207,46 @@ export component PaginatedTableView inherits Rectangle {
             }
         }
 
+            // 纵向滚动条：内容高度溢出时显示在表体右侧槽位。
+            if root.vbar-visible : TableScrollBar {
+                x: parent.width - Theme.spacing-10 + Theme.spacing-2;
+                y: Theme.spacing-2;
+                width: Theme.spacing-6;
+                height: parent.height
+                    - (root.hbar-visible ? Theme.spacing-10 : Theme.spacing-0)
+                    - Theme.spacing-4;
+                vertical: true;
+                viewport: flick.height / 1px;
+                content: flick.content-height / 1px;
+                position: (-flick.content-y) / 1px;
+                label: "垂直滚动条";
+                scroll-to(offset) => {
+                    flick.content-y = -offset * 1px;
+                }
+            }
+
+            // 横向滚动条：内容宽度溢出时显示在表体底部槽位。
+            if root.hbar-visible : TableScrollBar {
+                x: Theme.spacing-2;
+                y: parent.height - Theme.spacing-10 + Theme.spacing-2;
+                width: parent.width
+                    - (root.vbar-visible ? Theme.spacing-10 : Theme.spacing-0)
+                    - Theme.spacing-4;
+                height: Theme.spacing-6;
+                vertical: false;
+                viewport: flick.width / 1px;
+                content: flick.content-width / 1px;
+                position: (-flick.content-x) / 1px;
+                label: "水平滚动条";
+                scroll-to(offset) => {
+                    flick.content-x = -offset * 1px;
+                }
+            }
+        }
+
         // 底栏：左侧选中文案，右侧总条数、页大小、分页按钮、页码信息、跳转输入与按钮。
         Rectangle {
-            height: 40px;
+            height: Theme.toolbar-height;
             background: Theme.bg;
 
             footer-layout := HorizontalLayout {
@@ -1020,7 +1285,7 @@ export component PaginatedTableView inherits Rectangle {
 
                 ComboBox {
                     width: 72px;
-                    height: 28px;
+                    height: Theme.control-height-sm;
                     items: root.page-size-items;
                     selected-index <=> root.page-size-combo-index;
                     label: "每页条数";
@@ -1029,22 +1294,20 @@ export component PaginatedTableView inherits Rectangle {
                     }
                 }
 
-                Button {
-                    text: "首页";
-                    small: true;
-                    variant: 2;
-                    min-width: 48px;
+                // 首页：跳到第 1 页。
+                IconButton {
+                    glyph: FeatherIcons.chevrons_left;
+                    label: "首页";
                     enabled: root.page-index > 0;
                     clicked => {
                         root.page-requested(0);
                     }
                 }
 
-                Button {
-                    text: "上页";
-                    small: true;
-                    variant: 2;
-                    min-width: 48px;
+                // 上一页。
+                IconButton {
+                    glyph: FeatherIcons.chevron_left;
+                    label: "上一页";
                     enabled: root.page-index > 0;
                     clicked => {
                         root.page-requested(root.page-index - 1);
@@ -1058,22 +1321,20 @@ export component PaginatedTableView inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Button {
-                    text: "下页";
-                    small: true;
-                    variant: 2;
-                    min-width: 48px;
+                // 下一页。
+                IconButton {
+                    glyph: FeatherIcons.chevron_right;
+                    label: "下一页";
                     enabled: root.page-index < Math.max(root.total-pages, 1) - 1;
                     clicked => {
                         root.page-requested(root.page-index + 1);
                     }
                 }
 
-                Button {
-                    text: "尾页";
-                    small: true;
-                    variant: 2;
-                    min-width: 48px;
+                // 末页：跳到最后一页。
+                IconButton {
+                    glyph: FeatherIcons.chevrons_right;
+                    label: "末页";
                     enabled: root.page-index < Math.max(root.total-pages, 1) - 1;
                     clicked => {
                         root.page-requested(Math.max(root.total-pages, 1) - 1);
@@ -1083,7 +1344,7 @@ export component PaginatedTableView inherits Rectangle {
                 // 页码输入：占位文字叠加在 TextInput 下方，Enter 提交。
                 Rectangle {
                     width: 52px;
-                    height: 28px;
+                    height: Theme.control-height-sm;
                     background: Theme.bg;
                     border-width: jump-input.has-focus ? 2px : 1px;
                     border-color: jump-input.has-focus ? Theme.primary : Theme.border;

@@ -143,6 +143,8 @@ export component UserPage inherits Rectangle {
         // 分页表格：固定行高、服务端分页、双击查看、右键仅编辑（不提供复制）。
         PaginatedTableView {
             vertical-stretch: 1;
+            row-height: Theme.table-row-height;
+            striped: true;
             columns: UserPageState.columns;
             rows: UserPageState.rows;
             total-elements: UserPageState.total-elements;
