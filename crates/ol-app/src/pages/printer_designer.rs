@@ -528,7 +528,6 @@ impl DesignerController {
                 ctx.select_validation_target(target)
             };
             if changed {
-                *self.property_expanded.borrow_mut() = None;
                 self.sync_overlay_ui();
                 self.sync_layers_ui();
                 self.sync_status_ui();
@@ -1143,7 +1142,6 @@ impl DesignerController {
             self.ctx.borrow_mut().select_model_only(index as usize)
         };
         if changed {
-            *self.property_expanded.borrow_mut() = None;
             self.sync_toolbar();
             self.sync_overlay_ui();
             self.sync_layers_ui();
@@ -3892,7 +3890,6 @@ impl DesignerController {
             need_layout = true;
         }
         if selection_changed {
-            *self.property_expanded.borrow_mut() = None;
             self.reset_text_focus();
         }
         if need_layout {
