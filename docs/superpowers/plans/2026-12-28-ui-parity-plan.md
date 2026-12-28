@@ -565,6 +565,8 @@ git commit -m "feat(ui): align search theme diagnostics and close dialogs"
 - Modify: `crates/ol-app/src/pages/login.rs`
 - Modify: `crates/ol-app/src/pages/db_setup.rs`
 - Modify: `crates/ol-app/src/main.rs`
+- Modify: `crates/ol-app/src/app.rs`（启动错误动作接线）
+- Modify: `crates/ol-app/src/context.rs`（持有 InstanceGuard/restart handle）
 - Test: `crates/ol-app/src/pages/mod.rs`、`license.rs`、`db_setup.rs`
 
 **Interfaces:**
@@ -572,6 +574,8 @@ git commit -m "feat(ui): align search theme diagnostics and close dialogs"
 - `refresh_startup_countdown` 在 `countdown::is_expired(...)` 时调用它；许可证页每秒刷新状态/按钮（`license::refresh_state`）。
 - `login.slint` 的「返回许可证」改为 `Button`/`IconButton`，进入 Tab 环。
 - `startup_error` 页接收标题/正文/日志路径，提供「重试」「打开日志目录」「退出」；重试回调由 `app.rs` 执行进程重启。
+- 应用名：`login.slint:96`、`loading.slint:54` 的硬编码「图码通」改为 AppWindow 的 `app-name`（Task 6 已注入），与窗口/标题栏/退出确认/托盘同源（P-290）。
+- 重试与单实例：`InstanceGuard` 需从 `main.rs` 移入可访问的持有者（如 `AppContext` 的 `Mutex<Option<InstanceGuard>>` 或专用 restart handle）；重试前显式 `take()`/drop 释放文件锁，再 `Command::new(current_exe()).spawn()` 并退出当前进程；spawn 失败保留错误页并提示日志路径。不得在仍持锁时启动新进程。
 
 - [ ] **Step 1: 写失败测试（启动到期）**
 
@@ -606,7 +610,7 @@ fn should_enforce_expiry_from_startup_countdown() {
 与 `loading/license/db_setup/login/developer.png` 并排；`cargo test -p ol-app pages::`；clippy。
 
 ```bash
-git add crates/ol-app/ui/pages crates/ol-app/ui/app.slint crates/ol-app/src/pages crates/ol-app/src/main.rs
+git add crates/ol-app/ui/pages crates/ol-app/ui/app.slint crates/ol-app/src/pages crates/ol-app/src/main.rs crates/ol-app/src/app.rs crates/ol-app/src/context.rs
 git commit -m "feat(ui): align startup flow and license guards"
 ```
 
