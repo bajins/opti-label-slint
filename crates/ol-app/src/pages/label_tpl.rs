@@ -3071,6 +3071,45 @@ fn sup_selected(controller: &Rc<StartupController>, index: i32) {
     });
 }
 
+/// 关联供应商下拉失焦：按编辑器完整展示文本精确匹配候选并回填选中项。
+///
+/// 源 `StringConverter.fromString` 在失焦时用「名称 (编码)」匹配；匹配失败或文本为空
+/// 时清空选中项，保留编辑器文本供用户修正。
+///
+/// 形参 `controller`：启动流控制器。
+fn sup_blurred(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let text = window
+        .global::<TplSupRelState>()
+        .get_sup_editor_text()
+        .to_string();
+    let matched = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut sup_slot = page.sup_session.borrow_mut();
+        let session = sup_slot.as_mut()?;
+        if !session.is_new {
+            return None;
+        }
+        let sup = session
+            .candidates
+            .iter()
+            .find(|sup| sup_display(sup) == text)
+            .cloned();
+        session.selected_sup = sup.clone();
+        Some(sup)
+    });
+    let global = window.global::<TplSupRelState>();
+    match matched {
+        Some(Some(Some(sup))) => {
+            global.set_sup_selected_value(sup.code.into());
+            global.set_errors(empty_errors());
+        }
+        Some(Some(None)) => global.set_sup_selected_value("".into()),
+        _ => {}
+    }
+}
+
 /// 确认关联供应商弹窗：读取表单、校验后写回草稿关联记录并置脏。
 ///
 /// 形参 `controller`：启动流控制器。
@@ -3560,6 +3599,11 @@ pub fn bind(controller: &Rc<StartupController>) {
     {
         let controller = Rc::clone(controller);
         sup_rel_state.on_sup_selected(move |index| sup_selected(&controller, index));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        sup_rel_state.on_sup_blurred(move || sup_blurred(&controller));
     }
 
     // 从图生成工作台（含二级弹窗）的全局回调。

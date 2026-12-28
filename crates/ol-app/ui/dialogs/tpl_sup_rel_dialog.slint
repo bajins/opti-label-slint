@@ -57,6 +57,8 @@ export global TplSupRelState {
     callback sup-query-changed(string);
     // 选中供应商候选项（携带当前过滤列表下标）。
     callback sup-selected(int);
+    // 供应商编辑器失焦（按「名称 (编码)」文本回填选中项，对齐源 fromString）。
+    callback sup-blurred();
 }
 
 // 帮助提示开关：问号圆钮，点击或 Enter/Space 切换帮助文本展开状态。
@@ -318,6 +320,9 @@ export component TplSupRelDialog inherits Rectangle {
                         }
                         selected(index) => {
                             TplSupRelState.sup-selected(index);
+                        }
+                        blurred => {
+                            TplSupRelState.sup-blurred();
                         }
                     }
                 }

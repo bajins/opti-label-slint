@@ -54,16 +54,18 @@ impl PreviewState {
         }
     }
 
-    /// 按倍率缩放，保持光标下的图像点不动，并钳制缩放范围与偏移。
+    /// 按倍率缩放，保持视口中心不动，并钳制缩放范围与偏移。
+    ///
+    /// 源 `ImageView.scale` 以图片/视口中心缩放，不跟随鼠标位置。
     ///
     /// 形参 `factor`：缩放倍率（大于 1 放大，小于 1 缩小）；
-    /// 形参 `cursor`：光标在视口内的坐标（像素）；
+    /// 形参 `_cursor`：光标在视口内的坐标（保留参数以兼容既有回调；源不使用）；
     /// 形参 `view`：视口宽高（像素）；
     /// 形参 `image`：原始图片宽高（像素）。
     pub fn zoom_by(
         &mut self,
         factor: f32,
-        cursor: (f32, f32),
+        _cursor: (f32, f32),
         view: (f32, f32),
         image: (f32, f32),
     ) {
@@ -71,13 +73,10 @@ impl PreviewState {
         if new_zoom == self.zoom {
             return;
         }
-        // 以视口中心为原点换算光标位置：光标下的图像点保持不变要求
-        // 偏移按 `光标 + (旧偏移 - 光标) * 缩放比` 变换。
+        // 以中心缩放：偏移（相对图片中心）按倍率同步放大/缩小。
         let ratio = new_zoom / self.zoom;
-        let center_x = cursor.0 - view.0 / 2.0;
-        let center_y = cursor.1 - view.1 / 2.0;
-        self.offset_x = center_x + (self.offset_x - center_x) * ratio;
-        self.offset_y = center_y + (self.offset_y - center_y) * ratio;
+        self.offset_x *= ratio;
+        self.offset_y *= ratio;
         self.zoom = new_zoom;
         self.clamp_offset(view, image);
     }
@@ -131,15 +130,6 @@ mod tests {
         );
     }
 
-    /// 计算光标下的图像点（相对图片中心的像素坐标）。
-    fn image_point(state: &PreviewState, cursor: (f32, f32), image: (f32, f32)) -> (f32, f32) {
-        let scale = fit_scale(VIEW, image) * state.zoom;
-        (
-            (cursor.0 - VIEW.0 / 2.0 - state.offset_x) / scale,
-            (cursor.1 - VIEW.1 / 2.0 - state.offset_y) / scale,
-        )
-    }
-
     #[test]
     fn should_fit_image_contain_within_85_percent_by_78_percent_and_cap_small() {
         assert_close(fit_scale(VIEW, (1000.0, 1000.0)), 0.624);
@@ -166,20 +156,21 @@ mod tests {
     }
 
     #[test]
-    fn should_zoom_around_cursor_and_reset_on_double_click() {
+    fn should_zoom_around_center_and_reset_on_double_click() {
         let image = (1000.0, 1000.0);
-        let cursor = (700.0, 300.0);
         let mut state = PreviewState::new();
+        // 先构造一个相对中心的偏移；中心缩放时偏移应按倍率同步变化。
+        state.zoom = 2.0;
+        state.offset_x = 100.0;
+        state.offset_y = 50.0;
 
-        let before = image_point(&state, cursor, image);
-        state.zoom_by(ZOOM_STEP, cursor, VIEW, image);
-        assert_eq!(state.zoom, ZOOM_STEP);
-        let after = image_point(&state, cursor, image);
-        assert!((before.0 - after.0).abs() < 0.01, "{before:?} != {after:?}");
-        assert!((before.1 - after.1).abs() < 0.01, "{before:?} != {after:?}");
+        state.zoom_by(2.0, (700.0, 300.0), VIEW, image);
+        assert_eq!(state.zoom, 4.0);
+        assert_close(state.offset_x, 200.0);
+        assert_close(state.offset_y, 100.0);
 
-        state.zoom_by(ZOOM_STEP, cursor, VIEW, image);
-        assert!(state.zoom > ZOOM_STEP);
+        state.zoom_by(ZOOM_STEP, (700.0, 300.0), VIEW, image);
+        assert!(state.zoom > 4.0);
         state.reset();
         assert_eq!(state.zoom, 1.0);
         assert_eq!(state.offset_x, 0.0);
