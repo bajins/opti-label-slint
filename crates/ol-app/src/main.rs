@@ -82,6 +82,8 @@ fn run() -> Result<(), String> {
     let cli_port = parse_server_port_arg(std::env::args().skip(1));
     let env_port = std::env::var("OPTILABEL_SERVER_PORT").ok();
     let config = load_config(&data_dir, cli_port, env_port.as_deref());
+    // 托盘提示使用配置中的应用名称；config 随后移交 build_context，先取出避免借用失效。
+    let app_name = config.app.name.clone();
     let preferences = theme::load_preferences(&data_dir);
 
     let ui = AppWindowUi::new().map_err(|error| error.to_string())?;
@@ -134,7 +136,7 @@ fn run() -> Result<(), String> {
     });
 
     // 托盘句柄必须存活到事件循环结束，否则系统托盘图标会被立即移除。
-    let tray = install_tray(&ui);
+    let tray = install_tray(&ui, &app_name);
     // 托盘不可用时界面隐藏「最小化到托盘」，关闭流程回退为退出确认。
     ui.set_tray_available(tray.is_some());
     let _tray = tray;
@@ -175,10 +177,11 @@ fn valid_port(value: &str) -> Option<u16> {
 
 /// 安装系统托盘：左键或「显示主界面」恢复窗口，「退出」清理后直接退出进程。
 ///
-/// - `ui`：主窗口句柄，用于创建弱引用。
+/// - `ui`：主窗口句柄，用于创建弱引用；
+/// - `app_name`：托盘图标悬停提示（配置 `app.name`）。
 ///
 /// 托盘不可用时返回 `None`，程序继续以普通窗口方式运行。
-fn install_tray(ui: &AppWindowUi) -> Option<tray::Tray> {
+fn install_tray(ui: &AppWindowUi, app_name: &str) -> Option<tray::Tray> {
     let weak = ui.window().as_weak();
     let show_cb = move || {
         let weak = weak.clone();
@@ -192,7 +195,11 @@ fn install_tray(ui: &AppWindowUi) -> Option<tray::Tray> {
         }
     };
     // 菜单「退出」按托盘退出语义直接结束进程，不经过关闭行为弹窗。
-    tray::install(show_cb, move || {
-        app::exit_now();
-    })
+    tray::install(
+        show_cb,
+        move || {
+            app::exit_now();
+        },
+        app_name,
+    )
 }

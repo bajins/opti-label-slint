@@ -577,4 +577,14 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn should_embed_all_source_icons() {
+        let feather = include_str!("../ui/icons/feather.slint");
+        let material = include_str!("../ui/icons/material.slint");
+        assert_eq!(feather.matches("out property <string>").count(), 56);
+        assert_eq!(material.matches("out property <string>").count(), 16);
+        assert!(feather.contains(r#"trash: "\u{e0f5}""#));
+        assert!(material.contains(r#"account_circle: "\u{e015}""#));
+    }
 }

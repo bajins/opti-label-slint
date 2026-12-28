@@ -19,8 +19,8 @@ mod platform {
     /// 菜单项标识：退出程序。
     const MENU_ID_EXIT: &str = "exit";
 
-    /// 托盘图标边长（像素）。
-    const ICON_SIZE: u32 = 32;
+    /// 托盘图标 PNG：源项目 `icon-rounded-64.png`（64×64 圆角 Logo）。
+    const ICON_PNG: &[u8] = include_bytes!("../ui/assets/logo/icon-rounded-64.png");
 
     /// 托盘事件处理器共享的闭包；包装为互斥锁以满足事件处理器的 `Send + Sync` 约束。
     type SharedCallback = Arc<Mutex<Box<dyn Fn() + Send>>>;
@@ -40,12 +40,14 @@ mod platform {
     /// 安装系统托盘。
     ///
     /// - `show_cb`：左键单击托盘图标或选择「显示主界面」时调用；
-    /// - `exit_cb`：选择「退出」时调用。
+    /// - `exit_cb`：选择「退出」时调用；
+    /// - `app_name`：应用名称，作为托盘图标悬停提示（来自配置 `app.name`）。
     ///
     /// 图标或菜单创建失败时返回 `None`，不向外抛出错误。
     pub fn install(
         show_cb: impl Fn() + Send + 'static,
         exit_cb: impl Fn() + Send + 'static,
+        app_name: &str,
     ) -> Option<Tray> {
         let icon = build_icon()?;
         let show_item = MenuItem::with_id(MENU_ID_SHOW, "显示主界面", true, None);
@@ -56,7 +58,7 @@ mod platform {
         // 左键单击只恢复窗口，不弹出菜单；右键沿用默认行为弹出菜单。
         let tray_icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
-            .with_tooltip("图码通")
+            .with_tooltip(app_name)
             .with_icon(icon)
             .with_menu_on_left_click(false)
             .build()
@@ -107,32 +109,11 @@ mod platform {
         }
     }
 
-    /// 生成 32×32 的圆形托盘图标：蓝色圆盘加白色中心点，不依赖外部资源文件。
+    /// 从内嵌的 64px PNG 解码生成托盘图标；解码失败时返回 `None`，托盘静默跳过。
     fn build_icon() -> Option<Icon> {
-        /// 图标圆心坐标（32px 画布）。
-        const CENTER: f32 = 15.5;
-        /// 中心白点半径（像素）。
-        const INNER_RADIUS: f32 = 7.0;
-        /// 外圈主色圆盘半径（像素）。
-        const OUTER_RADIUS: f32 = 15.0;
-        let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-        for y in 0..ICON_SIZE {
-            for x in 0..ICON_SIZE {
-                let dx = x as f32 - CENTER;
-                let dy = y as f32 - CENTER;
-                let distance = (dx * dx + dy * dy).sqrt();
-                // 中心白点保证小尺寸下仍可辨识，外圈使用应用主色。
-                let pixel = if distance <= INNER_RADIUS {
-                    [0xff, 0xff, 0xff, 0xff]
-                } else if distance <= OUTER_RADIUS {
-                    [0x09, 0x69, 0xda, 0xff]
-                } else {
-                    [0x00, 0x00, 0x00, 0x00]
-                };
-                rgba.extend_from_slice(&pixel);
-            }
-        }
-        Icon::from_rgba(rgba, ICON_SIZE, ICON_SIZE).ok()
+        let image = image::load_from_memory(ICON_PNG).ok()?.to_rgba8();
+        let (width, height) = image.dimensions();
+        Icon::from_rgba(image.into_raw(), width, height).ok()
     }
 }
 
@@ -145,10 +126,12 @@ mod platform {
     /// 非 Windows 平台始终返回 `None`。
     ///
     /// - `_show_cb`：显示主界面回调（未使用）；
-    /// - `_exit_cb`：退出回调（未使用）。
+    /// - `_exit_cb`：退出回调（未使用）；
+    /// - `_app_name`：托盘提示文案（未使用）。
     pub fn install(
         _show_cb: impl Fn() + Send + 'static,
         _exit_cb: impl Fn() + Send + 'static,
+        _app_name: &str,
     ) -> Option<Tray> {
         None
     }

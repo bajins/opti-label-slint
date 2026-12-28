@@ -22,6 +22,10 @@ import "fonts/Inter/Inter-ExtraBold.otf";
 import "fonts/Inter/Inter-ExtraBoldItalic.otf";
 import "fonts/Inter/Inter-Black.otf";
 import "fonts/Inter/Inter-BlackItalic.otf";
+// 图标字体与源项目一致：Feather 4.28 与 Material Icons Outlined（Ikonli 12.4.0），
+// 字形通过 icons/feather.slint 与 icons/material.slint 的码点常量使用。
+import "fonts/icons/feather.ttf";
+import "fonts/icons/MaterialIcons-Outlined.ttf";
 import { ComboItem, MenuItem, ToastItem, MessageData, AboutData } from "widgets/types.slint";
 export { ComboItem, MenuItem, ToastItem, MessageData, AboutData }
 import { LoadingPage } from "pages/loading.slint";
@@ -34,6 +38,8 @@ import { NavRow } from "layout/sidebar.slint";
 import { TitleBar } from "widgets/title_bar.slint";
 import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
+// 根组件引用图标控件，确保图标组件始终参与编译；页面按需导入具体控件。
+import { FeatherIcon, MaterialIcon, IconButton } from "widgets/icon.slint";
 import { ToastState } from "widgets/toast_host.slint";
 export { ToastState }
 import { DialogHost, DialogState } from "widgets/dialog_host.slint";
@@ -552,6 +558,8 @@ export component AppWindow inherits Window {
     callback brand-double-clicked();
 
     title: "图码通";
+    // 任务栏/窗口图标使用源项目 256px 圆角 Logo，替代 Slint 默认图标。
+    icon: @image-url("assets/logo/icon-rounded-256.png");
     background: Theme.bg;
     no-frame: true;
     // 初始尺寸 1200×800；窗口约束用 min-width/min-height 表达，不设置最大尺寸。

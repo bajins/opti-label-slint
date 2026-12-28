@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">
+  <!-- 源 HeaderBarConfigurator.MINIMIZE_PATH；1px 描边、无填充，运行时由 Slint Image.colorize 着色。 -->
+  <path d="M0,5 L10,5" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>
