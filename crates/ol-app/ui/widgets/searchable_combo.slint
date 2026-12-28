@@ -153,9 +153,14 @@ export component SearchableComboBox inherits Rectangle {
             root.active = 0;
             root.query-changed(root.text);
             if root.enabled {
-                // 首次输入打开弹层；后续字符仅刷新过滤条件，不重复 show。
-                root.open-popup();
-                input.focus();
+                // 源查询为空即收起候选；重新输入时再打开。
+                if root.text == "" {
+                    root.close-popup();
+                } else {
+                    // 首次输入打开弹层；后续字符仅刷新过滤条件，不重复 show。
+                    root.open-popup();
+                    input.focus();
+                }
             }
         }
 

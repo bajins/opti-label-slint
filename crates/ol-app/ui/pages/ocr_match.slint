@@ -335,14 +335,37 @@ export component OcrMatchPage inherits Rectangle {
                             accessible-role: text;
                         }
 
-                        Text {
-                            text: OcrMatchState.ocr-no;
-                            color: Theme.text;
-                            font-size: Theme.font-size-sm;
-                            overflow: elide;
+                        Rectangle {
                             horizontal-stretch: 1;
-                            accessible-role: text;
-                            accessible-label: "识别号：" + OcrMatchState.ocr-no;
+                            height: 26px;
+                            background: ocr-no-touch.has-hover ? Theme.surface : transparent;
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: OcrMatchState.ocr-no;
+                                color: Theme.text;
+                                font-size: Theme.font-size-sm;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                                accessible-label: "识别号：" + OcrMatchState.ocr-no;
+                            }
+
+                            // 源识别号 Label 本身可点击复制；保留旁侧复制按钮作为显式入口。
+                            ocr-no-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                accessible-role: button;
+                                accessible-label: "复制识别号";
+                                accessible-action-default => {
+                                    OcrMatchState.copy-ocr-no();
+                                }
+                                clicked => {
+                                    OcrMatchState.copy-ocr-no();
+                                }
+                            }
                         }
 
                         Button {

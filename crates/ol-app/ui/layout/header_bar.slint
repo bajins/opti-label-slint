@@ -206,6 +206,30 @@ export component HeaderBar inherits Rectangle {
         }
     }
 
+    // 用户信息弹层键盘焦点：弹层打开时聚焦「退出登录」，Esc 关闭（源支持 Esc 与键盘遍历）。
+    logout-focus := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.user-popover-visible = false;
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                root.user-popover-visible = false;
+                root.logout();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    changed user-popover-visible => {
+        if root.user-popover-visible {
+            logout-focus.focus();
+        }
+    }
+
     // 用户信息弹层：展示账户审计时间与退出登录入口。
     if root.user-popover-visible : Rectangle {
         x: 8px;
@@ -266,6 +290,9 @@ export component HeaderBar inherits Rectangle {
                 height: 32px;
                 border-radius: Theme.radius-md;
                 background: logout-touch.has-hover ? Theme.danger.with-alpha(0.1) : transparent;
+                border-width: logout-focus.has-focus ? 2px : 0px;
+                border-color: Theme.primary;
+                forward-focus: logout-focus;
 
                 accessible-role: button;
                 accessible-label: "退出登录";
