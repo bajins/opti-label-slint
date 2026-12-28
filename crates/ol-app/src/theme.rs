@@ -34,11 +34,60 @@ const SPACING_STEPS: [f32; 13] = [
     0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0,
 ];
 
-/// 中号圆角半径（像素），不随 UI 缩放变化。
-const RADIUS_MD: f32 = 6.0;
+/// 标题字号档位（100% 档位，像素，对应 font-title-1…4）。
+const FONT_TITLE_SIZES: [f32; 4] = [28.0, 24.5, 21.0, 17.5];
 
-/// 表格与列表的 100% 行高（像素），随 UI 缩放折算。
-const ROW_HEIGHT: f32 = 32.0;
+/// 小号字号（100% 档位，像素）。
+const BASE_FONT_SMALL: f32 = 11.2;
+
+/// 常规控件高度（100% 档位，像素；输入框/按钮）。
+const CONTROL_HEIGHT: f32 = 33.0;
+
+/// 小号控件高度（100% 档位，像素；紧凑按钮/分页）。
+const CONTROL_HEIGHT_SM: f32 = 26.0;
+
+/// 页面工具栏高度（100% 档位，像素）。
+const TOOLBAR_HEIGHT: f32 = 40.0;
+
+/// 表格表头高度（100% 档位，像素）。
+const TABLE_HEADER_HEIGHT: f32 = 40.0;
+
+/// 表格默认行高（100% 档位，像素）。
+const TABLE_ROW_HEIGHT: f32 = 42.0;
+
+/// 表格紧凑行高与菜单/列表行高（100% 档位，像素）。
+const TABLE_ROW_HEIGHT_COMPACT: f32 = 32.0;
+
+/// 控件圆角半径（像素）。
+const RADIUS_CONTROL: f32 = 4.0;
+
+/// 卡片与弹窗圆角半径（像素）。
+const RADIUS_CARD: f32 = 6.0;
+
+/// 登录/许可证/数据库页卡片圆角半径（像素）。
+const RADIUS_LOGIN: f32 = 12.0;
+
+/// 图标常规边长（像素）。
+const ICON_SIZE: f32 = 16.0;
+
+/// 工具栏/正文图标边长（像素）。
+const ICON_SIZE_SM: f32 = 14.0;
+
+/// 常规图标按钮边长（像素）。
+const ICON_BUTTON_SIZE: f32 = 32.0;
+
+/// 焦点环描边宽度（像素）。
+const FOCUS_RING_WIDTH: f32 = 2.0;
+
+/// 三级阴影模糊半径（像素，对应 Primer 的 2/8/12px）。
+const SHADOW_BLUR_1: f32 = 2.0;
+/// 二级阴影模糊半径（像素）。
+const SHADOW_BLUR_2: f32 = 8.0;
+/// 三级阴影模糊半径（像素）。
+const SHADOW_BLUR_3: f32 = 12.0;
+
+/// 阴影垂直偏移（像素，取源 dropshadow 的 0 2）。
+const SHADOW_OFFSET_Y: f32 = 2.0;
 
 /// 主色/危险色按钮上的前景色，固定为白色。
 const ON_PRIMARY: Rgba = Color::from_rgb_u8(0xff, 0xff, 0xff);
@@ -46,7 +95,22 @@ const ON_PRIMARY: Rgba = Color::from_rgb_u8(0xff, 0xff, 0xff);
 /// 模态遮罩与按下反馈的黑色底层。
 const SCRIM: Rgba = Color::from_rgb_u8(0x00, 0x00, 0x00);
 
-/// 强调色选项，决定主色与悬停色的取值。
+/// 构造不透明颜色，缩短配色表声明。
+///
+/// 形参 `red`/`green`/`blue`：颜色通道值。
+const fn rgb(red: u8, green: u8, blue: u8) -> Rgba {
+    Color::from_rgb_u8(red, green, blue)
+}
+
+/// 构造带透明度的颜色。
+///
+/// 形参 `red`/`green`/`blue`：颜色通道值；
+/// 形参 `alpha`：不透明度（0–255）。
+const fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Rgba {
+    Color::from_argb_u8(alpha, red, green, blue)
+}
+
+/// 强调色选项，决定文字、填充与选中底色的取值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccentColor {
     /// 蓝色（默认强调色）。
@@ -213,6 +277,45 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_scrim(SCRIM);
     theme.set_font_size_sm(tokens.font_size_sm);
     theme.set_row_height(tokens.row_height);
+    theme.set_bg_subtle(tokens.bg_subtle);
+    theme.set_bg_inset(tokens.bg_inset);
+    theme.set_fg(tokens.fg);
+    theme.set_fg_muted(tokens.fg_muted);
+    theme.set_fg_subtle(tokens.fg_subtle);
+    theme.set_border_muted(tokens.border_muted);
+    theme.set_accent_fg(tokens.accent_fg);
+    theme.set_accent_emphasis(tokens.accent_emphasis);
+    theme.set_accent_subtle(tokens.accent_subtle);
+    theme.set_neutral_muted(tokens.neutral_muted);
+    theme.set_danger_emphasis(tokens.danger_emphasis);
+    theme.set_success_fg(tokens.success_fg);
+    theme.set_success_emphasis(tokens.success_emphasis);
+    theme.set_warning_fg(tokens.warning_fg);
+    theme.set_warning_emphasis(tokens.warning_emphasis);
+    theme.set_shadow(tokens.shadow);
+    theme.set_table_row_selected(tokens.table_row_selected);
+    theme.set_radius_control(tokens.radius_control);
+    theme.set_radius_card(tokens.radius_card);
+    theme.set_radius_login(tokens.radius_login);
+    theme.set_font_title_1(tokens.font_title_1);
+    theme.set_font_title_2(tokens.font_title_2);
+    theme.set_font_title_3(tokens.font_title_3);
+    theme.set_font_title_4(tokens.font_title_4);
+    theme.set_font_small(tokens.font_small);
+    theme.set_control_height(tokens.control_height);
+    theme.set_control_height_sm(tokens.control_height_sm);
+    theme.set_toolbar_height(tokens.toolbar_height);
+    theme.set_table_header_height(tokens.table_header_height);
+    theme.set_table_row_height(tokens.table_row_height);
+    theme.set_table_row_height_compact(tokens.table_row_height_compact);
+    theme.set_shadow_blur_1(tokens.shadow_blur_1);
+    theme.set_shadow_blur_2(tokens.shadow_blur_2);
+    theme.set_shadow_blur_3(tokens.shadow_blur_3);
+    theme.set_shadow_offset_y(tokens.shadow_offset_y);
+    theme.set_icon_size(tokens.icon_size);
+    theme.set_icon_size_sm(tokens.icon_size_sm);
+    theme.set_icon_button_size(tokens.icon_button_size);
+    theme.set_focus_ring_width(tokens.focus_ring_width);
     theme.set_designer_canvas_bg(tokens.designer_canvas_bg);
     theme.set_designer_canvas_grid(tokens.designer_canvas_grid);
     theme.set_designer_paper_border(tokens.designer_paper_border);
@@ -232,30 +335,30 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_designer_status_height(STATUS_BAR_HEIGHT_PX);
 }
 
-/// 主题令牌集合：颜色、圆角与基础字号。
+/// 主题令牌集合：Primer 颜色、字号、控件度量、圆角与阴影。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     /// 窗口背景色。
     pub bg: Rgba,
-    /// 卡片、次级表面色。
+    /// 卡片、次级表面色（`bg_subtle` 的旧别名）。
     pub surface: Rgba,
     /// 边框色。
     pub border: Rgba,
-    /// 正文文字色。
+    /// 正文文字色（`fg` 的旧别名）。
     pub text: Rgba,
-    /// 弱化文字色。
+    /// 弱化文字色（`fg_muted` 的旧别名）。
     pub muted: Rgba,
-    /// 主色。
+    /// 主色（`accent_emphasis` 的旧别名）。
     pub primary: Rgba,
-    /// 主色悬停态。
+    /// 主色悬停态；按 Primer 语义保持与主色一致，不加深。
     pub primary_hover: Rgba,
-    /// 危险操作色。
+    /// 危险操作色（`danger_emphasis` 的旧别名）。
     pub danger: Rgba,
-    /// 成功状态色。
+    /// 成功状态色（`success_fg` 的旧别名）。
     pub success: Rgba,
-    /// 警告状态色。
+    /// 警告状态色（`warning_fg` 的旧别名）。
     pub warning: Rgba,
-    /// 中等圆角半径（像素）。
+    /// 中等圆角半径（像素，`radius_card` 的旧别名）。
     pub radius_md: f32,
     /// 间距/内边距令牌（像素，按 UI 缩放折算；顺序对应 spacing-0/1/2/…/32）。
     pub spacing: [f32; 13],
@@ -263,9 +366,9 @@ pub struct ThemeTokens {
     pub font_size_md: f32,
     /// 主色/危险色按钮前景色。
     pub on_primary: Rgba,
-    /// 小号字号（像素，已按 UI 缩放折算）。
+    /// 小号字号（像素，已按 UI 缩放折算；旧令牌，新增代码优先用 `font_small`）。
     pub font_size_sm: f32,
-    /// 表格/列表行高（像素，已按 UI 缩放折算）。
+    /// 菜单/列表紧凑行高（像素，已按 UI 缩放折算；`table_row_height_compact` 的旧别名）。
     pub row_height: f32,
     /// 设计器工作区底色。
     pub designer_canvas_bg: Rgba,
@@ -285,6 +388,84 @@ pub struct ThemeTokens {
     pub designer_ruler_bg: Rgba,
     /// 设计器标尺刻度与文字颜色。
     pub designer_ruler_text: Rgba,
+    /// 次级表面/卡片底色。
+    pub bg_subtle: Rgba,
+    /// 凹陷区域底色。
+    pub bg_inset: Rgba,
+    /// 正文文字色。
+    pub fg: Rgba,
+    /// 弱化文字色。
+    pub fg_muted: Rgba,
+    /// 更弱的辅助文字/图标色。
+    pub fg_subtle: Rgba,
+    /// 弱化边框色。
+    pub border_muted: Rgba,
+    /// 强调色文字/图标色。
+    pub accent_fg: Rgba,
+    /// 强调色填充按钮/焦点环色。
+    pub accent_emphasis: Rgba,
+    /// 强调色选中/悬浮底色。
+    pub accent_subtle: Rgba,
+    /// 中性遮罩/悬浮底色。
+    pub neutral_muted: Rgba,
+    /// 危险操作强调色。
+    pub danger_emphasis: Rgba,
+    /// 成功状态文字色。
+    pub success_fg: Rgba,
+    /// 成功状态填充色。
+    pub success_emphasis: Rgba,
+    /// 警告状态文字色。
+    pub warning_fg: Rgba,
+    /// 警告状态填充色。
+    pub warning_emphasis: Rgba,
+    /// 阴影颜色。
+    pub shadow: Rgba,
+    /// 表格选中行底色。
+    pub table_row_selected: Rgba,
+    /// 控件圆角半径（像素，已按 UI 缩放折算）。
+    pub radius_control: f32,
+    /// 卡片与弹窗圆角半径（像素，已按 UI 缩放折算）。
+    pub radius_card: f32,
+    /// 登录/许可证/数据库页卡片圆角半径（像素，已按 UI 缩放折算）。
+    pub radius_login: f32,
+    /// 一级标题字号（像素，已按 UI 缩放折算）。
+    pub font_title_1: f32,
+    /// 二级标题字号（像素，已按 UI 缩放折算）。
+    pub font_title_2: f32,
+    /// 三级标题字号（像素，已按 UI 缩放折算）。
+    pub font_title_3: f32,
+    /// 四级标题字号（像素，已按 UI 缩放折算）。
+    pub font_title_4: f32,
+    /// 小号字号（像素，已按 UI 缩放折算）。
+    pub font_small: f32,
+    /// 常规控件高度（像素，已按 UI 缩放折算）。
+    pub control_height: f32,
+    /// 小号控件高度（像素，已按 UI 缩放折算）。
+    pub control_height_sm: f32,
+    /// 页面工具栏高度（像素，已按 UI 缩放折算）。
+    pub toolbar_height: f32,
+    /// 表格表头高度（像素，已按 UI 缩放折算）。
+    pub table_header_height: f32,
+    /// 表格默认行高（像素，已按 UI 缩放折算）。
+    pub table_row_height: f32,
+    /// 表格紧凑行高（像素，已按 UI 缩放折算）。
+    pub table_row_height_compact: f32,
+    /// 一级阴影模糊半径（像素，已按 UI 缩放折算）。
+    pub shadow_blur_1: f32,
+    /// 二级阴影模糊半径（像素，已按 UI 缩放折算）。
+    pub shadow_blur_2: f32,
+    /// 三级阴影模糊半径（像素，已按 UI 缩放折算）。
+    pub shadow_blur_3: f32,
+    /// 阴影垂直偏移（像素，已按 UI 缩放折算）。
+    pub shadow_offset_y: f32,
+    /// 常规图标边长（像素，已按 UI 缩放折算）。
+    pub icon_size: f32,
+    /// 工具栏/正文图标边长（像素，已按 UI 缩放折算）。
+    pub icon_size_sm: f32,
+    /// 常规图标按钮边长（像素，已按 UI 缩放折算）。
+    pub icon_button_size: f32,
+    /// 焦点环描边宽度（像素，已按 UI 缩放折算）。
+    pub focus_ring_width: f32,
 }
 
 /// 一组不含强调色的基础配色，供浅色与深色主题复用。
@@ -292,44 +473,76 @@ pub struct ThemeTokens {
 struct Palette {
     /// 窗口背景色。
     bg: Rgba,
-    /// 卡片、次级表面色。
-    surface: Rgba,
+    /// 次级表面/卡片底色。
+    bg_subtle: Rgba,
+    /// 凹陷区域底色。
+    bg_inset: Rgba,
+    /// 正文文字色。
+    fg: Rgba,
+    /// 弱化文字色。
+    fg_muted: Rgba,
+    /// 更弱的辅助文字/图标色。
+    fg_subtle: Rgba,
     /// 边框色。
     border: Rgba,
-    /// 正文文字色。
-    text: Rgba,
-    /// 弱化文字色。
-    muted: Rgba,
-    /// 危险操作色。
-    danger: Rgba,
-    /// 成功状态色。
-    success: Rgba,
-    /// 警告状态色。
-    warning: Rgba,
+    /// 弱化边框色。
+    border_muted: Rgba,
+    /// 中性遮罩/悬浮底色。
+    neutral_muted: Rgba,
+    /// 危险操作强调色。
+    danger_emphasis: Rgba,
+    /// 成功状态文字色。
+    success_fg: Rgba,
+    /// 成功状态填充色。
+    success_emphasis: Rgba,
+    /// 警告状态文字色。
+    warning_fg: Rgba,
+    /// 警告状态填充色。
+    warning_emphasis: Rgba,
+    /// 阴影颜色。
+    shadow: Rgba,
+    /// 表格选中行底色。
+    table_row_selected: Rgba,
 }
 
-/// 浅色主题基础配色（GitHub Primer Light 风格）。
+/// 浅色主题基础配色（Primer Light）。
 const LIGHT_PALETTE: Palette = Palette {
-    bg: Color::from_rgb_u8(0xff, 0xff, 0xff),
-    surface: Color::from_rgb_u8(0xf6, 0xf8, 0xfa),
-    border: Color::from_rgb_u8(0xd0, 0xd7, 0xde),
-    text: Color::from_rgb_u8(0x1f, 0x23, 0x28),
-    muted: Color::from_rgb_u8(0x65, 0x6d, 0x76),
-    danger: Color::from_rgb_u8(0xcf, 0x22, 0x2e),
-    success: Color::from_rgb_u8(0x1a, 0x7f, 0x37),
-    warning: Color::from_rgb_u8(0x9a, 0x67, 0x00),
+    bg: rgb(0xff, 0xff, 0xff),
+    bg_subtle: rgb(0xf6, 0xf8, 0xfa),
+    bg_inset: rgb(0xf6, 0xf8, 0xfa),
+    fg: rgb(0x24, 0x29, 0x2f),
+    fg_muted: rgb(0x57, 0x60, 0x6a),
+    fg_subtle: rgb(0x6e, 0x77, 0x81),
+    border: rgb(0xd0, 0xd7, 0xde),
+    border_muted: rgb(0xd0, 0xd7, 0xde),
+    neutral_muted: rgba(0xaf, 0xb8, 0xc1, 0x33),
+    danger_emphasis: rgb(0xcf, 0x22, 0x2e),
+    success_fg: rgb(0x1a, 0x7f, 0x37),
+    success_emphasis: rgb(0x2d, 0xa4, 0x4e),
+    warning_fg: rgb(0x9a, 0x67, 0x00),
+    warning_emphasis: rgb(0xbf, 0x87, 0x00),
+    shadow: rgb(0xd0, 0xd7, 0xde),
+    table_row_selected: rgb(0xea, 0xee, 0xf2),
 };
 
-/// 深色主题基础配色（GitHub Primer Dark 风格）。
+/// 深色主题基础配色（Primer Dark）。
 const DARK_PALETTE: Palette = Palette {
-    bg: Color::from_rgb_u8(0x0d, 0x11, 0x17),
-    surface: Color::from_rgb_u8(0x16, 0x1b, 0x22),
-    border: Color::from_rgb_u8(0x30, 0x36, 0x3d),
-    text: Color::from_rgb_u8(0xe6, 0xed, 0xf3),
-    muted: Color::from_rgb_u8(0x8d, 0x96, 0xa0),
-    danger: Color::from_rgb_u8(0xf8, 0x51, 0x49),
-    success: Color::from_rgb_u8(0x3f, 0xb9, 0x50),
-    warning: Color::from_rgb_u8(0xd2, 0x99, 0x22),
+    bg: rgb(0x0d, 0x11, 0x17),
+    bg_subtle: rgb(0x16, 0x1b, 0x22),
+    bg_inset: rgb(0x01, 0x04, 0x09),
+    fg: rgb(0xc9, 0xd1, 0xd9),
+    fg_muted: rgb(0x8b, 0x94, 0x9e),
+    fg_subtle: rgb(0x6e, 0x76, 0x81),
+    border: rgb(0x30, 0x36, 0x3d),
+    border_muted: rgb(0x21, 0x26, 0x2d),
+    neutral_muted: rgba(0x6e, 0x76, 0x81, 0x33),
+    danger_emphasis: rgb(0xda, 0x36, 0x33),
+    success_fg: rgb(0x3f, 0xb9, 0x50),
+    success_emphasis: rgb(0x23, 0x86, 0x36),
+    warning_fg: rgb(0xd2, 0x99, 0x22),
+    warning_emphasis: rgb(0x9e, 0x6a, 0x03),
+    shadow: rgb(0x01, 0x04, 0x09),
+    table_row_selected: rgb(0x21, 0x26, 0x2d),
 };
 
 /// 把基准度量按 UI 缩放百分比折算。
@@ -362,58 +575,102 @@ pub fn scale_index(percent: u32) -> i32 {
         .map_or(0, |index| index as i32)
 }
 
-/// 返回强调色对应的主色与悬停色。
+/// 强调色在指定明暗模式下的三档颜色。
+#[derive(Clone, Copy)]
+struct AccentPalette {
+    /// 文字/图标颜色。
+    fg: Rgba,
+    /// 填充按钮/焦点环颜色。
+    emphasis: Rgba,
+    /// 选中/悬浮底色。
+    subtle: Rgba,
+}
+
+/// 返回强调色对应的文字、填充与选中底色。
 ///
-/// `accent` 为选定的强调色；返回值依次为主色与悬停色。
-fn accent_colors(accent: AccentColor) -> (Rgba, Rgba) {
-    match accent {
-        AccentColor::Blue => (
-            Color::from_rgb_u8(0x09, 0x69, 0xda),
-            Color::from_rgb_u8(0x05, 0x50, 0xae),
-        ),
-        AccentColor::Purple => (
-            Color::from_rgb_u8(0x82, 0x50, 0xdf),
-            Color::from_rgb_u8(0x66, 0x39, 0xba),
-        ),
-        AccentColor::Green => (
-            Color::from_rgb_u8(0x1a, 0x7f, 0x37),
-            Color::from_rgb_u8(0x11, 0x63, 0x29),
-        ),
-        AccentColor::Orange => (
-            Color::from_rgb_u8(0xbc, 0x4c, 0x00),
-            Color::from_rgb_u8(0x95, 0x38, 0x00),
-        ),
-        AccentColor::Red => (
-            Color::from_rgb_u8(0xcf, 0x22, 0x2e),
-            Color::from_rgb_u8(0xa4, 0x0e, 0x26),
-        ),
+/// 形参 `accent`：选定的强调色；
+/// 形参 `dark`：是否使用深色模式；深色下的文字色取 Primer 深色色阶以保证对比度。
+fn accent_palette(accent: AccentColor, dark: bool) -> AccentPalette {
+    match (accent, dark) {
+        (AccentColor::Blue, false) => AccentPalette {
+            fg: rgb(0x09, 0x69, 0xda),
+            emphasis: rgb(0x09, 0x69, 0xda),
+            subtle: rgb(0xdd, 0xf4, 0xff),
+        },
+        (AccentColor::Blue, true) => AccentPalette {
+            fg: rgb(0x58, 0xa6, 0xff),
+            emphasis: rgb(0x1f, 0x6f, 0xeb),
+            subtle: rgba(0x38, 0x8b, 0xfd, 0x26),
+        },
+        (AccentColor::Purple, false) => AccentPalette {
+            fg: rgb(0x82, 0x50, 0xdf),
+            emphasis: rgb(0x82, 0x50, 0xdf),
+            subtle: rgb(0xfb, 0xef, 0xff),
+        },
+        (AccentColor::Purple, true) => AccentPalette {
+            fg: rgb(0xbc, 0x8c, 0xff),
+            emphasis: rgb(0x89, 0x57, 0xe5),
+            subtle: rgba(0xa3, 0x71, 0xf7, 0x26),
+        },
+        (AccentColor::Green, false) => AccentPalette {
+            fg: rgb(0x1a, 0x7f, 0x37),
+            emphasis: rgb(0x1a, 0x7f, 0x37),
+            subtle: rgb(0xda, 0xfb, 0xe1),
+        },
+        (AccentColor::Green, true) => AccentPalette {
+            fg: rgb(0x3f, 0xb9, 0x50),
+            emphasis: rgb(0x23, 0x86, 0x36),
+            subtle: rgba(0x2e, 0xa0, 0x43, 0x26),
+        },
+        (AccentColor::Orange, false) => AccentPalette {
+            fg: rgb(0xbc, 0x4c, 0x00),
+            emphasis: rgb(0xbc, 0x4c, 0x00),
+            subtle: rgb(0xff, 0xf1, 0xe5),
+        },
+        (AccentColor::Orange, true) => AccentPalette {
+            fg: rgb(0xf0, 0x88, 0x3e),
+            emphasis: rgb(0xbd, 0x56, 0x1d),
+            subtle: rgba(0xdb, 0x6d, 0x28, 0x26),
+        },
+        (AccentColor::Red, false) => AccentPalette {
+            fg: rgb(0xcf, 0x22, 0x2e),
+            emphasis: rgb(0xcf, 0x22, 0x2e),
+            subtle: rgb(0xff, 0xeb, 0xe9),
+        },
+        (AccentColor::Red, true) => AccentPalette {
+            fg: rgb(0xff, 0x7b, 0x72),
+            emphasis: rgb(0xda, 0x36, 0x33),
+            subtle: rgba(0xf8, 0x51, 0x49, 0x26),
+        },
     }
 }
 
 /// 计算一套主题令牌。
 ///
 /// `dark` 表示是否使用深色配色；`accent` 为强调色；`scale_percent` 为 UI 缩放百分比，
-/// 作用于字号与行高等度量，颜色与圆角不随缩放变化。
+/// 作用于字号、控件高度、行高、圆角与阴影等度量，颜色不随缩放变化。
 pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> ThemeTokens {
     let palette = if dark { DARK_PALETTE } else { LIGHT_PALETTE };
-    let (primary, primary_hover) = accent_colors(accent);
+    let accent = accent_palette(accent, dark);
+    let scale = |base: f32| scale_metric(base, scale_percent);
     ThemeTokens {
         bg: palette.bg,
-        surface: palette.surface,
+        surface: palette.bg_subtle,
         border: palette.border,
-        text: palette.text,
-        muted: palette.muted,
-        primary,
-        primary_hover,
-        danger: palette.danger,
-        success: palette.success,
-        warning: palette.warning,
-        radius_md: RADIUS_MD,
+        text: palette.fg,
+        muted: palette.fg_muted,
+        primary: accent.emphasis,
+        // 按 Primer 状态语义，主色悬停保持 accent-emphasis，不加深。
+        primary_hover: accent.emphasis,
+        danger: palette.danger_emphasis,
+        success: palette.success_fg,
+        warning: palette.warning_fg,
+        radius_md: scale(RADIUS_CARD),
         spacing: SPACING_STEPS.map(|value| scale_metric(value, scale_percent)),
-        font_size_md: scale_metric(BASE_FONT_SIZE_MD, scale_percent),
+        font_size_md: scale(BASE_FONT_SIZE_MD),
         on_primary: ON_PRIMARY,
-        font_size_sm: scale_metric(BASE_FONT_SIZE_SM, scale_percent),
-        row_height: scale_metric(ROW_HEIGHT, scale_percent),
+        font_size_sm: scale(BASE_FONT_SIZE_SM),
+        row_height: scale(TABLE_ROW_HEIGHT_COMPACT),
         // 画布工作区/网格随浅深主题切换；选中/参考线/框选使用源设计器固定色。
         designer_canvas_bg: if dark {
             Color::from_rgb_u8(0x21, 0x26, 0x2d)
@@ -434,8 +691,47 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         designer_guide: Color::from_rgb_u8(0x32, 0xc7, 0xae),
         designer_cursor: Color::from_rgb_u8(0xe5, 0x48, 0x4d),
         designer_marquee: Color::from_rgb_u8(0x1e, 0x90, 0xff),
-        designer_ruler_bg: palette.surface,
-        designer_ruler_text: palette.muted,
+        designer_ruler_bg: palette.bg_subtle,
+        designer_ruler_text: palette.fg_muted,
+        bg_subtle: palette.bg_subtle,
+        bg_inset: palette.bg_inset,
+        fg: palette.fg,
+        fg_muted: palette.fg_muted,
+        fg_subtle: palette.fg_subtle,
+        border_muted: palette.border_muted,
+        accent_fg: accent.fg,
+        accent_emphasis: accent.emphasis,
+        accent_subtle: accent.subtle,
+        neutral_muted: palette.neutral_muted,
+        danger_emphasis: palette.danger_emphasis,
+        success_fg: palette.success_fg,
+        success_emphasis: palette.success_emphasis,
+        warning_fg: palette.warning_fg,
+        warning_emphasis: palette.warning_emphasis,
+        shadow: palette.shadow,
+        table_row_selected: palette.table_row_selected,
+        radius_control: scale(RADIUS_CONTROL),
+        radius_card: scale(RADIUS_CARD),
+        radius_login: scale(RADIUS_LOGIN),
+        font_title_1: scale(FONT_TITLE_SIZES[0]),
+        font_title_2: scale(FONT_TITLE_SIZES[1]),
+        font_title_3: scale(FONT_TITLE_SIZES[2]),
+        font_title_4: scale(FONT_TITLE_SIZES[3]),
+        font_small: scale(BASE_FONT_SMALL),
+        control_height: scale(CONTROL_HEIGHT),
+        control_height_sm: scale(CONTROL_HEIGHT_SM),
+        toolbar_height: scale(TOOLBAR_HEIGHT),
+        table_header_height: scale(TABLE_HEADER_HEIGHT),
+        table_row_height: scale(TABLE_ROW_HEIGHT),
+        table_row_height_compact: scale(TABLE_ROW_HEIGHT_COMPACT),
+        shadow_blur_1: scale(SHADOW_BLUR_1),
+        shadow_blur_2: scale(SHADOW_BLUR_2),
+        shadow_blur_3: scale(SHADOW_BLUR_3),
+        shadow_offset_y: scale(SHADOW_OFFSET_Y),
+        icon_size: scale(ICON_SIZE),
+        icon_size_sm: scale(ICON_SIZE_SM),
+        icon_button_size: scale(ICON_BUTTON_SIZE),
+        focus_ring_width: scale(FOCUS_RING_WIDTH),
     }
 }
 
@@ -532,6 +828,119 @@ mod tests {
         assert_eq!(scale_metric(14.0, 100), 14.0);
         assert_eq!(scale_metric(14.0, 150), 21.0);
         assert_eq!(scale_metric(14.0, 50), 7.0);
+    }
+
+    #[test]
+    fn should_use_primer_light_and_dark_tokens() {
+        let light = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(light.bg, Color::from_rgb_u8(0xff, 0xff, 0xff));
+        assert_eq!(light.bg_subtle, Color::from_rgb_u8(0xf6, 0xf8, 0xfa));
+        assert_eq!(light.bg_inset, Color::from_rgb_u8(0xf6, 0xf8, 0xfa));
+        assert_eq!(light.fg, Color::from_rgb_u8(0x24, 0x29, 0x2f));
+        assert_eq!(light.fg_muted, Color::from_rgb_u8(0x57, 0x60, 0x6a));
+        assert_eq!(light.fg_subtle, Color::from_rgb_u8(0x6e, 0x77, 0x81));
+        assert_eq!(light.border, Color::from_rgb_u8(0xd0, 0xd7, 0xde));
+        assert_eq!(light.border_muted, Color::from_rgb_u8(0xd0, 0xd7, 0xde));
+        assert_eq!(light.accent_fg, Color::from_rgb_u8(0x09, 0x69, 0xda));
+        assert_eq!(light.accent_emphasis, Color::from_rgb_u8(0x09, 0x69, 0xda));
+        assert_eq!(light.accent_subtle, Color::from_rgb_u8(0xdd, 0xf4, 0xff));
+        assert_eq!(
+            light.neutral_muted,
+            Color::from_argb_u8(0x33, 0xaf, 0xb8, 0xc1)
+        );
+        assert_eq!(light.danger_emphasis, Color::from_rgb_u8(0xcf, 0x22, 0x2e));
+        assert_eq!(light.success_fg, Color::from_rgb_u8(0x1a, 0x7f, 0x37));
+        assert_eq!(light.success_emphasis, Color::from_rgb_u8(0x2d, 0xa4, 0x4e));
+        assert_eq!(light.warning_fg, Color::from_rgb_u8(0x9a, 0x67, 0x00));
+        assert_eq!(light.warning_emphasis, Color::from_rgb_u8(0xbf, 0x87, 0x00));
+        assert_eq!(light.shadow, Color::from_rgb_u8(0xd0, 0xd7, 0xde));
+        assert_eq!(
+            light.table_row_selected,
+            Color::from_rgb_u8(0xea, 0xee, 0xf2)
+        );
+
+        let dark = compute_theme(true, AccentColor::Blue, 100);
+        assert_eq!(dark.bg, Color::from_rgb_u8(0x0d, 0x11, 0x17));
+        assert_eq!(dark.bg_subtle, Color::from_rgb_u8(0x16, 0x1b, 0x22));
+        assert_eq!(dark.bg_inset, Color::from_rgb_u8(0x01, 0x04, 0x09));
+        assert_eq!(dark.fg, Color::from_rgb_u8(0xc9, 0xd1, 0xd9));
+        assert_eq!(dark.fg_muted, Color::from_rgb_u8(0x8b, 0x94, 0x9e));
+        assert_eq!(dark.fg_subtle, Color::from_rgb_u8(0x6e, 0x76, 0x81));
+        assert_eq!(dark.border, Color::from_rgb_u8(0x30, 0x36, 0x3d));
+        assert_eq!(dark.border_muted, Color::from_rgb_u8(0x21, 0x26, 0x2d));
+        assert_eq!(dark.accent_fg, Color::from_rgb_u8(0x58, 0xa6, 0xff));
+        assert_eq!(dark.accent_emphasis, Color::from_rgb_u8(0x1f, 0x6f, 0xeb));
+        assert_eq!(
+            dark.accent_subtle,
+            Color::from_argb_u8(0x26, 0x38, 0x8b, 0xfd)
+        );
+        assert_eq!(
+            dark.neutral_muted,
+            Color::from_argb_u8(0x33, 0x6e, 0x76, 0x81)
+        );
+        assert_eq!(dark.danger_emphasis, Color::from_rgb_u8(0xda, 0x36, 0x33));
+        assert_eq!(dark.success_fg, Color::from_rgb_u8(0x3f, 0xb9, 0x50));
+        assert_eq!(dark.success_emphasis, Color::from_rgb_u8(0x23, 0x86, 0x36));
+        assert_eq!(dark.warning_fg, Color::from_rgb_u8(0xd2, 0x99, 0x22));
+        assert_eq!(dark.warning_emphasis, Color::from_rgb_u8(0x9e, 0x6a, 0x03));
+        assert_eq!(dark.shadow, Color::from_rgb_u8(0x01, 0x04, 0x09));
+        assert_eq!(
+            dark.table_row_selected,
+            Color::from_rgb_u8(0x21, 0x26, 0x2d)
+        );
+    }
+
+    #[test]
+    fn should_keep_legacy_token_aliases() {
+        for dark in [false, true] {
+            let tokens = compute_theme(dark, AccentColor::Blue, 100);
+            assert_eq!(tokens.primary, tokens.accent_emphasis);
+            assert_eq!(tokens.surface, tokens.bg_subtle);
+            assert_eq!(tokens.text, tokens.fg);
+            assert_eq!(tokens.muted, tokens.fg_muted);
+            assert_eq!(tokens.danger, tokens.danger_emphasis);
+            assert_eq!(tokens.success, tokens.success_fg);
+            assert_eq!(tokens.warning, tokens.warning_fg);
+        }
+    }
+
+    #[test]
+    fn should_use_primer_typography_and_radii() {
+        let tokens = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(tokens.font_title_1, 28.0);
+        assert_eq!(tokens.font_title_2, 24.5);
+        assert_eq!(tokens.font_title_3, 21.0);
+        assert_eq!(tokens.font_title_4, 17.5);
+        assert_eq!(tokens.font_small, 11.2);
+        assert_eq!(tokens.control_height_sm, 26.0);
+        assert_eq!(tokens.table_header_height, 40.0);
+        assert_eq!(tokens.table_row_height_compact, 32.0);
+        assert_eq!(tokens.radius_control, 4.0);
+        assert_eq!(tokens.radius_card, 6.0);
+        assert_eq!(tokens.radius_login, 12.0);
+        assert_eq!(tokens.shadow_blur_1, 2.0);
+        assert_eq!(tokens.shadow_blur_2, 8.0);
+        assert_eq!(tokens.shadow_blur_3, 12.0);
+        assert_eq!(tokens.shadow_offset_y, 2.0);
+
+        let scaled = compute_theme(false, AccentColor::Blue, 200);
+        assert_eq!(scaled.font_title_1, 56.0);
+        assert_eq!(scaled.radius_login, 24.0);
+        assert_eq!(scaled.shadow_blur_3, 24.0);
+        assert_eq!(scaled.shadow_offset_y, 4.0);
+        assert_eq!(scaled.control_height_sm, 52.0);
+    }
+
+    #[test]
+    fn should_scale_all_component_metrics() {
+        let at_100 = compute_theme(false, AccentColor::Blue, 100);
+        let at_200 = compute_theme(false, AccentColor::Blue, 200);
+        assert_eq!(at_100.control_height, 33.0);
+        assert_eq!(at_200.control_height, 66.0);
+        assert_eq!(at_100.toolbar_height, 40.0);
+        assert_eq!(at_200.toolbar_height, 80.0);
+        assert_eq!(at_100.table_row_height, 42.0);
+        assert_eq!(at_200.table_row_height, 84.0);
     }
 
     #[test]

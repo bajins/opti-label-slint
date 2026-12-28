@@ -148,7 +148,7 @@ component DataCell inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height;
         text: root.value;
-        color: root.selected ? Theme.primary : Theme.text;
+        color: root.selected ? Theme.accent-fg : Theme.text;
         font-size: Theme.font-size-md;
         align: root.align;
     }
@@ -402,7 +402,7 @@ export component DatabaseQueryPage inherits Rectangle {
 
                     Text {
                         text: "数据表";
-                        color: Theme.primary;
+                        color: Theme.accent-fg;
                         font-size: Theme.font-size-md;
                         font-weight: 600;
                         accessible-role: text;
@@ -484,7 +484,7 @@ export component DatabaseQueryPage inherits Rectangle {
                                             width: parent.width - 20px;
                                             height: parent.height;
                                             text: item.label;
-                                            color: item.name == DatabaseQueryState.selected-table ? Theme.primary : Theme.text;
+                                            color: item.name == DatabaseQueryState.selected-table ? Theme.accent-fg : Theme.text;
                                             font-size: Theme.font-size-md;
                                             align: 0;
                                         }
@@ -543,7 +543,7 @@ export component DatabaseQueryPage inherits Rectangle {
 
                     Text {
                         text: "字段详情";
-                        color: Theme.primary;
+                        color: Theme.accent-fg;
                         font-size: Theme.font-size-md;
                         font-weight: 600;
                         accessible-role: text;

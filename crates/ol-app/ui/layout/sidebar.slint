@@ -91,7 +91,7 @@ component NavRowItem inherits Rectangle {
 
         Text {
             text: root.data.title;
-            color: root.selected ? Theme.primary : Theme.text;
+            color: root.selected ? Theme.accent-fg : Theme.text;
             font-size: Theme.font-size-md;
             font-weight: root.data.group ? 600 : 400;
             vertical-alignment: center;
@@ -372,7 +372,7 @@ export component Sidebar inherits Rectangle {
 
             Text {
                 text: "v" + root.version;
-                color: version-touch.has-hover ? Theme.primary : Theme.muted;
+                color: version-touch.has-hover ? Theme.accent-fg : Theme.muted;
                 font-size: 12px;
                 horizontal-alignment: center;
                 vertical-alignment: center;

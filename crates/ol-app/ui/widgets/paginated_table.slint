@@ -127,7 +127,7 @@ component TableHeaderCell inherits Rectangle {
             width: 12px;
             height: parent.height;
             text: root.sort-asc ? "▲" : "▼";
-            color: Theme.primary;
+            color: Theme.accent-fg;
             font-size: Theme.font-size-sm;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -256,7 +256,7 @@ component TableDataCell inherits Rectangle {
             width: parent.width - 16px;
             height: parent.height;
             text: root.cell.text;
-            color: Theme.primary;
+            color: Theme.accent-fg;
             align: root.column.align;
         }
 

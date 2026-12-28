@@ -233,7 +233,7 @@ component ImagePathLink inherits Rectangle {
         y: 4px;
         width: parent.width;
         text: root.text;
-        color: link-touch.has-hover ? Theme.primary-hover : Theme.primary;
+        color: link-touch.has-hover ? Theme.accent-emphasis : Theme.accent-fg;
         font-size: Theme.font-size-md;
         wrap: word-wrap;
     }
@@ -569,7 +569,7 @@ component SubTable inherits Rectangle {
                                     width: parent.width - 16px;
                                     height: parent.height;
                                     text: cell.text;
-                                    color: cell.kind == 1 ? (cell.text == "已启用" ? Theme.success : Theme.muted) : (cell.kind == 5 ? Theme.primary : Theme.text);
+                                    color: cell.kind == 1 ? (cell.text == "已启用" ? Theme.success : Theme.muted) : (cell.kind == 5 ? Theme.accent-fg : Theme.text);
                                     align: cell.kind == 3 || cell.kind == 4 ? 1 : col.align;
                                 }
                             }

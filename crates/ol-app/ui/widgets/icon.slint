@@ -9,8 +9,8 @@ import { Theme } from "../theme.slint";
 export component FeatherIcon inherits Text {
     // 字形文本，取 FeatherIcons 全局的图标常量。
     in property <string> glyph;
-    // 字形字号，同时作为控件边长；14px 用于工具栏，16px 用于常规按钮。
-    in property <length> icon-size: 16px;
+    // 字形字号，同时作为控件边长；默认取常规图标令牌，工具栏可用 Theme.icon-size-sm。
+    in property <length> icon-size: Theme.icon-size;
     // 字形颜色。
     in property <color> icon-color: Theme.text;
 
@@ -30,7 +30,7 @@ export component MaterialIcon inherits Text {
     // 字形文本，取 MaterialIcons 全局的图标常量。
     in property <string> glyph;
     // 字形字号，同时作为控件边长。
-    in property <length> icon-size: 16px;
+    in property <length> icon-size: Theme.icon-size;
     // 字形颜色。
     in property <color> icon-color: Theme.text;
 
@@ -45,7 +45,7 @@ export component MaterialIcon inherits Text {
     accessible-role: none;
 }
 
-// 图标按钮：26/32px 方形按钮，悬停/按下/禁用/焦点环齐全，Enter/Space 与鼠标点击等价。
+// 图标按钮：方形按钮，悬停/按下/禁用/焦点环齐全，Enter/Space 与鼠标点击等价。
 export component IconButton inherits Rectangle {
     // 字形文本：family 为 0 时取 FeatherIcons 常量，为 1 时取 MaterialIcons 常量。
     in property <string> glyph;
@@ -53,7 +53,7 @@ export component IconButton inherits Rectangle {
     in property <int> family: 0;
     // 无障碍名称（读屏与提示文案）；按钮本身不显示文字。
     in property <string> label;
-    // 尺寸档位：0 紧凑 26px（工具栏/分页），1 常规 32px。
+    // 尺寸档位：0 紧凑（control-height-sm），1 常规（icon-button-size）。
     in property <int> size: 0;
     in property <bool> enabled: true;
     callback clicked();
@@ -66,14 +66,23 @@ export component IconButton inherits Rectangle {
         focus-scope.focus();
     }
 
-    width: root.size == 0 ? 26px : 32px;
-    height: root.size == 0 ? 26px : 32px;
+    width: root.size == 0 ? Theme.control-height-sm : Theme.icon-button-size;
+    height: root.size == 0 ? Theme.control-height-sm : Theme.icon-button-size;
     border-radius: Theme.radius-md;
     background: root.enabled && touch.has-hover ? Theme.surface : transparent;
     opacity: root.enabled ? 1 : 0.55;
 
-    // 图标字号按尺寸档位取 14/16px，与源工具栏/常规按钮图标一致。
-    property <length> icon-px: root.size == 0 ? 14px : 16px;
+    // 图标字号按尺寸档位取小号/常规令牌，与源工具栏/常规按钮图标一致。
+    property <length> icon-px: root.size == 0 ? Theme.icon-size-sm : Theme.icon-size;
+
+    // 按下反馈层：位于字形之下，轻微压暗，不改变字形颜色。
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius-md;
+        background: Theme.scrim;
+        opacity: root.enabled && touch.pressed ? 0.08 : 0;
+    }
 
     if root.family == 0 : FeatherIcon {
         x: (root.width - self.width) / 2;
@@ -91,21 +100,12 @@ export component IconButton inherits Rectangle {
         icon-color: root.enabled ? Theme.text : Theme.muted;
     }
 
-    // 按下反馈层：轻微压暗，不改变字形颜色。
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: Theme.radius-md;
-        background: Theme.scrim;
-        opacity: root.enabled && touch.pressed ? 0.08 : 0;
-    }
-
-    // 焦点环：主色 2px 内描边，保证暗色与浅色主题下均可见。
+    // 焦点环：主色内描边，保证暗色与浅色主题下均可见。
     if focus-scope.has-focus && root.enabled : Rectangle {
         width: 100%;
         height: 100%;
         background: transparent;
-        border-width: 2px;
+        border-width: Theme.focus-ring-width;
         border-radius: Theme.radius-md;
         border-color: Theme.primary;
     }

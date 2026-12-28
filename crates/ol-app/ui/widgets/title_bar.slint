@@ -37,7 +37,7 @@ export component TitleBarButton inherits Rectangle {
 
     Text {
         text: root.glyph;
-        color: root.danger && touch.has-hover ? Theme.on-primary : (root.active ? Theme.primary : Theme.text);
+        color: root.danger && touch.has-hover ? Theme.on-primary : (root.active ? Theme.accent-fg : Theme.text);
         font-size: 14px;
         horizontal-alignment: center;
         vertical-alignment: center;

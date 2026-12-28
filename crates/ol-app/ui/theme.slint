@@ -5,10 +5,11 @@ export global Theme {
     in-out property <color> bg: #ffffff;
     in-out property <color> surface: #f6f8fa;
     in-out property <color> border: #d0d7de;
-    in-out property <color> text: #1f2328;
-    in-out property <color> muted: #656d76;
+    in-out property <color> text: #24292f;
+    in-out property <color> muted: #57606a;
     in-out property <color> primary: #0969da;
-    in-out property <color> primary-hover: #0550ae;
+    // 主色悬停按 Primer 语义保持与主色一致，不加深。
+    in-out property <color> primary-hover: #0969da;
     // 主色/危险色按钮上的前景色，固定白色。
     in-out property <color> on-primary: #ffffff;
     // 模态遮罩与按下反馈的黑色底层（透明度由使用处叠加）。
@@ -16,7 +17,31 @@ export global Theme {
     in-out property <color> danger: #cf222e;
     in-out property <color> success: #1a7f37;
     in-out property <color> warning: #9a6700;
+    // Primer 基础色令牌：surface/text/muted/primary/danger/success/warning 为旧别名。
+    in-out property <color> bg-subtle: #f6f8fa;
+    in-out property <color> bg-inset: #f6f8fa;
+    in-out property <color> fg: #24292f;
+    in-out property <color> fg-muted: #57606a;
+    in-out property <color> fg-subtle: #6e7781;
+    in-out property <color> border-muted: #d0d7de;
+    // 文字/图标强调色；填充按钮与焦点环用 accent-emphasis。
+    in-out property <color> accent-fg: #0969da;
+    in-out property <color> accent-emphasis: #0969da;
+    in-out property <color> accent-subtle: #ddf4ff;
+    // 中性遮罩/悬浮底色（rgba(175,184,193,0.2)）。
+    in-out property <color> neutral-muted: #afb8c133;
+    in-out property <color> danger-emphasis: #cf222e;
+    in-out property <color> success-fg: #1a7f37;
+    in-out property <color> success-emphasis: #2da44e;
+    in-out property <color> warning-fg: #9a6700;
+    in-out property <color> warning-emphasis: #bf8700;
+    in-out property <color> shadow: #d0d7de;
+    in-out property <color> table-row-selected: #eaeef2;
     in-out property <length> radius-md: 6px;
+    // 控件/卡片/登录卡圆角，随 UI 缩放由 Rust 折算。
+    in-out property <length> radius-control: 4px;
+    in-out property <length> radius-card: 6px;
+    in-out property <length> radius-login: 12px;
     // 间距/内边距令牌（0/1/2/4/6/8/10/12/14/16/20/24/32px），随 UI 缩放由 Rust 折算。
     in-out property <length> spacing-0: 0px;
     in-out property <length> spacing-1: 1px;
@@ -34,8 +59,31 @@ export global Theme {
     in-out property <length> font-size-md: 14px;
     // 小号字号，随 UI 缩放由 Rust 折算。
     in-out property <length> font-size-sm: 12px;
-    // 表格与列表固定行高。
+    // 标题字号（28/24.5/21/17.5px）与小字号 11.2px，随 UI 缩放由 Rust 折算。
+    in-out property <length> font-title-1: 28px;
+    in-out property <length> font-title-2: 24.5px;
+    in-out property <length> font-title-3: 21px;
+    in-out property <length> font-title-4: 17.5px;
+    in-out property <length> font-small: 11.2px;
+    // 控件/工具栏/表格度量，随 UI 缩放由 Rust 折算。
+    in-out property <length> control-height: 33px;
+    in-out property <length> control-height-sm: 26px;
+    in-out property <length> toolbar-height: 40px;
+    in-out property <length> table-header-height: 40px;
+    in-out property <length> table-row-height: 42px;
+    in-out property <length> table-row-height-compact: 32px;
+    // 表格与列表固定行高（紧凑行高的旧别名）。
     in-out property <length> row-height: 32px;
+    // 阴影令牌：模糊半径 2/8/12px、垂直偏移 2px，随 UI 缩放由 Rust 折算。
+    in-out property <length> shadow-blur-1: 2px;
+    in-out property <length> shadow-blur-2: 8px;
+    in-out property <length> shadow-blur-3: 12px;
+    in-out property <length> shadow-offset-y: 2px;
+    // 图标尺寸与图标按钮尺寸，随 UI 缩放由 Rust 折算。
+    in-out property <length> icon-size: 16px;
+    in-out property <length> icon-size-sm: 14px;
+    in-out property <length> icon-button-size: 32px;
+    in-out property <length> focus-ring-width: 2px;
 
     // 设计器纸张底色（源 paperFillColor 空/非法时回退白色）。
     in-out property <color> designer-paper-fill: #ffffff;

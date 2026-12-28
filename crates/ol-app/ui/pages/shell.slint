@@ -275,7 +275,7 @@ component SearchDialog inherits Rectangle {
 
                                 Text {
                                     text: result.title;
-                                    color: i == root.selected ? Theme.primary : Theme.text;
+                                    color: i == root.selected ? Theme.accent-fg : Theme.text;
                                     font-size: Theme.font-size-md;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -358,7 +358,7 @@ component ThemeOption inherits Rectangle {
 
     Text {
         text: root.title;
-        color: root.active ? Theme.primary : Theme.text;
+        color: root.active ? Theme.accent-fg : Theme.text;
         font-size: Theme.font-size-md;
         horizontal-alignment: center;
         vertical-alignment: center;
