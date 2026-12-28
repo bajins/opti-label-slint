@@ -131,6 +131,21 @@ pub fn bind(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
+    show_inner(controller, false);
+}
+
+/// 从开发者验证页返回登录页：保留已填用户名与密码（源复用同一 LoginView 实例）。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn show_preserving_inputs(controller: &Rc<StartupController>) {
+    show_inner(controller, true);
+}
+
+/// 进入登录页的内部实现。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `preserve_inputs`：是否保留当前用户名/密码（仅开发者页返回时为 true）。
+fn show_inner(controller: &Rc<StartupController>, preserve_inputs: bool) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
@@ -140,8 +155,10 @@ pub fn show(controller: &Rc<StartupController>) {
         .set(controller.login_request.get().wrapping_add(1));
     controller.login_busy.set(false);
     window.set_login_error_text("".into());
-    window.set_login_username("".into());
-    window.set_login_password("".into());
+    if !preserve_inputs {
+        window.set_login_username("".into());
+        window.set_login_password("".into());
+    }
     window.set_trial_mode(controller.trial_mode.get());
     window.set_page(PAGE_LOGIN);
     // 每次进入登录页立即刷新倒计时，覆盖首次进入以及从开发者验证页返回的场景。

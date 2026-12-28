@@ -41,7 +41,7 @@ pub fn bind(controller: &Rc<StartupController>) {
 
     {
         let controller = Rc::clone(controller);
-        window.on_back_to_login(move || login::show(&controller));
+        window.on_back_to_login(move || login::show_preserving_inputs(&controller));
     }
 }
 
