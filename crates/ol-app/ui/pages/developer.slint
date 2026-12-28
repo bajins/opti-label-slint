@@ -137,6 +137,11 @@ export component DeveloperPage inherits Rectangle {
             if !root.verified : VerticalLayout {
                 spacing: 12px;
 
+                // 页面显示后焦点落在密码输入框（源 DeveloperView 首输入框聚焦）。
+                init => {
+                    password-input.take-focus();
+                }
+
                 Text {
                     text: "开发人员验证";
                     color: Theme.text;
@@ -151,7 +156,7 @@ export component DeveloperPage inherits Rectangle {
                     font-size: 13px;
                 }
 
-                Input {
+                password-input := Input {
                     text <=> root.password;
                     placeholder: "开发人员密码";
                     label: "开发人员密码";

@@ -463,6 +463,14 @@ pub(crate) fn refresh_startup_countdown(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    // 源仅在试用有效或正式授权临近过期时显示标题栏倒计时；试用已过期/无授权时
+    // 不显示「试用已过期」倒计时（许可证页状态文案由页面自身展示）。
+    let license = &controller.context.license;
+    if !license.is_valid() && !license.is_trial_active() {
+        window.set_startup_countdown_level(CountdownLevel::None.index());
+        window.set_startup_countdown_visible(false);
+        return;
+    }
     match countdown::header_countdown(
         SystemClock.now_local(),
         SystemClock.now_utc(),

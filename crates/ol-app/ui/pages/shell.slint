@@ -264,7 +264,7 @@ component SearchDialog inherits Rectangle {
                     }
 
                     cancel-button := Button {
-                        text: "取消";
+                        text: "关闭";
                         variant: 2;
                         clicked => {
                             root.close();
@@ -769,7 +769,7 @@ export component Shell inherits Rectangle {
         shortcut-scope.focus();
     }
 
-    // 打开搜索弹窗并清空关键字（重新列出全部页面）。
+    // 打开搜索弹窗并清空关键字（源空关键字不返回结果，需输入后再选择）。
     function open-search() {
         if (root.designer-dialog-visible) {
             return;

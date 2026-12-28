@@ -972,14 +972,19 @@ fn refresh_search(controller: &Rc<StartupController>, query: &str) {
         return;
     };
     let role = controller.shell.borrow().role;
-    let rows: Vec<SearchResult> = nav::search_items(role, query)
-        .into_iter()
-        .map(|(group, page, title)| SearchResult {
-            group: group.into(),
-            title: title.into(),
-            page: page.index(),
-        })
-        .collect();
+    // 源搜索弹窗在空关键字时不返回结果，必须输入关键字后再选择。
+    let rows: Vec<SearchResult> = if query.trim().is_empty() {
+        Vec::new()
+    } else {
+        nav::search_items(role, query)
+            .into_iter()
+            .map(|(group, page, title)| SearchResult {
+                group: group.into(),
+                title: title.into(),
+                page: page.index(),
+            })
+            .collect()
+    };
     window.set_shell_search_results(ModelRc::new(VecModel::from(rows)));
 }
 

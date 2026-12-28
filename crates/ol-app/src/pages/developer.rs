@@ -71,6 +71,10 @@ fn submit(controller: &Rc<StartupController>) {
         return;
     };
     let input = window.get_developer_password().to_string();
+    if input.is_empty() {
+        window.set_developer_error_text("请输入密码".into());
+        return;
+    }
     if !verify_developer_password(&input) {
         window.set_developer_error_text("密码错误".into());
         window.set_developer_password("".into());

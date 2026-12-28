@@ -67,6 +67,11 @@ export component DbSetupPage inherits Rectangle {
                         placeholder: "请输入数据库名称";
                         label: "数据库名称";
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -79,6 +84,11 @@ export component DbSetupPage inherits Rectangle {
                         placeholder: "请输入数据库账户";
                         label: "数据库账户";
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -92,6 +102,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "数据库密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -105,6 +120,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "确认数据库密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -118,6 +138,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "文件加密密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -131,6 +156,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "确认文件加密密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -143,6 +173,11 @@ export component DbSetupPage inherits Rectangle {
                         placeholder: "请输入管理员用户名";
                         label: "管理员用户名";
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -156,6 +191,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "管理员密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     Text {
@@ -169,6 +209,11 @@ export component DbSetupPage inherits Rectangle {
                         label: "确认管理员密码";
                         password: true;
                         enabled: !root.busy;
+                        accepted => {
+                            if !root.busy {
+                                root.submit();
+                            }
+                        }
                     }
 
                     if root.error-text != "" : Text {

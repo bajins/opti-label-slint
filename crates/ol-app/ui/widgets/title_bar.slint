@@ -22,6 +22,18 @@ export component TitleBarButton inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    forward-focus: focus-scope;
+
+    // 键盘焦点环：与其它自绘按钮一致，Tab 可达且 Enter/Space 等价点击。
+    if focus-scope.has-focus : Rectangle {
+        background: transparent;
+        border-width: 2px;
+        border-radius: Theme.radius-md;
+        border-color: Theme.primary;
+    }
 
     Text {
         text: root.glyph;
@@ -35,7 +47,20 @@ export component TitleBarButton inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
+            focus-scope.focus();
             root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
         }
     }
 }

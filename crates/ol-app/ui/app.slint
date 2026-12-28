@@ -157,7 +157,7 @@ component CloseActionDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    if root.tray-available : Button {
+                    Button {
                         text: "最小化到托盘";
                         clicked => {
                             root.hide-to-tray();
