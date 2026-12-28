@@ -363,6 +363,13 @@ impl SystemConfigService {
         self.set(CLOSE_ACTION_KEY, action.as_str())
     }
 
+    /// 清除窗口关闭行为（恢复为首次询问）。
+    ///
+    /// 对应源 `setCloseAction(null)`：数据库值写 NULL 并同步移除缓存。
+    pub fn clear_close_action(&self) -> Result<(), AppError> {
+        self.set_optional(CLOSE_ACTION_KEY, None)
+    }
+
     /// 调用注入的失效钩子，通知上游销毁并惰性重建 OCR 引擎池。
     fn notify_ocr_pool_invalidated(&self) {
         if let Some(invalidator) = &self.invalidator {
@@ -844,6 +851,15 @@ mod tests {
         // 新实例从数据库加载缓存，语义与旧实例一致。
         let reloaded = SystemConfigService::new(pool.clone());
         assert_eq!(reloaded.get_close_action(), Some(CloseAction::Exit));
+
+        // 清除关闭行为：数据库写 NULL、缓存同步移除，恢复首次询问。
+        reloaded.clear_close_action().unwrap();
+        assert_eq!(reloaded.get_close_action(), None);
+        assert_eq!(reloaded.get(CLOSE_ACTION_KEY), None);
+        {
+            let conn = pool.get().unwrap();
+            assert_eq!(SystemConfigRepo(&conn).get(CLOSE_ACTION_KEY).unwrap(), None);
+        }
 
         // 持久值容错解析：小写与首尾空白仍能识别。
         {

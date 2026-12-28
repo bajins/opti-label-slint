@@ -1963,7 +1963,7 @@ fn deliver_default_print_save(
     });
 }
 
-/// 处理窗口关闭行为保存：仅选中 1/2 时写入并同步内存关闭行为；未配置不写入不提示。
+/// 处理窗口关闭行为保存：选中 1/2 时写入；未配置占位（0）清除键并恢复首次询问。
 ///
 /// 形参 `controller`：启动流控制器。
 fn close_action_save(controller: &Rc<StartupController>) {
@@ -1973,10 +1973,11 @@ fn close_action_save(controller: &Rc<StartupController>) {
     let index = window
         .global::<SystemConfigState>()
         .get_close_action_index();
-    let Some(action) = close_action_from_index(index) else {
-        // 未配置占位或非法下标：不提供清除路径，不写入、不提示。
+    let action = close_action_from_index(index);
+    // 仅占位（0）表示清除；其它非法下标忽略。
+    if index != 0 && action.is_none() {
         return;
-    };
+    }
     let Some(service) = system_config_service(controller) else {
         return;
     };
@@ -1994,7 +1995,12 @@ fn close_action_save(controller: &Rc<StartupController>) {
     // 在界面线程捕获发起保存时的审计人，后台写库沿用当前登录用户身份。
     let actor = controller.audit_actor();
     controller.spawn_task(
-        move || audit::with_actor(&actor, || service.set_close_action(action)),
+        move || {
+            audit::with_actor(&actor, || match action {
+                Some(action) => service.set_close_action(action),
+                None => service.clear_close_action(),
+            })
+        },
         move |controller, result| deliver_close_action_save(controller, token, result),
     );
 }
