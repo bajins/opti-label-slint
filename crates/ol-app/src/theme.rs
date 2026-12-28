@@ -288,6 +288,7 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_accent_subtle(tokens.accent_subtle);
     theme.set_neutral_muted(tokens.neutral_muted);
     theme.set_danger_emphasis(tokens.danger_emphasis);
+    theme.set_danger_fg(tokens.danger_fg);
     theme.set_success_fg(tokens.success_fg);
     theme.set_success_emphasis(tokens.success_emphasis);
     theme.set_warning_fg(tokens.warning_fg);
@@ -408,8 +409,10 @@ pub struct ThemeTokens {
     pub accent_subtle: Rgba,
     /// 中性遮罩/悬浮底色。
     pub neutral_muted: Rgba,
-    /// 危险操作强调色。
+    /// 危险操作强调色（填充、边框、背景）。
     pub danger_emphasis: Rgba,
+    /// 危险状态文字/图标色。
+    pub danger_fg: Rgba,
     /// 成功状态文字色。
     pub success_fg: Rgba,
     /// 成功状态填充色。
@@ -491,6 +494,8 @@ struct Palette {
     neutral_muted: Rgba,
     /// 危险操作强调色。
     danger_emphasis: Rgba,
+    /// 危险状态文字/图标色。
+    danger_fg: Rgba,
     /// 成功状态文字色。
     success_fg: Rgba,
     /// 成功状态填充色。
@@ -517,6 +522,7 @@ const LIGHT_PALETTE: Palette = Palette {
     border_muted: rgb(0xd0, 0xd7, 0xde),
     neutral_muted: rgba(0xaf, 0xb8, 0xc1, 0x33),
     danger_emphasis: rgb(0xcf, 0x22, 0x2e),
+    danger_fg: rgb(0xcf, 0x22, 0x2e),
     success_fg: rgb(0x1a, 0x7f, 0x37),
     success_emphasis: rgb(0x2d, 0xa4, 0x4e),
     warning_fg: rgb(0x9a, 0x67, 0x00),
@@ -537,6 +543,7 @@ const DARK_PALETTE: Palette = Palette {
     border_muted: rgb(0x21, 0x26, 0x2d),
     neutral_muted: rgba(0x6e, 0x76, 0x81, 0x33),
     danger_emphasis: rgb(0xda, 0x36, 0x33),
+    danger_fg: rgb(0xf8, 0x51, 0x49),
     success_fg: rgb(0x3f, 0xb9, 0x50),
     success_emphasis: rgb(0x23, 0x86, 0x36),
     warning_fg: rgb(0xd2, 0x99, 0x22),
@@ -704,6 +711,7 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         accent_subtle: accent.subtle,
         neutral_muted: palette.neutral_muted,
         danger_emphasis: palette.danger_emphasis,
+        danger_fg: palette.danger_fg,
         success_fg: palette.success_fg,
         success_emphasis: palette.success_emphasis,
         warning_fg: palette.warning_fg,
@@ -901,6 +909,43 @@ mod tests {
             assert_eq!(tokens.danger, tokens.danger_emphasis);
             assert_eq!(tokens.success, tokens.success_fg);
             assert_eq!(tokens.warning, tokens.warning_fg);
+        }
+    }
+
+    #[test]
+    fn should_use_primer_danger_text_tokens() {
+        let light = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(light.danger_fg, Color::from_rgb_u8(0xcf, 0x22, 0x2e));
+        let dark = compute_theme(true, AccentColor::Blue, 100);
+        assert_eq!(dark.danger_fg, Color::from_rgb_u8(0xf8, 0x51, 0x49));
+        // 深色下文字红必须亮于填充红，避免危险文本对比度低于 AA。
+        assert_ne!(dark.danger, dark.danger_fg);
+    }
+
+    #[test]
+    fn should_map_all_accent_variants_in_both_schemes() {
+        for dark in [false, true] {
+            for accent in [
+                AccentColor::Blue,
+                AccentColor::Purple,
+                AccentColor::Green,
+                AccentColor::Orange,
+                AccentColor::Red,
+            ] {
+                let tokens = compute_theme(dark, accent, 100);
+                assert_eq!(tokens.primary, tokens.accent_emphasis);
+                if dark {
+                    // 深色文字色与填充色分离，避免强调色填充值直接作文本。
+                    assert_ne!(tokens.accent_fg, tokens.accent_emphasis, "{accent:?}");
+                    assert!(
+                        tokens.accent_subtle.to_argb_u8().alpha < 255,
+                        "{accent:?} dark subtle must be translucent"
+                    );
+                } else {
+                    assert_eq!(tokens.accent_fg, tokens.accent_emphasis);
+                    assert_eq!(tokens.accent_subtle.to_argb_u8().alpha, 255);
+                }
+            }
         }
     }
 

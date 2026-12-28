@@ -342,7 +342,7 @@ export component SupMtrlFormDialog inherits Rectangle {
                 // 校验错误列表：逐条展示，随下一次提交刷新。
                 for error in SupMtrlFormState.errors : Text {
                     text: error;
-                    color: Theme.danger;
+                    color: Theme.danger-fg;
                     font-size: Theme.font-size-sm;
                     wrap: word-wrap;
                 }

@@ -490,7 +490,7 @@ export component TplSupRelDialog inherits Rectangle {
                 // 校验错误列表：逐条展示，随下一次提交或重新选择刷新。
                 for error in TplSupRelState.errors : Text {
                     text: error;
-                    color: Theme.danger;
+                    color: Theme.danger-fg;
                     font-size: Theme.font-size-sm;
                     wrap: word-wrap;
                 }

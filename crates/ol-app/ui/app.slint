@@ -598,7 +598,7 @@ export component AppWindow inherits Window {
             // （预警黄色、危险红色）。
             if root.startup-countdown-visible && (root.page == 1 || root.page == 3) : Text {
                 text: root.startup-countdown-text;
-                color: root.startup-countdown-level == 2 ? Theme.danger : (root.startup-countdown-level == 1 ? Theme.warning : Theme.muted);
+                color: root.startup-countdown-level == 2 ? Theme.danger-fg : (root.startup-countdown-level == 1 ? Theme.warning : Theme.muted);
                 font-size: Theme.font-size-md;
                 vertical-alignment: center;
                 accessible-role: none;

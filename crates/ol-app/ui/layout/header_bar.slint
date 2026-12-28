@@ -144,7 +144,7 @@ export component HeaderBar inherits Rectangle {
         width: 300px;
         height: 38px;
         text: root.countdown-text;
-        color: root.countdown-level == 2 ? Theme.danger : (root.countdown-level == 1 ? Theme.warning : Theme.muted);
+        color: root.countdown-level == 2 ? Theme.danger-fg : (root.countdown-level == 1 ? Theme.warning : Theme.muted);
         font-size: 12px;
         vertical-alignment: center;
         overflow: elide;
@@ -303,7 +303,7 @@ export component HeaderBar inherits Rectangle {
 
                 Text {
                     text: "退出登录";
-                    color: Theme.danger;
+                    color: Theme.danger-fg;
                     font-size: Theme.font-size-md;
                     horizontal-alignment: center;
                     vertical-alignment: center;

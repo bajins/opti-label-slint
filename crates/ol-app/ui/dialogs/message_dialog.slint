@@ -139,7 +139,7 @@ export component MessageDialog inherits Rectangle {
 
                 Text {
                     text: DialogState.message.title;
-                    color: root.danger || DialogState.message.variant == 0 ? Theme.danger : (DialogState.message.variant == 1 ? Theme.warning : Theme.text);
+                    color: root.danger || DialogState.message.variant == 0 ? Theme.danger-fg : (DialogState.message.variant == 1 ? Theme.warning : Theme.text);
                     font-size: 18px;
                     font-weight: 600;
                     wrap: word-wrap;
@@ -169,7 +169,7 @@ export component MessageDialog inherits Rectangle {
 
                         Text {
                             text: "⚠";
-                            color: Theme.danger;
+                            color: Theme.danger-fg;
                             font-size: Theme.font-size-md;
                             vertical-alignment: center;
                             accessible-role: none;
@@ -177,7 +177,7 @@ export component MessageDialog inherits Rectangle {
 
                         Text {
                             text: DialogState.message.banner;
-                            color: Theme.danger;
+                            color: Theme.danger-fg;
                             font-size: Theme.font-size-md;
                             wrap: word-wrap;
                             horizontal-stretch: 1;

@@ -645,7 +645,7 @@ export component PrinterPrintDialog inherits Rectangle {
                                 // 参数校验错误（多组以「；」连接）。
                                 if PrinterPrintDialogState.form-error != "" : Text {
                                     text: PrinterPrintDialogState.form-error;
-                                    color: Theme.danger;
+                                    color: Theme.danger-fg;
                                     font-size: Theme.font-size-sm;
                                     wrap: word-wrap;
                                     accessible-role: text;
@@ -709,7 +709,7 @@ export component PrinterPrintDialog inherits Rectangle {
                             width: parent.width - 24px;
                             y: parent.height - self.height - 12px;
                             text: PrinterPrintDialogState.preview-error;
-                            color: Theme.danger;
+                            color: Theme.danger-fg;
                             font-size: Theme.font-size-sm;
                             wrap: word-wrap;
                             horizontal-alignment: center;

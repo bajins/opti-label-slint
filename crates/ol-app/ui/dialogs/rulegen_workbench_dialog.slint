@@ -1109,7 +1109,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                 Text {
                                     horizontal-stretch: 1;
                                     text: RuleGenState.lines-error;
-                                    color: Theme.danger;
+                                    color: Theme.danger-fg;
                                     font-size: Theme.font-size-sm;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -1143,7 +1143,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                 Text {
                                     horizontal-stretch: 1;
                                     text: RuleGenState.qr-error;
-                                    color: Theme.danger;
+                                    color: Theme.danger-fg;
                                     font-size: Theme.font-size-sm;
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -1483,7 +1483,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
 
                     Text {
                         text: RuleGenMessageState.title;
-                        color: Theme.danger;
+                        color: Theme.danger-fg;
                         font-size: 16px;
                         font-weight: 600;
                     }
@@ -1507,7 +1507,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                             y: 6px;
                             width: parent.width - 16px;
                             text: RuleGenMessageState.banner;
-                            color: Theme.danger;
+                            color: Theme.danger-fg;
                             font-size: Theme.font-size-sm;
                             wrap: word-wrap;
                         }
