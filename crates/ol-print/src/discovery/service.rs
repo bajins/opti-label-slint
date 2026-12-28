@@ -553,6 +553,8 @@ impl DiscoveryServiceImpl {
         self.running.store(false, Ordering::SeqCst);
         *lock_mutex(&self.active_types) = Vec::new();
         *write_lock(&self.self_info) = None;
+        // 清理装配期间可能已注册的对端，避免回滚后 `peers` 仍暴露半启动状态。
+        self.registry.clear();
         if let Some(task) = lock_mutex(&self.evict).take() {
             let _ = task.stop.send(true);
         }
