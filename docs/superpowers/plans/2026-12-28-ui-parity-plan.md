@@ -874,7 +874,7 @@ git commit -m "feat(ui): align user and database query pages"
 
 **已确认缺口（来自审计）：**
 - 系统配置：全宽 16px（源 800px 居中 + 50px）、卡片无阴影/标题 14px、帮助仅 hover Tooltip、加载失败整页禁用。
-- 通用弹窗：MessageDialog 正文无滚动；About/ImagePreview 无右上 X/图标/阴影；表单 footer 32px（源 26px）。
+- 通用弹窗：MessageDialog 正文无滚动（Task 10 已补限高滚动，本任务统一）；footer 按钮因 `alignment: start` 贴左而非右对齐（R13 同类 stretch 失效）；About/ImagePreview 无右上 X/图标/阴影；表单 footer 32px（源 26px）。
 
 - [ ] **Step 1: 写失败测试（重试状态）**
 
