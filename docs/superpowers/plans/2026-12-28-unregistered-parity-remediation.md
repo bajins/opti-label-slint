@@ -1,6 +1,6 @@
 # 未登记 parity 差异修复计划（2026-12-28）
 
-> 状态（2026-12-28）：已实施高/中优先级可落地项并补登 parity P-255～P-294；2026-12-28 后续三轮已补导航/主题/焦点/截图/表格/设计器与二级弹窗 Esc、启动页焦点陷阱、Inter 字体、UI 缩放与搜索键盘路径；未修复/保留项（P-277 换行拆行、P-259 Scene 级点击捕获、P-86 spacing 令牌、P-258/268/271 等）及原因见 `docs/parity/README.md` 与 `docs/reviews/2026-12-28-unregistered-parity-findings.md`。全量测试结果见最终汇报。
+> 状态（2026-12-28）：已实施高/中优先级可落地项并补登 parity P-255～P-294；2026-12-28 后续五轮已补导航/主题/焦点/截图/表格/设计器与二级弹窗 Esc、启动页焦点陷阱、Inter 字体、UI 缩放、搜索键盘路径、规则工作台换行拆行与可变行高命中、Win32 窗口级隐藏手势捕获；未修复/保留项（P-86 spacing 令牌、P-258/268/271 等）及原因见 `docs/parity/README.md` 与 `docs/reviews/2026-12-28-unregistered-parity-findings.md`。全量测试结果见最终汇报。
 
 > 来源：`docs/reviews/2026-12-28-unregistered-parity-findings.md` 对应审计发现（UI 25 项、后端 13 项）。
 > 决策：全部可落地项修复；数据库名改为兼容源并保留防穿越；逐任务本地提交（Conventional Commits，无 Co-Authored-By）；不可消除或架构更优项登记 parity 待 P6 签收（编号从 P-255 起）。
