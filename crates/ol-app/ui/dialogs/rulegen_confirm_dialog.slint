@@ -339,24 +339,32 @@ export component RuleGenConfirmDialog inherits Rectangle {
                 }
 
                 if RuleGenConfirmState.anomalies.length > 0 : Rectangle {
-                    height: min(72px, anomalies-layout.preferred-height + 16px);
+                    height: min(120px, anomalies-flick.preferred-height + 16px);
                     background: Theme.warning.with-alpha(0.10);
                     border-width: 1px;
                     border-color: Theme.warning;
                     border-radius: Theme.radius-md;
 
-                    anomalies-layout := VerticalLayout {
+                    // 源确认弹窗整体位于 ScrollPane；警示较多时允许滚轮/拖动查看。
+                    anomalies-flick := Flickable {
                         x: 8px;
                         y: 8px;
                         width: parent.width - 16px;
                         height: parent.height - 16px;
-                        spacing: 4px;
+                        interactive: true;
+                        content-width: parent.width;
+                        content-height: anomalies-layout.preferred-height;
 
-                        for text in RuleGenConfirmState.anomalies : Text {
-                            text: text;
-                            color: Theme.warning;
-                            font-size: Theme.font-size-sm;
-                            wrap: word-wrap;
+                        anomalies-layout := VerticalLayout {
+                            width: parent.width;
+                            spacing: 4px;
+
+                            for text in RuleGenConfirmState.anomalies : Text {
+                                text: text;
+                                color: Theme.warning;
+                                font-size: Theme.font-size-sm;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }
