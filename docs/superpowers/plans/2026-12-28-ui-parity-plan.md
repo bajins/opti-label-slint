@@ -397,6 +397,9 @@ git commit -m "feat(table): fix header scrolling and column sizing"
 - `nav_tree` 返回类型不变；新增 `pub fn group_icon(title: &str) -> (&'static str, i32)`，返回 Material 码点与 family=1。
 - `refresh_nav` 为每个分组行写 icon，页面行 icon 为空。
 
+**已确认缺陷（Task 4 发现，必须本任务修复）：**
+- `shell.slint` 的 `page-fade-timer` 以 `running: false` 常量绑定；`changed current-page` 只调用 `restart()`，首次翻页后 `page-opacity` 停在 0，所有页面白屏。修复：新增 `page-fade-pending` 布尔属性，`changed current-page` 置 true，`Timer.running` 绑定该属性，`triggered` 里置 false 并恢复 opacity=1/fade-enabled=true；截图验证切页后页面可见。
+
 - [ ] **Step 1: 写失败测试（分组图标）**
 
 ```rust
@@ -419,7 +422,7 @@ Run: `... cargo test -p ol-app should_map_group_icons` → FAIL。
 
 - [ ] **Step 4: 导航键盘与滚动**
 
-方向键移动时调用 `nav-list.viewport-y`/Flickable `content-y` 使焦点行进入视口；焦点环仅在 `nav-scope.has-focus` 时显示；鼠标点击同时更新 `nav-focus` 与 Rust 焦点行（避免单向绑定被赋值破坏）。
+方向键移动时调用 `nav-list.viewport-y`/Flickable `content-y` 使焦点行进入视口；焦点环仅在 `nav-scope.has-focus` 时显示；鼠标点击同时更新 `nav-focus` 与 Rust 焦点行（避免单向绑定被赋值破坏）。同时修复 `page-fade-timer`：新增 `page-fade-pending` 布尔属性，`changed current-page` 置 true，`Timer.running` 绑定该属性，`triggered` 里置 false 并恢复 `page-opacity=1`/`page-fade-enabled=true`；切页截图确认不白屏。
 
 - [ ] **Step 5: 截图对照**
 
