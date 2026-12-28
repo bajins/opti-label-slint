@@ -423,16 +423,27 @@ fn parse_http_url(raw_url: Option<&str>) -> Result<Url, String> {
         return Err("JSON URL 未配置".to_owned());
     }
     let trimmed = java_trim(raw);
-    // 按 Java URI 实测区分：`http://` 无 authority 直接抛「Expected authority」→ 格式无效；
-    // `http:///path`、`http://?x`、`http://#f` 解析成功但 host 为 null → 缺少主机名。
-    if let Some((scheme, rest)) = trimmed.split_once("://") {
+    // Java URI 对反斜杠、以及 `scheme:/path`/`scheme:opaque`（无 `//` authority）分别按
+    // 「格式无效」与「缺少主机名」拒绝；reqwest 的 WHATWG 解析会把它们规范化为可用地址，
+    // 因此必须在交给 Url 前按源语义拦截。
+    if let Some((scheme, rest)) = trimmed.split_once(':') {
         let lower = scheme.to_ascii_lowercase();
         if lower == "http" || lower == "https" {
-            if rest.is_empty() {
+            if trimmed.contains('\\') {
                 return Err(format!("JSON URL 格式无效：{raw}"));
             }
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            if authority.is_empty() {
+            if let Some(authority_and_rest) = rest.strip_prefix("//") {
+                if authority_and_rest.is_empty() {
+                    return Err(format!("JSON URL 格式无效：{raw}"));
+                }
+                let authority = authority_and_rest
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or_default();
+                if authority.is_empty() {
+                    return Err(format!("JSON URL 缺少主机名：{raw}"));
+                }
+            } else {
                 return Err(format!("JSON URL 缺少主机名：{raw}"));
             }
         }
@@ -2505,6 +2516,12 @@ mod tests {
         assert_eq!(error, "JSON URL 缺少主机名：http://?x=1");
         let error = fetch_json("https:///path", "$").expect_err("空 authority");
         assert_eq!(error, "JSON URL 缺少主机名：https:///path");
+        for malformed in ["http:/example.com", "http:example.com", "https:example.com"] {
+            let error = fetch_json(malformed, "$").expect_err("无 authority 应缺主机名");
+            assert_eq!(error, format!("JSON URL 缺少主机名：{malformed}"));
+        }
+        let error = fetch_json("http:\\example.com", "$").expect_err("反斜杠格式无效");
+        assert_eq!(error, "JSON URL 格式无效：http:\\example.com");
         let error = fetch_json("ftp://example.com/x", "$").expect_err("协议非法");
         assert_eq!(error, "JSON URL 仅支持 http/https 协议");
 
