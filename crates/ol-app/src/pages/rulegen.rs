@@ -412,6 +412,9 @@ pub struct RuleGenSession {
     pub sub_dialog: SubDialog,
     /// 消息层挂起动作。
     pub pending_message: Option<PendingMessageAction>,
+    /// 二级弹窗 Esc 触发工作台放弃确认时暂存的上一层弹窗；
+    /// 取消放弃后恢复该层（源动态层叠加语义）。
+    pub pending_abandon_return: Option<SubDialog>,
     /// 回测弹窗状态。
     pub test: TestDialogState,
     /// 回测规则上下文（打开测试弹窗时固定）。
@@ -492,6 +495,7 @@ impl RuleGenSession {
             field_names,
             sub_dialog: SubDialog::None,
             pending_message: None,
+            pending_abandon_return: None,
             test: TestDialogState::default(),
             test_rules: Vec::new(),
             test_ocr_master: None,
@@ -1642,6 +1646,24 @@ pub fn close_decision(view_only: bool, loading: bool, has_work: bool) -> CloseDe
     }
 }
 
+/// 把当前二级弹窗压入消息层：记录放弃取消后应恢复的弹窗。
+///
+/// 形参 `sub_dialog`：当前二级弹窗类别；
+/// 形参 `resume`：放弃取消后的恢复槽。
+fn stage_abandon_message(sub_dialog: &mut SubDialog, resume: &mut Option<SubDialog>) {
+    let previous = sub_dialog.clone();
+    *resume = (*sub_dialog != SubDialog::None).then_some(previous);
+    *sub_dialog = SubDialog::Message;
+}
+
+/// 取消消息层后恢复被压入的二级弹窗；无暂存层时回到工作台。
+///
+/// 形参 `sub_dialog`：当前二级弹窗类别；
+/// 形参 `resume`：放弃取消后的恢复槽。
+fn restore_after_message_cancel(sub_dialog: &mut SubDialog, resume: &mut Option<SubDialog>) {
+    *sub_dialog = resume.take().unwrap_or(SubDialog::None);
+}
+
 /// 放弃确认正文（标记数量）。
 ///
 /// 形参 `segment_count`：工作台段总数。
@@ -2565,7 +2587,7 @@ pub fn request_close(controller: &Rc<StartupController>, page: &LabelTplPage) {
                     return;
                 };
                 session.pending_message = Some(PendingMessageAction::Abandon);
-                session.sub_dialog = SubDialog::Message;
+                stage_abandon_message(&mut session.sub_dialog, &mut session.pending_abandon_return);
                 (true, session.model.segment_count())
             };
             if window_ok {
@@ -2607,7 +2629,16 @@ pub fn resolve_message(controller: &Rc<StartupController>, page: &LabelTplPage, 
             return;
         };
         let action = session.pending_message.take();
-        session.sub_dialog = SubDialog::None;
+        if accepted {
+            session.pending_abandon_return = None;
+            session.sub_dialog = SubDialog::None;
+        } else {
+            // 源二级弹窗独立成层：取消放弃确认后回到触发 Esc 的那一层。
+            restore_after_message_cancel(
+                &mut session.sub_dialog,
+                &mut session.pending_abandon_return,
+            );
+        }
         action
     };
     if !accepted {
@@ -5220,6 +5251,12 @@ pub fn bind(controller: &Rc<StartupController>) {
             run_with_page(&controller, |page| close_sub_dialog(&controller, page))
         });
     }
+    {
+        let controller = Rc::clone(controller);
+        escape_state.on_cancel_workbench(move || {
+            run_with_page(&controller, |page| request_close(&controller, page))
+        });
+    }
 
     let confirm_state = window.global::<RuleGenConfirmState>();
     {
@@ -5263,6 +5300,12 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         confirm_state.on_apply(move || {
             run_with_page(&controller, |page| apply_confirm_result(&controller, page))
+        });
+    }
+    {
+        let controller = Rc::clone(controller);
+        confirm_state.on_cancel_workbench(move || {
+            run_with_page(&controller, |page| request_close(&controller, page))
         });
     }
 
@@ -5816,6 +5859,27 @@ mod tests {
             violation_message(&["a".to_owned(), "b".to_owned()]),
             "还有 2 处需要处理: a; b"
         );
+    }
+
+    #[test]
+    fn should_restore_secondary_dialog_after_abandon_cancel() {
+        let mut sub_dialog = SubDialog::ConfirmResult;
+        let mut resume = None;
+        stage_abandon_message(&mut sub_dialog, &mut resume);
+        assert_eq!(sub_dialog, SubDialog::Message);
+        assert_eq!(resume, Some(SubDialog::ConfirmResult));
+
+        restore_after_message_cancel(&mut sub_dialog, &mut resume);
+        assert_eq!(sub_dialog, SubDialog::ConfirmResult);
+        assert_eq!(resume, None);
+
+        // 工作台顶层触发放弃确认时没有可恢复的二级层，取消后回到工作台。
+        let mut top = SubDialog::None;
+        let mut top_resume = None;
+        stage_abandon_message(&mut top, &mut top_resume);
+        assert_eq!(top_resume, None);
+        restore_after_message_cancel(&mut top, &mut top_resume);
+        assert_eq!(top, SubDialog::None);
     }
 
     #[test]

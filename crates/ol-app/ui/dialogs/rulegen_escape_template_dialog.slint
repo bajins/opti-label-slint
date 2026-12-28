@@ -37,6 +37,8 @@ export global RuleGenEscapeState {
     callback target-edited(string);
     // 应用所选模板。
     callback apply();
+    // Esc 归属工作台取消（源格式模板弹窗不作为独立 Esc 层；取消放弃后恢复本层）。
+    callback cancel-workbench();
     // 关闭弹窗。
     callback close();
 }
@@ -54,7 +56,7 @@ export component RuleGenEscapeDialog inherits Rectangle {
 
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
-                RuleGenEscapeState.close();
+                RuleGenEscapeState.cancel-workbench();
                 return accept;
             }
             if event.text == Key.Tab || event.text == Key.Backtab {

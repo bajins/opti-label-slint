@@ -37,6 +37,8 @@ export global RuleGenConfirmState {
     callback master-restore(int);
     // 返回修改（关闭弹窗回工作台）。
     callback back();
+    // Esc 归属工作台取消（源确认弹窗不作为独立 Esc 层；取消放弃后恢复本层）。
+    callback cancel-workbench();
     // 确认应用。
     callback apply();
 }
@@ -145,7 +147,7 @@ export component RuleGenConfirmDialog inherits Rectangle {
 
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
-                RuleGenConfirmState.back();
+                RuleGenConfirmState.cancel-workbench();
                 return accept;
             }
             if event.text == Key.Tab || event.text == Key.Backtab {
