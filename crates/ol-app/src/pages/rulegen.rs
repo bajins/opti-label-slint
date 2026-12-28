@@ -26,7 +26,8 @@ use ol_core::javacompat::str::{
 };
 use ol_core::model::{OcrLabelField, OcrLabelTpl, OcrLabelTplRule};
 use ol_core::qrtext::{
-    escape_control_for_display, sanitize_qr_content, unescape_control_from_display,
+    escape_control_for_display, is_invisible_format_char, sanitize_qr_content,
+    unescape_control_from_display,
 };
 use ol_core::rule::block::OcrTextBlock;
 use ol_core::rule::escape::{
@@ -1334,7 +1335,8 @@ pub fn cross_line_ranges(
     ranges
 }
 
-/// 字符在等宽网格中的显示宽度（CJK/emoji 双宽，其余单宽）。
+/// 字符在等宽网格中的显示宽度（CJK/emoji 双宽，其余单宽；不可见格式字符按 `\x{XX}`
+/// 转义后的字符数计宽）。
 ///
 /// 形参 `ch`：字符。
 pub fn char_cell_width(ch: char) -> f32 {
@@ -1359,6 +1361,28 @@ pub fn char_cell_width(ch: char) -> f32 {
     }
 }
 
+/// 返回字符的显示文本：不可见格式字符显示为 `\x{XX}`，其余原样。
+///
+/// 形参 `ch`：字符。
+fn display_char(ch: char) -> String {
+    if is_invisible_format_char(ch as u32) {
+        format!("\\x{{{:02X}}}", ch as u32)
+    } else {
+        ch.to_string()
+    }
+}
+
+/// 返回字符在等宽网格中的显示宽度：转义文本按其字符数 × 单宽计算。
+///
+/// 形参 `ch`：字符。
+fn display_char_width(ch: char) -> f32 {
+    if is_invisible_format_char(ch as u32) {
+        display_char(ch).chars().count() as f32 * CHAR_CELL_NARROW
+    } else {
+        char_cell_width(ch)
+    }
+}
+
 /// 把行内像素 x 坐标换算为 UTF-16 偏移（取最近的字符边界）。
 ///
 /// 形参 `text`：行文本；
@@ -1367,7 +1391,7 @@ pub fn offset_at_x(text: &str, x: f32) -> usize {
     let mut offset = 0usize;
     let mut left = 0.0f32;
     for ch in text.chars() {
-        let width = char_cell_width(ch);
+        let width = display_char_width(ch);
         let boundary = left + width / 2.0;
         if x < boundary {
             return offset;
@@ -4597,8 +4621,8 @@ fn build_chars(text: &str, styles: &[i32]) -> Vec<RuleGenChar> {
     for ch in text.chars() {
         let style = styles.get(offset).copied().unwrap_or(0);
         chars.push(RuleGenChar {
-            ch: ch.to_string().into(),
-            width: char_cell_width(ch),
+            ch: display_char(ch).into(),
+            width: display_char_width(ch),
             style,
             start: offset as i32,
             end: (offset + ch.len_utf16()) as i32,
@@ -6076,6 +6100,11 @@ mod tests {
         assert_eq!(offset_at_x("AB", 0.0), 0);
         assert_eq!(offset_at_x("AB", 6.0), 1);
         assert_eq!(offset_at_x("AB", 20.0), 2);
+        // 不可见格式字符显示为 \x{XX}，宽度按六字符计，命中映射与显示一致。
+        assert_eq!(display_char('\u{1C}'), "\\x{1C}");
+        assert_eq!(display_char_width('\u{1C}'), CHAR_CELL_NARROW * 6.0);
+        assert_eq!(offset_at_x("\u{1C}A", 20.0), 0);
+        assert_eq!(offset_at_x("\u{1C}A", 56.0), 1);
     }
 
     #[test]
