@@ -35,12 +35,30 @@ export global PrinterQueryState {
     in-out property <string> remote-empty-text: "发现模块未启用或无远程打印机";
     // 是否正在刷新（刷新按钮在此期间禁用）。
     in-out property <bool> loading: false;
+    // 本机排序方向：0 未排序（默认名称升序）、1 升序、2 降序。
+    in-out property <int> local-sort-state: 0;
+    // 远程表当前排序列（-1 未排序）。
+    in-out property <int> remote-sort-column: -1;
+    // 远程表当前排序是否升序。
+    in-out property <bool> remote-sort-asc: true;
+    // 本机选中行下标（-1 未选中）。
+    in-out property <int> local-selected: -1;
+    // 远程选中行下标（-1 未选中）。
+    in-out property <int> remote-selected: -1;
 
     // 工具栏：刷新。
     callback refresh-clicked();
+    // 本机表：点击表头切换排序。
+    callback local-sort-clicked();
+    // 远程表：点击第 column 列表头切换排序。
+    callback remote-sort-clicked(int);
+    // 本机表：点击选中行。
+    callback local-row-clicked(int);
+    // 远程表：点击选中行。
+    callback remote-row-clicked(int);
 }
 
-// 表头单元格：按权重铺满列宽，超出省略并提供悬停提示。
+// 表头单元格：按权重铺满列宽，超出省略并提供悬停提示；可点击切换排序。
 component HeaderCell inherits Rectangle {
     // 表头文案。
     in property <string> title;
@@ -48,21 +66,52 @@ component HeaderCell inherits Rectangle {
     in property <float> weight: 1;
     // 水平对齐：0 左、1 中。
     in property <int> align: 0;
+    // 排序指示符（↑/↓，空串不显示）。
+    in property <string> indicator: "";
+    // 点击表头。
+    callback clicked();
 
     horizontal-stretch: root.weight;
     min-width: 32px;
     clip: true;
-    background: transparent;
+    background: header-touch.has-hover ? Theme.surface : transparent;
 
     EllipsisText {
         x: 8px;
         y: 0;
-        width: parent.width - 16px;
+        width: parent.width - (root.indicator == "" ? 16px : 30px);
         height: parent.height;
         text: root.title;
         color: Theme.muted;
         font-size: Theme.font-size-md;
         align: root.align;
+    }
+
+    if root.indicator != "" : Text {
+        x: parent.width - 22px;
+        y: 0;
+        width: 16px;
+        height: parent.height;
+        text: root.indicator;
+        color: Theme.primary;
+        font-size: Theme.font-size-md;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    header-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.title;
+        accessible-action-default => {
+            root.clicked();
+        }
+        clicked => {
+            root.clicked();
+        }
     }
 }
 
@@ -158,6 +207,10 @@ export component PrinterQueryPage inherits Rectangle {
                             width: 100%;
                             height: 100%;
                             title: PrinterQueryState.local-column-title;
+                            indicator: PrinterQueryState.local-sort-state == 1 ? "↑" : (PrinterQueryState.local-sort-state == 2 ? "↓" : "");
+                            clicked => {
+                                PrinterQueryState.local-sort-clicked();
+                            }
                         }
 
                         Rectangle {
@@ -189,7 +242,7 @@ export component PrinterQueryPage inherits Rectangle {
 
                                 for name[index] in PrinterQueryState.local-printers : Rectangle {
                                     height: Theme.row-height;
-                                    background: Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent;
+                                    background: index == PrinterQueryState.local-selected ? Theme.primary.with-alpha(0.12) : (Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent);
                                     accessible-role: list-item;
                                     accessible-label: name;
 
@@ -202,6 +255,20 @@ export component PrinterQueryPage inherits Rectangle {
                                         color: Theme.text;
                                         font-size: Theme.font-size-md;
                                         align: 0;
+                                    }
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        accessible-role: list-item;
+                                        accessible-label: name;
+                                        accessible-action-default => {
+                                            PrinterQueryState.local-row-clicked(index);
+                                        }
+                                        clicked => {
+                                            PrinterQueryState.local-row-clicked(index);
+                                        }
                                     }
                                 }
                             }
@@ -262,19 +329,35 @@ export component PrinterQueryPage inherits Rectangle {
                             HeaderCell {
                                 title: PrinterQueryState.remote-headers[0];
                                 weight: 4;
+                                indicator: PrinterQueryState.remote-sort-column == 0 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
+                                clicked => {
+                                    PrinterQueryState.remote-sort-clicked(0);
+                                }
                             }
                             HeaderCell {
                                 title: PrinterQueryState.remote-headers[1];
                                 weight: 4;
+                                indicator: PrinterQueryState.remote-sort-column == 1 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
+                                clicked => {
+                                    PrinterQueryState.remote-sort-clicked(1);
+                                }
                             }
                             HeaderCell {
                                 title: PrinterQueryState.remote-headers[2];
                                 weight: 2;
                                 align: 1;
+                                indicator: PrinterQueryState.remote-sort-column == 2 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
+                                clicked => {
+                                    PrinterQueryState.remote-sort-clicked(2);
+                                }
                             }
                             HeaderCell {
                                 title: PrinterQueryState.remote-headers[3];
                                 weight: 6;
+                                indicator: PrinterQueryState.remote-sort-column == 3 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
+                                clicked => {
+                                    PrinterQueryState.remote-sort-clicked(3);
+                                }
                             }
                         }
 
@@ -307,7 +390,7 @@ export component PrinterQueryPage inherits Rectangle {
 
                                 for row[index] in PrinterQueryState.remote-rows : Rectangle {
                                     height: Theme.row-height;
-                                    background: Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent;
+                                    background: index == PrinterQueryState.remote-selected ? Theme.primary.with-alpha(0.12) : (Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent);
                                     accessible-role: list-item;
                                     accessible-label: row.client-name + "，IP 地址 " + row.ip
                                         + "，端口 " + row.port + "，打印机列表 " + row.printers;
@@ -335,6 +418,19 @@ export component PrinterQueryPage inherits Rectangle {
                                         DataCell {
                                             value: row.printers;
                                             weight: 6;
+                                        }
+                                    }
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        accessible-role: list-item;
+                                        accessible-action-default => {
+                                            PrinterQueryState.remote-row-clicked(index);
+                                        }
+                                        clicked => {
+                                            PrinterQueryState.remote-row-clicked(index);
                                         }
                                     }
                                 }

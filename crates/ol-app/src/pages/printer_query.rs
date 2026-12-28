@@ -10,7 +10,7 @@
 //! 首次进入页面加载一次，工具栏「刷新」可重复发起，加载期间按钮禁用并丢弃迟到结果。
 
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -164,7 +164,7 @@ fn apply_table_texts(global: &PrinterQueryState) {
     global.set_remote_empty_text(REMOTE_EMPTY_TEXT.into());
 }
 
-/// 打印机查询页控制器：持有首次加载标记与刷新请求令牌。
+/// 打印机查询页控制器：持有首次加载标记、刷新请求令牌与表格排序/选择状态。
 pub struct PrinterQueryPage {
     /// 启动流控制器弱引用，避免控制器与页面缓存形成引用环。
     controller: Weak<StartupController>,
@@ -174,6 +174,48 @@ pub struct PrinterQueryPage {
     request: Cell<u64>,
     /// 刷新是否在途，避免重复点击叠加后台任务。
     refreshing: Cell<bool>,
+    /// 最近一次刷新视图（用于重新排序渲染）。
+    view: RefCell<Option<RefreshView>>,
+    /// 本机表排序方向：`None` 默认升序、`Some(true)` 升序、`Some(false)` 降序。
+    local_sort: Cell<Option<bool>>,
+    /// 远程表排序列与方向：`None` 未排序。
+    remote_sort: RefCell<Option<(usize, bool)>>,
+}
+
+/// 按本机排序状态返回排序后的名称列表（默认升序与源枚举结果一致）。
+///
+/// 形参 `local`：刷新时的本机名称列表（已升序）；
+/// 形参 `sort`：排序状态。
+fn sort_local_view(local: &[String], sort: Option<bool>) -> Vec<String> {
+    let mut names = local.to_vec();
+    if matches!(sort, Some(false)) {
+        names.reverse();
+    }
+    names
+}
+
+/// 按远程排序状态返回排序后的远程行（数值列按整数比较，其余按展示文本）。
+///
+/// 形参 `rows`：远程行列表；
+/// 形参 `sort`：排序列与方向；`None` 保持原始顺序。
+fn sort_remote_view(
+    rows: &[RemotePrinterRow],
+    sort: Option<(usize, bool)>,
+) -> Vec<RemotePrinterRow> {
+    let mut out = rows.to_vec();
+    if let Some((column, ascending)) = sort {
+        out.sort_by(|a, b| {
+            let ord = match column {
+                0 => a.client_name.cmp(&b.client_name),
+                1 => a.ip.cmp(&b.ip),
+                2 => a.port.cmp(&b.port),
+                3 => display_printers(&a.printers).cmp(&display_printers(&b.printers)),
+                _ => std::cmp::Ordering::Equal,
+            };
+            if ascending { ord } else { ord.reverse() }
+        });
+    }
+    out
 }
 
 impl PrinterQueryPage {
@@ -228,6 +270,46 @@ impl PrinterQueryPage {
         }
         self.refresh(controller);
     }
+
+    /// 按当前排序/选择状态把刷新视图写回 Slint 全局。
+    ///
+    /// 形参 `global`：打印机查询页全局状态。
+    fn apply_current_view(&self, global: &PrinterQueryState) {
+        let view = self.view.borrow();
+        let Some(view) = view.as_ref() else {
+            global.set_local_printers(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            global.set_remote_rows(empty_remote_rows());
+            return;
+        };
+        let local_sort = self.local_sort.get();
+        global.set_local_printers(local_names_model(sort_local_view(&view.local, local_sort)));
+        global.set_local_sort_state(match local_sort {
+            None => 0,
+            Some(true) => 1,
+            Some(false) => 2,
+        });
+        match &view.remote {
+            Some(rows) => {
+                let remote_sort = *self.remote_sort.borrow();
+                global.set_remote_rows(remote_rows_model(&sort_remote_view(rows, remote_sort)));
+                match remote_sort {
+                    Some((column, ascending)) => {
+                        global.set_remote_sort_column(i32::try_from(column).unwrap_or(3));
+                        global.set_remote_sort_asc(ascending);
+                    }
+                    None => {
+                        global.set_remote_sort_column(-1);
+                        global.set_remote_sort_asc(true);
+                    }
+                }
+            }
+            None => {
+                global.set_remote_rows(empty_remote_rows());
+                global.set_remote_sort_column(-1);
+                global.set_remote_sort_asc(true);
+            }
+        }
+    }
 }
 
 impl PageController for PrinterQueryPage {
@@ -254,6 +336,9 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<PrinterQueryPage> {
         loaded: Cell::new(false),
         request: Cell::new(0),
         refreshing: Cell::new(false),
+        view: RefCell::new(None),
+        local_sort: Cell::new(None),
+        remote_sort: RefCell::new(None),
     })
 }
 
@@ -275,6 +360,68 @@ pub fn bind(controller: &Rc<StartupController>) {
             });
         });
     }
+    {
+        let controller = Rc::clone(controller);
+        global.on_local_sort_clicked(move || {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            let global = window.global::<PrinterQueryState>();
+            let _ = with_current_page(&controller, |page: &PrinterQueryPage| {
+                page.local_sort.set(match page.local_sort.get() {
+                    None => Some(true),
+                    Some(true) => Some(false),
+                    Some(false) => Some(true),
+                });
+                page.apply_current_view(&global);
+            });
+            global.set_local_selected(-1);
+        });
+    }
+    {
+        let controller = Rc::clone(controller);
+        global.on_remote_sort_clicked(move |column| {
+            let Ok(column) = usize::try_from(column) else {
+                return;
+            };
+            if column > 3 {
+                return;
+            }
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            let global = window.global::<PrinterQueryState>();
+            let _ = with_current_page(&controller, |page: &PrinterQueryPage| {
+                let next = match *page.remote_sort.borrow() {
+                    Some((current, ascending)) if current == column => Some((column, !ascending)),
+                    _ => Some((column, true)),
+                };
+                *page.remote_sort.borrow_mut() = next;
+                page.apply_current_view(&global);
+            });
+            global.set_remote_selected(-1);
+        });
+    }
+    {
+        let controller = Rc::clone(controller);
+        global.on_local_row_clicked(move |index| {
+            if let Some(window) = controller.window.upgrade() {
+                window
+                    .global::<PrinterQueryState>()
+                    .set_local_selected(index);
+            }
+        });
+    }
+    {
+        let controller = Rc::clone(controller);
+        global.on_remote_row_clicked(move |index| {
+            if let Some(window) = controller.window.upgrade() {
+                window
+                    .global::<PrinterQueryState>()
+                    .set_remote_selected(index);
+            }
+        });
+    }
 }
 
 /// 把刷新视图回投到当前页面实例；令牌不匹配或页面已切换时丢弃。
@@ -286,23 +433,22 @@ fn deliver_refresh(controller: &Rc<StartupController>, token: u64, view: Refresh
     let Some(window) = controller.window.upgrade() else {
         return;
     };
+    let global = window.global::<PrinterQueryState>();
     let accepted = with_current_page(controller, |page: &PrinterQueryPage| {
         if page.request.get() != token {
             return false;
         }
         page.refreshing.set(false);
+        page.view.replace(Some(view.clone()));
+        page.apply_current_view(&global);
         true
     });
     if accepted != Some(true) {
         return;
     }
-    let global = window.global::<PrinterQueryState>();
     global.set_loading(false);
-    global.set_local_printers(local_names_model(view.local));
-    match &view.remote {
-        Some(rows) => global.set_remote_rows(remote_rows_model(rows)),
-        None => global.set_remote_rows(empty_remote_rows()),
-    }
+    global.set_local_selected(-1);
+    global.set_remote_selected(-1);
     let (kind, message) = view.summary;
     controller.toast(kind, message);
 }
@@ -335,6 +481,11 @@ pub fn reset_page_globals(window: &AppWindow) {
     global.set_remote_rows(empty_remote_rows());
     apply_table_texts(&global);
     global.set_loading(false);
+    global.set_local_sort_state(0);
+    global.set_remote_sort_column(-1);
+    global.set_remote_sort_asc(true);
+    global.set_local_selected(-1);
+    global.set_remote_selected(-1);
 }
 
 #[cfg(test)]
@@ -342,7 +493,7 @@ mod tests {
     use super::{
         LOCAL_COLUMN_TITLE, LOCAL_EMPTY_TEXT, REMOTE_EMPTY_TEXT, REMOTE_HEADERS, RemotePrinterRow,
         build_refresh_summary, build_refresh_view, display_printers, slint_remote_row,
-        sort_local_printers,
+        sort_local_printers, sort_local_view, sort_remote_view,
     };
     use crate::toast::ToastKind;
 
@@ -367,6 +518,41 @@ mod tests {
             sort_local_printers(vec!["打印机2".to_owned(), "打印机1".to_owned()]),
             vec!["打印机1".to_owned(), "打印机2".to_owned()]
         );
+    }
+
+    #[test]
+    fn should_sort_table_views_from_header_toggles() {
+        let local = vec!["A".to_owned(), "B".to_owned(), "C".to_owned()];
+        assert_eq!(sort_local_view(&local, None), local);
+        assert_eq!(
+            sort_local_view(&local, Some(false)),
+            vec!["C".to_owned(), "B".to_owned(), "A".to_owned()]
+        );
+
+        let rows = vec![
+            RemotePrinterRow {
+                client_name: "b".to_owned(),
+                ip: "10.0.0.2".to_owned(),
+                port: 20,
+                printers: vec!["P2".to_owned()],
+            },
+            RemotePrinterRow {
+                client_name: "a".to_owned(),
+                ip: "10.0.0.1".to_owned(),
+                port: 100,
+                printers: vec!["P1".to_owned()],
+            },
+        ];
+        // 未排序保持原序；名称/端口/方向切换均按期望顺序。
+        assert_eq!(sort_remote_view(&rows, None), rows);
+        let by_name = sort_remote_view(&rows, Some((0, true)));
+        assert_eq!(by_name[0].client_name, "a");
+        let by_name_desc = sort_remote_view(&rows, Some((0, false)));
+        assert_eq!(by_name_desc[0].client_name, "b");
+        let by_port = sort_remote_view(&rows, Some((2, true)));
+        assert_eq!(by_port[0].port, 20, "端口列按整数比较而非字典序");
+        let by_port_desc = sort_remote_view(&rows, Some((2, false)));
+        assert_eq!(by_port_desc[0].port, 100);
     }
 
     #[test]
