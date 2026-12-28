@@ -323,7 +323,9 @@ git commit -m "feat(ui): align base layout and form controls"
 
 **Files:**
 - Modify: `crates/ol-app/ui/widgets/paginated_table.slint`
-- Modify: `crates/ol-app/ui/widgets/types.slint`（如新增滚动条/选中类型）
+- Modify: `crates/ol-app/ui/widgets/types.slint`
+- Modify: `crates/ol-app/src/table.rs`
+- Modify: 所有 `crates/ol-app/src/pages/*.rs` 中的 `TableColumn { ... }` 构造器（补 `stretch`，保持现有 `min_width` 值；页面任务再按源调整像素宽）
 - Test: `crates/ol-app/src/table.rs`、各页 `table_columns()` 的既有测试按需更新
 
 **Interfaces:**
@@ -355,7 +357,7 @@ Expected: FAIL（字段不存在）。
 
 - [ ] **Step 3: 实现表头固定与横向同步**
 
-把表头移出纵向 `Flickable`：外层 `VerticalLayout` 上放 `Rectangle` 表头（高 `Theme.table_header_height`，clip），下放表体 `Flickable`；表头内容 `x: body.content-x`。表体 `content-width: max(body.width, header-row.preferred-width)`，列宽 `min-width: column.min-width * 1px; horizontal-stretch: column.stretch;`。
+把表头移出纵向 `Flickable`：外层 `VerticalLayout` 上放 `Rectangle` 表头（高 `Theme.table_header_height`，clip），下放表体 `Flickable`；表头内容 `x: body.content-x`。表体 `content-width: max(body.width, header-row.preferred-width)`，列宽 `min-width: column.min-width * 1px; horizontal-stretch: column.stretch;`。同步给所有 `TableColumn` 构造器补 `stretch`（普通文本列 1，固定宽度列 0），保持现有 `min_width` 数值以确保工作区编译通过。
 
 - [ ] **Step 4: 行状态/斑马纹/滚动条/分页图标**
 
@@ -372,7 +374,7 @@ Run: `... cargo test -p ol-app`；`... cargo clippy --workspace --all-targets --
 - [ ] **Step 7: 提交**
 
 ```bash
-git add crates/ol-app/ui/widgets/paginated_table.slint crates/ol-app/ui/widgets/types.slint crates/ol-app/src/table.rs crates/ol-app/src/pages/ocr_log.rs crates/ol-app/ui/pages/user.slint
+git add crates/ol-app/ui/widgets/paginated_table.slint crates/ol-app/ui/widgets/types.slint crates/ol-app/src/table.rs crates/ol-app/src/pages crates/ol-app/ui/pages/user.slint
 git commit -m "feat(table): fix header scrolling and column sizing"
 ```
 
