@@ -263,6 +263,7 @@ git commit -m "feat(theme): align primer tokens and scale metrics"
 - Modify: `crates/ol-app/ui/widgets/context_menu.slint`
 - Modify: `crates/ol-app/ui/dialogs/form_dialog_frame.slint`
 - Modify: `crates/ol-app/ui/widgets/types.slint`
+- Modify: `crates/ol-app/ui/theme.slint`、`crates/ol-app/src/theme.rs`（补 `shadow-offset-y-lg` = 4px，登录/配置卡使用；随缩放）
 
 **Interfaces:**
 - `PageContainer`：`in property <bool> full-size: true;` 子内容；全尺寸 `padding 5px`，受限 `padding 50px` + 内容 `max-width 800px` 居中。
@@ -301,7 +302,7 @@ Expected: FAIL。
 
 - [ ] **Step 3: 实现控件**
 
-按 Interfaces 实现；所有交互控件保留 `accessible-role`/`accessible-label`/焦点环；按钮/输入/标签页新增 `take-focus()`。`FormRow` 的错误文本在控件下方占位，不改变行高。
+按 Interfaces 实现；所有交互控件保留 `accessible-role`/`accessible-label`/焦点环；按钮/输入/标签页新增 `take-focus()`。`FormRow` 的错误文本在控件下方占位，不改变行高。新增 `shadow-offset-y-lg`（4px，按缩放）令牌；登录/数据库配置卡使用 lg，普通卡片使用 2px。
 
 - [ ] **Step 4: 更新 Toast/Dialog/菜单基线**
 
@@ -314,7 +315,7 @@ Run: `... cargo build -p ol-app`；启动登录页/系统配置页，确认输�
 - [ ] **Step 6: 提交**
 
 ```bash
-git add crates/ol-app/ui/widgets crates/ol-app/ui/dialogs/form_dialog_frame.slint crates/ol-app/src/theme.rs
+git add crates/ol-app/ui/widgets crates/ol-app/ui/theme.slint crates/ol-app/ui/dialogs/form_dialog_frame.slint crates/ol-app/src/theme.rs
 git commit -m "feat(ui): align base layout and form controls"
 ```
 
