@@ -1,0 +1,64 @@
+// 表单行：左侧固定 130px 标签（11.2px 弱化色、左对齐），右侧控件经 @children 注入并横向拉伸。
+// 字段错误态在控件下方就地显示危险色提示；错误行仅在有文案时占位，标签仍与控件行垂直居中。
+
+import { Theme } from "../theme.slint";
+
+export component FormRow inherits Rectangle {
+    // 标签文案。
+    in property <string> label;
+    // 是否处于错误态（也可仅凭 error-text 非空触发提示）。
+    in property <bool> error: false;
+    // 字段级错误提示；非空时在控件下方显示。
+    in property <string> error-text;
+
+    // 错误文案显示状态。
+    property <bool> error-visible: root.error-text != "";
+    // 错误行高度（含与控件间距）；无错误时为 0，标签仍只对齐控件行。
+    property <length> error-extent: root.error-visible ? error-label.preferred-height + Theme.spacing-2 : Theme.spacing-0;
+
+    height: row.preferred-height;
+    background: transparent;
+
+    row := HorizontalLayout {
+        width: 100%;
+        spacing: Theme.spacing-8;
+        alignment: start;
+        cross-axis-alignment: start;
+
+        // 标签单元格：高度扣掉错误行，标签在控件高度内垂直居中。
+        label-cell := Rectangle {
+            width: Theme.form-label-width;
+            height: max(Theme.spacing-0, controls.preferred-height - root.error-extent);
+            background: transparent;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.label;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+
+        // 右侧控件区：@children 为输入控件；错误提示位于控件下方。
+        controls := VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.spacing-2;
+            @children
+
+            error-label := Text {
+                text: root.error-text;
+                color: Theme.danger-fg;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+                visible: root.error-visible;
+                accessible-role: AccessibleRole.text;
+                accessible-live-region: polite;
+            }
+        }
+    }
+}

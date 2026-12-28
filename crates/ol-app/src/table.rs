@@ -624,6 +624,8 @@ fn sync_menu_state(window: &AppWindow, snapshot: &RowMenuSnapshot) {
         .map(|item| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
+            // 表格右键菜单图标由后续页面任务按源语义填充。
+            icon: "".into(),
         })
         .collect();
     // 先写入菜单项、选中态与归属，最后切换可见性，避免浮层闪现旧内容。

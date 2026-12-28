@@ -1,7 +1,11 @@
-// 通知宿主：右上角堆叠展示通知，按类型着色，支持悬停暂停与手动关闭。
-// 根元素为无障碍实时区域（polite），新增通知会被读屏器播报。
+// 通知宿主：右上角堆叠展示通知，按类型着色（24px 类型图标 + 左侧语义色条），
+// 支持悬停整卡（含关闭按钮）暂停与手动关闭。
+// 每条通知的正文进入礼貌级实时区域，读屏播报「级别：正文」。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon, MaterialIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
+import { MaterialIcons } from "../icons/material.slint";
 import { ToastItem } from "types.slint";
 
 export global ToastState {
@@ -11,122 +15,180 @@ export global ToastState {
 }
 
 export component ToastHost inherits Rectangle {
-    // 按通知类型下标返回强调色：0 信息、1 成功、2 警告、3 错误。
+    // 左侧色条颜色：0 信息、1 成功、2 警告、3 错误（填充/色条语义）。
     function kind-color(kind: int) -> color {
         if kind == 1 {
-            return Theme.success;
+            return Theme.success-emphasis;
         }
         if kind == 2 {
-            return Theme.warning;
+            return Theme.warning-emphasis;
         }
         if kind == 3 {
-            return Theme.danger;
+            return Theme.danger-emphasis;
         }
-        return Theme.primary;
+        return Theme.accent-emphasis;
+    }
+
+    // 类型图标前景色：同语义文字色令牌，保证暗色对比度。
+    function kind-fg(kind: int) -> color {
+        if kind == 1 {
+            return Theme.success-fg;
+        }
+        if kind == 2 {
+            return Theme.warning-fg;
+        }
+        if kind == 3 {
+            return Theme.danger-fg;
+        }
+        return Theme.accent-fg;
+    }
+
+    // 读屏播报的级别文案。
+    function kind-label(kind: int) -> string {
+        if kind == 1 {
+            return "成功";
+        }
+        if kind == 2 {
+            return "警告";
+        }
+        if kind == 3 {
+            return "错误";
+        }
+        return "信息";
     }
 
     width: 100%;
     height: 100%;
     background: transparent;
     accessible-role: region;
-    accessible-live-region: polite;
     accessible-label: "通知";
 
     toast-list := VerticalLayout {
-        x: parent.width - self.width - 16px;
-        y: 16px;
+        x: parent.width - self.width - Theme.spacing-16;
+        y: Theme.spacing-16;
         width: 360px;
         height: self.preferred-height;
         spacing: Theme.spacing-8;
 
         for item in ToastState.items : Rectangle {
-            height: toast-row.preferred-height + 16px;
-            background: Theme.bg;
+            height: toast-row.preferred-height + Theme.spacing-16;
+            background: Theme.bg-subtle;
             border-width: 1px;
-            border-color: root.kind-color(item.kind);
-            border-radius: Theme.radius-md;
+            border-color: Theme.border;
+            border-radius: Theme.radius-control;
+            drop-shadow-blur: Theme.shadow-blur-1;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
-            // 左侧类型色条。
+            // 悬停暂停：整卡任意位置（含关闭按钮）都视为悬停。
+            property <bool> hovered: pause-touch.has-hover || close-touch.has-hover;
+
+            changed hovered => {
+                ToastState.hover-pause(item.id, self.hovered);
+            }
+
+            // 左侧语义色条。
             Rectangle {
                 x: 0;
                 y: 0;
-                width: 4px;
-                height: parent.height;
+                width: Theme.spacing-4;
+                height: 100%;
                 background: root.kind-color(item.kind);
-                border-radius: Theme.radius-md;
+                border-radius: Theme.radius-control;
             }
 
-            // 悬停暂停：覆盖通知卡片主体，悬停状态变化时通知外部。
-            TouchArea {
-                width: parent.width - 32px;
-                height: parent.height;
-                changed has-hover => {
-                    ToastState.hover-pause(item.id, self.has-hover);
-                }
+            // 覆盖整卡的悬停检测区（位于正文与关闭按钮之下）。
+            pause-touch := TouchArea {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
             }
 
             toast-row := HorizontalLayout {
-                x: 12px;
-                y: 8px;
-                width: parent.width - 44px;
+                x: Theme.spacing-12;
+                y: Theme.spacing-8;
+                width: parent.width - Theme.spacing-12 - Theme.spacing-8;
                 spacing: Theme.spacing-8;
                 cross-axis-alignment: center;
 
+                // 类型图标与源一致：信息/成功/错误用 Material，警告用 Feather。
+                if item.kind == 0 : MaterialIcon {
+                    glyph: MaterialIcons.info;
+                    icon-size: Theme.icon-size-lg;
+                    icon-color: root.kind-fg(item.kind);
+                }
+                if item.kind == 1 : MaterialIcon {
+                    glyph: MaterialIcons.check_circle;
+                    icon-size: Theme.icon-size-lg;
+                    icon-color: root.kind-fg(item.kind);
+                }
+                if item.kind == 2 : FeatherIcon {
+                    glyph: FeatherIcons.alert_triangle;
+                    icon-size: Theme.icon-size-lg;
+                    icon-color: root.kind-fg(item.kind);
+                }
+                if item.kind == 3 : MaterialIcon {
+                    glyph: MaterialIcons.error;
+                    icon-size: Theme.icon-size-lg;
+                    icon-color: root.kind-fg(item.kind);
+                }
+
+                // 正文：进入礼貌级实时区域，播报内容包含级别。
                 Text {
                     text: item.message;
                     color: Theme.text;
                     font-size: Theme.font-size-md;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
-                    accessible-role: none;
-                }
-            }
-
-            // 手动关闭按钮：FocusScope 支持 Tab 聚焦与 Enter/Space 关闭，聚焦时显示焦点环。
-            Rectangle {
-                x: parent.width - 28px;
-                y: (parent.height - 20px) / 2;
-                width: 20px;
-                height: 20px;
-                border-radius: Theme.radius-md;
-                background: close-scope.has-focus || close-touch.has-hover ? Theme.surface : transparent;
-                border-width: close-scope.has-focus ? 2px : 0px;
-                border-color: Theme.primary;
-
-                accessible-role: button;
-                accessible-label: "关闭通知";
-                accessible-action-default => {
-                    ToastState.dismiss(item.id);
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.kind-label(item.kind) + "：" + item.message;
+                    accessible-live-region: polite;
                 }
 
-                Text {
-                    text: "✕";
-                    color: Theme.muted;
-                    font-size: Theme.font-size-sm;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
+                // 关闭按钮：键盘可聚焦，Enter/Space 关闭；悬停计入整卡暂停。
+                Rectangle {
+                    width: Theme.control-height-sm;
+                    height: Theme.control-height-sm;
+                    border-radius: Theme.radius-control;
+                    background: close-scope.has-focus || close-touch.has-hover ? Theme.surface : transparent;
+                    border-width: close-scope.has-focus ? Theme.focus-ring-width : 0px;
+                    border-color: Theme.accent-emphasis;
 
-                close-scope := FocusScope {
-                    x: 0;
-                    y: 0;
-                    width: 0;
-                    height: 0;
-                    key-pressed(event) => {
-                        if event.text == Key.Return || event.text == Key.Space {
-                            ToastState.dismiss(item.id);
-                            return accept;
-                        }
-                        return reject;
-                    }
-                }
-
-                close-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        close-scope.focus();
+                    accessible-role: button;
+                    accessible-label: "关闭通知";
+                    accessible-action-default => {
                         ToastState.dismiss(item.id);
+                    }
+
+                    FeatherIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        glyph: FeatherIcons.x;
+                        icon-size: Theme.icon-size-sm;
+                        icon-color: Theme.muted;
+                    }
+
+                    close-scope := FocusScope {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == Key.Space {
+                                ToastState.dismiss(item.id);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            close-scope.focus();
+                            ToastState.dismiss(item.id);
+                        }
                     }
                 }
             }

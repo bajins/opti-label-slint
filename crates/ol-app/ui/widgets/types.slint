@@ -13,6 +13,22 @@ export struct MenuItem {
     label: string,
     // 是否可用；禁用项不可点击且键盘导航会跳过。
     enabled: bool,
+    // Feather 图标字形（取 FeatherIcons 常量）；空字符串不显示图标。
+    icon: string = "",
+}
+
+// 列表工具栏按钮：稳定标识 + 图标 + 文案，由 Rust 模型驱动。
+export struct ToolbarAction {
+    // 稳定业务标识，按钮触发时回传。
+    id: string,
+    // 按钮文案；为空时按图标按钮处理。
+    label: string,
+    // 图标字形（family 决定取自 FeatherIcons 或 MaterialIcons）。
+    glyph: string,
+    // 图标字体：0 Feather、1 Material。
+    family: int = 0,
+    // 是否可用。
+    enabled: bool = true,
 }
 
 export struct ToastItem {

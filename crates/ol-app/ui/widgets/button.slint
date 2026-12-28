@@ -1,7 +1,9 @@
 // 基础按钮控件：按 variant 切换配色，统一使用主题令牌与尺寸档位。
 // variant：0 主按钮、1 次按钮、2 描边按钮、3 危险按钮、4 幽灵按钮。
+// 可选图标：icon-glyph 非空时在文字左侧渲染 14/16px 图标（family 0 Feather、1 Material）。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon, MaterialIcon } from "icon.slint";
 
 export component Button inherits Rectangle {
     in property <string> text;
@@ -12,6 +14,10 @@ export component Button inherits Rectangle {
     in property <bool> enabled: true;
     // 是否参与 Tab 焦点遍历（源图标按钮不可聚焦，设为 false 对齐）。
     in property <bool> tab-focus: true;
+    // 图标字形；空字符串表示无图标（仅文字按钮）。
+    in property <string> icon-glyph;
+    // 图标字体：0 Feather、1 Material。
+    in property <int> icon-family: 0;
     // 当前键盘焦点是否位于按钮（供弹窗焦点循环准确识别鼠标聚焦位置）。
     out property <bool> has-focus: focus-scope.has-focus;
     callback clicked();
@@ -33,9 +39,18 @@ export component Button inherits Rectangle {
         focus-scope.focus();
     }
 
-    height: root.small ? 26px : 32px;
+    // 文字/图标前景：填充按钮（主/危险）用白字，其余用正文色，禁用时弱化。
+    function content-color() -> color {
+        return !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.text);
+    }
+
+    // 图标按尺寸档位取小号/常规令牌，与工具栏/常规按钮图标一致。
+    property <length> icon-px: root.small ? Theme.icon-size-sm : Theme.icon-size;
+
+    height: root.small ? Theme.control-height-sm : Theme.control-height;
+    preferred-width: button-layout.preferred-width;
     min-width: 72px;
-    border-radius: Theme.radius-md;
+    border-radius: Theme.radius-control;
     background: !root.enabled ? Theme.surface :
         root.variant == 0 ? (touch.has-hover ? Theme.primary-hover : Theme.primary) :
         root.variant == 1 ? (touch.has-hover ? Theme.bg : Theme.surface) :
@@ -44,32 +59,56 @@ export component Button inherits Rectangle {
         touch.has-hover ? Theme.surface : transparent;
     border-width: root.variant == 1 || root.variant == 2 ? 1px : 0px;
     border-color: root.variant == 1 || root.variant == 2 ? Theme.border : transparent;
-    opacity: root.enabled ? 1 : 0.55;
+    opacity: root.enabled ? 1 : 0.4;
 
     // 按下反馈层；危险按钮的悬停也复用该层做轻微变暗。
     Rectangle {
         background: Theme.scrim;
-        border-radius: Theme.radius-md;
+        border-radius: Theme.radius-control;
         opacity: !root.enabled ? 0 :
             touch.pressed ? 0.14 :
             root.variant == 3 && touch.has-hover ? 0.08 : 0;
     }
 
-    Text {
-        text: root.text;
-        color: !root.enabled ? Theme.muted : (root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.text);
-        font-size: Theme.font-size-md;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    // 内容布局：文字居中；有图标时图标在左、间距 4px。
+    button-layout := HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: Theme.spacing-8;
+        padding-right: Theme.spacing-8;
+        spacing: root.icon-glyph != "" ? Theme.spacing-4 : Theme.spacing-0;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.icon-glyph != "" && root.icon-family == 0 : FeatherIcon {
+            glyph: root.icon-glyph;
+            icon-size: root.icon-px;
+            icon-color: root.content-color();
+        }
+
+        if root.icon-glyph != "" && root.icon-family != 0 : MaterialIcon {
+            glyph: root.icon-glyph;
+            icon-size: root.icon-px;
+            icon-color: root.content-color();
+        }
+
+        Text {
+            text: root.text;
+            color: root.content-color();
+            font-size: root.small ? Theme.font-small : Theme.font-size-md;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
     }
 
-    // 焦点环：主色/危险色底上用白色描边保证对比度，其余变体用主色。
+    // 焦点环：主色/危险色底上用白色描边保证对比度，其余变体用强调色。
     if focus-scope.has-focus && root.enabled : Rectangle {
         background: transparent;
-        border-width: 2px;
-        border-radius: Theme.radius-md;
-        border-color: root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.primary;
+        border-width: Theme.focus-ring-width;
+        border-radius: Theme.radius-control;
+        border-color: root.variant == 0 || root.variant == 3 ? Theme.on-primary : Theme.accent-emphasis;
     }
 
     touch := TouchArea {

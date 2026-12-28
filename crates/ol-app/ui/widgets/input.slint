@@ -1,8 +1,11 @@
-// 基础文本输入框：主题化边框与占位符，聚焦态显示主色焦点环，错误态使用危险色边框。
+// 基础文本输入框：主题化边框与占位符，聚焦态显示强调色边框，错误态使用危险色边框。
 // 占位符用叠加文字实现，避免依赖 TextInput 之外的控件样式。
-// 密码模式下默认掩码显示，右侧「显示/隐藏」按钮切换明文，供登录与数据库配置页复用。
+// 密码模式下默认掩码显示，右侧眼睛图标切换明文，供登录与数据库配置页复用。
+// error-text 非空时在输入框下方就地显示红色错误提示，并进入礼貌级实时区域。
 
 import { Theme } from "../theme.slint";
+import { IconButton } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 export component Input inherits Rectangle {
     in-out property <string> text;
@@ -10,7 +13,11 @@ export component Input inherits Rectangle {
     // 无障碍名称；为空时回退到占位符。
     in property <string> label;
     in property <bool> error: false;
+    // 字段级错误提示；非空时输入框显示危险色边框并在下方就地提示。
+    in property <string> error-text;
     in property <bool> enabled: true;
+    // 文本字号；工具栏等紧凑场景可用 Theme.font-small。
+    in property <length> font-size: Theme.font-size-md;
     // 是否为密码输入：为 true 时默认掩码显示，并提供显示/隐藏切换。
     in property <bool> password: false;
     // 是否以明文显示密码；非密码输入时无效果。
@@ -48,76 +55,96 @@ export component Input inherits Rectangle {
         input.focus();
     }
 
-    height: 32px;
-    background: Theme.bg;
-    border-radius: Theme.radius-md;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.primary : (root.error ? Theme.danger : Theme.border);
-    opacity: root.enabled ? 1 : 0.55;
+    // 是否显示危险边框：显式 error 或带错误文案。
+    property <bool> error-visible: root.error || root.error-text != "";
+    // 密码眼睛按钮仅在可编辑的密码框显示。
+    property <bool> toggle-visible: root.password && root.enabled && !root.read-only;
+    // 错误文案占用高度（含与输入框的间距）；无错误时为 0。
+    property <length> error-extent: root.error-text != "" ? error-label.preferred-height + Theme.spacing-2 : Theme.spacing-0;
+    // 输入区高度（不含错误文案），保持调用方设置的高度语义。
+    property <length> field-height: root.height - root.error-extent;
 
-    input := TextInput {
-        x: 8px;
-        width: parent.width - 16px - (root.password && !root.read-only ? 52px : 0px);
-        height: parent.height;
-        enabled: root.enabled;
-        color: Theme.text;
-        font-size: Theme.font-size-md;
-        vertical-alignment: center;
-        input-type: root.password && !root.show-password ? InputType.password : InputType.text;
-        accessible-label: root.label != "" ? root.label : root.placeholder;
-        read-only <=> root.read-only;
-        text <=> root.text;
+    height: Theme.control-height + root.error-extent;
+    background: transparent;
 
-        accepted => {
-            root.accepted();
-        }
+    field := Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: root.field-height;
+        background: Theme.bg;
+        border-radius: Theme.radius-control;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent-emphasis : (root.error-visible ? Theme.danger : Theme.border);
+        opacity: root.enabled ? 1 : 0.55;
 
-        // 仅由用户编辑触发 edited，程序化修改 root.text 不会进入这里。
-        edited => {
-            root.edited(root.text);
-        }
-
-        // 设计器面板内吞掉 Esc，避免冒泡到设计器根节点清除选中。
-        key-pressed(event) => {
-            if (root.swallow-escape && event.text == Key.Escape) {
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    if input.text == "" && root.placeholder != "" : Text {
-        x: 8px;
-        text: root.placeholder;
-        color: Theme.muted;
-        font-size: Theme.font-size-md;
-        vertical-alignment: center;
-        accessible-role: none;
-    }
-
-    // 密码显示切换：使用文字按钮避免引入额外图标资源；只读态不显示切换按钮。
-    if root.password && root.enabled && !root.read-only : Rectangle {
-        x: parent.width - 52px;
-        width: 52px;
-        height: parent.height;
-        background: transparent;
-
-        Text {
-            text: root.show-password ? "隐藏" : "显示";
-            color: toggle.has-hover ? Theme.accent-fg : Theme.muted;
-            font-size: Theme.font-size-sm;
-            horizontal-alignment: center;
+        input := TextInput {
+            x: Theme.spacing-8;
+            width: parent.width - Theme.spacing-8
+                - (root.toggle-visible ? Theme.control-height-sm + Theme.spacing-8 : Theme.spacing-8);
+            height: parent.height;
+            enabled: root.enabled;
+            color: Theme.text;
+            font-size: root.font-size;
             vertical-alignment: center;
+            input-type: root.password && !root.show-password ? InputType.password : InputType.text;
+            accessible-label: root.label != "" ? root.label : root.placeholder;
+            read-only <=> root.read-only;
+            text <=> root.text;
+
+            accepted => {
+                root.accepted();
+            }
+
+            // 仅由用户编辑触发 edited，程序化修改 root.text 不会进入这里。
+            edited => {
+                root.edited(root.text);
+            }
+
+            // 设计器面板内吞掉 Esc，避免冒泡到设计器根节点清除选中。
+            key-pressed(event) => {
+                if (root.swallow-escape && event.text == Key.Escape) {
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        if input.text == "" && root.placeholder != "" : Text {
+            x: Theme.spacing-8;
+            width: input.width;
+            text: root.placeholder;
+            color: Theme.muted;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            overflow: elide;
             accessible-role: none;
         }
 
-        toggle := TouchArea {
-            accessible-role: button;
-            accessible-label: root.show-password ? "隐藏密码" : "显示密码";
-            mouse-cursor: pointer;
+        // 密码显示切换：眼睛图标（明/暗形态），只读态不显示切换按钮。
+        if root.toggle-visible : IconButton {
+            glyph: root.show-password ? FeatherIcons.eye_off : FeatherIcons.eye;
+            label: root.show-password ? "隐藏密码" : "显示密码";
+            size: 0;
+            x: parent.width - self.width - Theme.spacing-4;
+            y: (parent.height - self.height) / 2;
             clicked => {
                 root.show-password = !root.show-password;
             }
         }
+    }
+
+    // 就地错误提示：位于输入框下方，进入礼貌级实时区域供读屏播报。
+    error-label := Text {
+        x: 0;
+        y: root.field-height + Theme.spacing-2;
+        width: 100%;
+        text: root.error-text;
+        color: Theme.danger-fg;
+        font-size: Theme.font-small;
+        wrap: word-wrap;
+        visible: root.error-text != "";
+        accessible-role: AccessibleRole.text;
+        accessible-live-region: polite;
     }
 }

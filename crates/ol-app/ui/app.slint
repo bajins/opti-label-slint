@@ -26,8 +26,8 @@ import "fonts/Inter/Inter-BlackItalic.otf";
 // 字形通过 icons/feather.slint 与 icons/material.slint 的码点常量使用。
 import "fonts/icons/feather.ttf";
 import "fonts/icons/MaterialIcons-Outlined.ttf";
-import { ComboItem, MenuItem, ToastItem, MessageData, AboutData } from "widgets/types.slint";
-export { ComboItem, MenuItem, ToastItem, MessageData, AboutData }
+import { ComboItem, MenuItem, ToastItem, MessageData, AboutData, ToolbarAction } from "widgets/types.slint";
+export { ComboItem, MenuItem, ToastItem, MessageData, AboutData, ToolbarAction }
 import { LoadingPage } from "pages/loading.slint";
 import { LicensePage } from "pages/license.slint";
 import { DbSetupPage } from "pages/db_setup.slint";
@@ -40,6 +40,10 @@ import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
 // 根组件引用图标控件，确保图标组件始终参与编译；页面按需导入具体控件。
 import { FeatherIcon, MaterialIcon, IconButton } from "widgets/icon.slint";
+// 通用布局/表单控件同样经根组件引入以始终参与编译；页面任务按需实例化。
+import { PageContainer } from "widgets/page_container.slint";
+import { ListToolbar } from "widgets/list_toolbar.slint";
+import { FormRow } from "widgets/form_row.slint";
 import { ToastState } from "widgets/toast_host.slint";
 export { ToastState }
 import { DialogHost, DialogState } from "widgets/dialog_host.slint";

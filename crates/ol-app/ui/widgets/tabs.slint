@@ -1,4 +1,5 @@
-// 标签页切换条：左右方向键切换标签，点击标签直接选中，当前标签带焦点环。
+// 标签页切换条：源项目下划线语言（选中 2px 强调色下划线 + accent-subtle 选中底）。
+// 左右方向键切换标签，点击标签直接选中，当前标签在键盘焦点域内显示焦点环。
 
 import { Theme } from "../theme.slint";
 
@@ -26,14 +27,14 @@ export component Tabs inherits Rectangle {
         }
     }
 
-    height: 32px;
+    height: Theme.toolbar-height;
     background: transparent;
 
-    // 底部 1px 分割线。
+    // 底部 1px 分割线：选中标签的 2px 下划线叠在其上方。
     Rectangle {
-        y: parent.height - 1px;
+        y: parent.height - Theme.spacing-1;
         width: parent.width;
-        height: 1px;
+        height: Theme.spacing-1;
         background: Theme.border;
     }
 
@@ -41,17 +42,19 @@ export component Tabs inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
-        height: parent.height - 1px;
+        height: parent.height - Theme.spacing-1;
         spacing: Theme.spacing-4;
         cross-axis-alignment: center;
 
         for label[index] in root.tabs : Rectangle {
-            preferred-width: tab-text.preferred-width + 24px;
-            height: 28px;
-            border-radius: Theme.radius-md;
-            background: index == root.current ? Theme.primary.with-alpha(0.12) : (tab-touch.has-hover ? Theme.surface : transparent);
-            border-width: focus-scope.has-focus && index == root.current ? 2px : 0px;
-            border-color: Theme.primary;
+            preferred-width: tab-text.preferred-width + Theme.spacing-24;
+            height: 100%;
+            border-radius: Theme.radius-control;
+            background: index == root.current
+                ? Theme.accent-subtle
+                : (tab-touch.has-hover ? Theme.bg-subtle : transparent);
+            border-width: focus-scope.has-focus && index == root.current ? Theme.focus-ring-width : 0px;
+            border-color: Theme.accent-emphasis;
 
             accessible-role: tab;
             accessible-label: label;
@@ -68,9 +71,9 @@ export component Tabs inherits Rectangle {
             }
 
             tab-text := Text {
-                x: 12px;
+                x: Theme.spacing-12;
                 y: 0;
-                width: parent.width - 24px;
+                width: parent.width - Theme.spacing-24;
                 height: parent.height;
                 text: label;
                 color: index == root.current ? Theme.accent-fg : Theme.text;
@@ -80,6 +83,14 @@ export component Tabs inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
+            }
+
+            // 选中态下划线：2px 强调色，铺满标签宽度并压在分割线上方。
+            if index == root.current : Rectangle {
+                y: parent.height - Theme.focus-ring-width;
+                width: parent.width;
+                height: Theme.focus-ring-width;
+                background: Theme.accent-emphasis;
             }
 
             tab-touch := TouchArea {

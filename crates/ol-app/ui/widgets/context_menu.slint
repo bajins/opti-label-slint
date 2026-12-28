@@ -6,6 +6,7 @@
 // 均按该偏移做反向补偿，从而始终覆盖并钳制在父容器范围内。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon } from "icon.slint";
 import { MenuItem } from "types.slint";
 
 export component PopupMenu inherits Rectangle {
@@ -179,8 +180,8 @@ export component PopupMenu inherits Rectangle {
 
             for item[index] in root.items : Rectangle {
                 height: Theme.row-height;
-                border-radius: Theme.radius-md;
-                background: item.enabled && (index == root.highlight || item-touch.has-hover) ? Theme.primary.with-alpha(0.14) : transparent;
+                border-radius: Theme.radius-control;
+                background: item.enabled && (index == root.highlight || item-touch.has-hover) ? Theme.accent-subtle : transparent;
 
                 accessible-role: button;
                 accessible-label: item.label;
@@ -192,10 +193,19 @@ export component PopupMenu inherits Rectangle {
                     }
                 }
 
+                // 可选 Feather 图标：有图标时文案让出图标列（10 + 14 + 8）。
+                if item.icon != "" : FeatherIcon {
+                    x: Theme.spacing-10;
+                    y: (parent.height - self.height) / 2;
+                    glyph: item.icon;
+                    icon-size: Theme.icon-size-sm;
+                    icon-color: Theme.muted;
+                }
+
                 Text {
-                    x: 10px;
+                    x: item.icon != "" ? Theme.spacing-10 + Theme.icon-size-sm + Theme.spacing-8 : Theme.spacing-10;
                     y: 0;
-                    width: parent.width - 20px;
+                    width: parent.width - self.x - Theme.spacing-10;
                     height: parent.height;
                     text: item.label;
                     color: item.enabled ? Theme.text : Theme.muted;

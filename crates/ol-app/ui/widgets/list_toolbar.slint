@@ -1,0 +1,100 @@
+// 列表页顶部工具栏：40px 高、底部 8px 留白、8px 间距，控件 26px、图标 14px、小字号 11.2px。
+// 结构：左侧按钮组 → 搜索框 → 弹性空白 → 右侧操作组，组间以 20px 高竖直分割线分隔。
+// 按钮由 Rust 模型（ToolbarAction）驱动，图标字体由 family 选择。
+
+import { Theme } from "../theme.slint";
+import { Button } from "button.slint";
+import { Input } from "input.slint";
+import { ToolbarAction } from "types.slint";
+
+// 工具栏组间竖直分割线：限高 20px，居中于 26px 控件。
+component ToolbarSeparator inherits Rectangle {
+    width: Theme.spacing-1;
+    height: Theme.spacing-20;
+    background: Theme.border;
+}
+
+export component ListToolbar inherits Rectangle {
+    // 左侧按钮组。
+    in property <[ToolbarAction]> actions;
+    // 右侧操作组。
+    in property <[ToolbarAction]> trailing-actions;
+    // 是否显示搜索框。
+    in property <bool> search-visible: true;
+    in property <string> search-placeholder;
+    in-out property <string> search-text;
+
+    // 左侧/右侧按钮触发（回传 ToolbarAction.id）。
+    callback action-clicked(string);
+    // 搜索文本编辑；调用方按需防抖。
+    callback search-edited(string);
+    // 搜索框回车确认。
+    callback search-accepted();
+
+    height: Theme.toolbar-height;
+    background: transparent;
+
+    toolbar := HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: root.height - Theme.spacing-8;
+        spacing: Theme.spacing-8;
+        cross-axis-alignment: center;
+
+        // 左侧按钮组：图标 + 文案，26px 高。
+        for action in root.actions : Button {
+            text: action.label;
+            accessible-text: action.label != "" ? action.label : action.id;
+            small: true;
+            min-width: 0px;
+            icon-glyph: action.glyph;
+            icon-family: action.family;
+            enabled: action.enabled;
+            clicked => {
+                root.action-clicked(action.id);
+            }
+        }
+
+        if root.actions.length > 0 && (root.search-visible || root.trailing-actions.length > 0) : ToolbarSeparator { }
+
+        // 搜索框：26px 高、220px 宽、小字号，回车确认。
+        if root.search-visible : Input {
+            width: Theme.toolbar-search-width;
+            height: Theme.control-height-sm;
+            font-size: Theme.font-small;
+            placeholder: root.search-placeholder;
+            label: "搜索";
+            text <=> root.search-text;
+            edited(text) => {
+                root.search-edited(text);
+            }
+            accepted => {
+                root.search-accepted();
+            }
+        }
+
+        // 弹性空白：把右侧操作组推到最右。
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 100%;
+            background: transparent;
+        }
+
+        if root.trailing-actions.length > 0 && (root.actions.length > 0 || root.search-visible) : ToolbarSeparator { }
+
+        // 右侧操作组。
+        for action in root.trailing-actions : Button {
+            text: action.label;
+            accessible-text: action.label != "" ? action.label : action.id;
+            small: true;
+            min-width: 0px;
+            icon-glyph: action.glyph;
+            icon-family: action.family;
+            enabled: action.enabled;
+            clicked => {
+                root.action-clicked(action.id);
+            }
+        }
+    }
+}

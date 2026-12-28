@@ -16,6 +16,8 @@
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { IconButton } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 export component FormDialogFrame inherits Rectangle {
     // 弹窗标题。
@@ -79,11 +81,15 @@ export component FormDialogFrame inherits Rectangle {
     }
 
     width: 480px;
-    height: frame-layout.preferred-height + 40px;
+    height: frame-layout.preferred-height + Theme.spacing-20 * 2;
     background: Theme.bg;
     border-width: 1px;
     border-color: Theme.border;
-    border-radius: Theme.radius-md;
+    border-radius: Theme.radius-card;
+    // 弹窗三级阴影：12px 模糊 + 2px 偏移。
+    drop-shadow-blur: Theme.shadow-blur-3;
+    drop-shadow-offset-y: Theme.shadow-offset-y;
+    drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
     frame-scope := FocusScope {
         x: 0;
@@ -106,18 +112,31 @@ export component FormDialogFrame inherits Rectangle {
         }
 
         frame-layout := VerticalLayout {
-            x: 20px;
-            y: 20px;
-            width: parent.width - 40px;
-            height: parent.height - 40px;
+            x: Theme.spacing-20;
+            y: Theme.spacing-20;
+            width: parent.width - Theme.spacing-20 * 2;
+            height: parent.height - Theme.spacing-20 * 2;
             spacing: Theme.spacing-12;
 
-            Text {
-                text: root.title;
-                color: Theme.text;
-                font-size: 18px;
-                font-weight: 600;
-                wrap: word-wrap;
+            // 标题行：右侧为右上角关闭图标预留宽度，标题超长时换行。
+            HorizontalLayout {
+                spacing: Theme.spacing-0;
+
+                Text {
+                    text: root.title;
+                    horizontal-stretch: 1;
+                    color: Theme.text;
+                    font-size: Theme.font-title-4;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                // 关闭图标的占位（宽 26 + 8px 间隔）。
+                Rectangle {
+                    width: Theme.control-height-sm + Theme.spacing-8;
+                    height: Theme.spacing-1;
+                    background: transparent;
+                }
             }
 
             // 表单体：内容超出上限高度时滚动。
@@ -125,11 +144,11 @@ export component FormDialogFrame inherits Rectangle {
                 width: 100%;
                 height: min(body-layout.preferred-height, 360px);
                 interactive: true;
-                content-width: root.width - 40px;
+                content-width: root.width - Theme.spacing-20 * 2;
                 content-height: body-layout.preferred-height;
 
                 body-layout := VerticalLayout {
-                    width: root.width - 40px;
+                    width: root.width - Theme.spacing-20 * 2;
                     spacing: Theme.spacing-10;
                     @children
                 }
@@ -138,7 +157,7 @@ export component FormDialogFrame inherits Rectangle {
             if root.error-text != "" : Text {
                 text: root.error-text;
                 color: Theme.danger-fg;
-                font-size: Theme.font-size-sm;
+                font-size: Theme.font-small;
                 wrap: word-wrap;
             }
 
@@ -148,6 +167,7 @@ export component FormDialogFrame inherits Rectangle {
 
                 primary-button := Button {
                     text: root.primary-text;
+                    small: true;
                     enabled: root.primary-enabled;
                     clicked => {
                         root.default-action();
@@ -156,6 +176,7 @@ export component FormDialogFrame inherits Rectangle {
 
                 secondary-button := Button {
                     visible: root.secondary-visible;
+                    small: true;
                     min-width: root.secondary-visible ? 72px : 0px;
                     preferred-width: root.secondary-visible ? 72px : 0px;
                     text: root.secondary-text;
@@ -164,6 +185,18 @@ export component FormDialogFrame inherits Rectangle {
                         root.cancel();
                     }
                 }
+            }
+        }
+
+        // 右上角关闭图标：与 Esc/取消语义一致，键盘可聚焦。
+        close-button := IconButton {
+            x: frame-scope.width - Theme.spacing-20 - Theme.control-height-sm;
+            y: Theme.spacing-20;
+            glyph: FeatherIcons.x;
+            label: "关闭";
+            size: 0;
+            clicked => {
+                root.cancel();
             }
         }
     }

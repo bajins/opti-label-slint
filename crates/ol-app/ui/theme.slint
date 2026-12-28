@@ -81,11 +81,22 @@ export global Theme {
     in-out property <length> shadow-blur-2: 8px;
     in-out property <length> shadow-blur-3: 12px;
     in-out property <length> shadow-offset-y: 2px;
+    // 登录/数据库配置卡等大阴影的垂直偏移（源 dropshadow 0 4）。
+    in-out property <length> shadow-offset-y-lg: 4px;
     // 图标尺寸与图标按钮尺寸，随 UI 缩放由 Rust 折算。
     in-out property <length> icon-size: 16px;
     in-out property <length> icon-size-sm: 14px;
+    // 通知/空态等大图标边长 24px。
+    in-out property <length> icon-size-lg: 24px;
     in-out property <length> icon-button-size: 32px;
     in-out property <length> focus-ring-width: 2px;
+    // 页面容器度量：全尺寸页 5px、受限页 50px 内边距与 800px 内容上限。
+    in-out property <length> page-padding: 5px;
+    in-out property <length> page-padding-restricted: 50px;
+    in-out property <length> page-max-width: 800px;
+    // 表单行左侧标签固定宽度与列表工具栏搜索框宽度。
+    in-out property <length> form-label-width: 130px;
+    in-out property <length> toolbar-search-width: 220px;
 
     // 设计器纸张底色（源 paperFillColor 空/非法时回退白色）。
     in-out property <color> designer-paper-fill: #ffffff;

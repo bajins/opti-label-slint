@@ -1,0 +1,25 @@
+// 页面容器：统一业务页的内容区内边距与受限页宽。
+// 全尺寸页四周 5px；受限页四周 50px 且内容最大 800px 水平居中（随 UI 缩放折算）。
+
+import { Theme } from "../theme.slint";
+
+export component PageContainer inherits Rectangle {
+    // 是否使用全尺寸布局；false 时为受限页（如系统配置）。
+    in property <bool> full-size: true;
+
+    background: transparent;
+
+    // 内容区：@children 注入页面工具栏与正文；受限页按最大宽度居中。
+    content := Rectangle {
+        x: root.full-size ? Theme.page-padding : (root.width - self.width) / 2;
+        y: root.full-size ? Theme.page-padding : Theme.page-padding-restricted;
+        width: root.full-size
+            ? max(Theme.spacing-0, root.width - Theme.page-padding * 2)
+            : max(Theme.spacing-0, min(root.width - Theme.page-padding-restricted * 2, Theme.page-max-width));
+        height: root.full-size
+            ? max(Theme.spacing-0, root.height - Theme.page-padding * 2)
+            : max(Theme.spacing-0, root.height - Theme.page-padding-restricted * 2);
+        background: transparent;
+        @children
+    }
+}

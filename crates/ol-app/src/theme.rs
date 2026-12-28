@@ -79,6 +79,24 @@ const ICON_BUTTON_SIZE: f32 = 32.0;
 /// 焦点环描边宽度（像素）。
 const FOCUS_RING_WIDTH: f32 = 2.0;
 
+/// 通知/空态等大图标边长（像素）。
+const ICON_SIZE_LG: f32 = 24.0;
+
+/// 全尺寸页面四周内边距（像素）。
+const PAGE_PADDING: f32 = 5.0;
+
+/// 受限页面四周内边距（像素）。
+const PAGE_PADDING_RESTRICTED: f32 = 50.0;
+
+/// 受限页面内容最大宽度（像素）。
+const PAGE_MAX_WIDTH: f32 = 800.0;
+
+/// 表单行左侧标签固定宽度（像素）。
+const FORM_LABEL_WIDTH: f32 = 130.0;
+
+/// 列表工具栏搜索框宽度（像素）。
+const TOOLBAR_SEARCH_WIDTH: f32 = 220.0;
+
 /// 三级阴影模糊半径（像素，对应 Primer 的 2/8/12px）。
 const SHADOW_BLUR_1: f32 = 2.0;
 /// 二级阴影模糊半径（像素）。
@@ -88,6 +106,9 @@ const SHADOW_BLUR_3: f32 = 12.0;
 
 /// 阴影垂直偏移（像素，取源 dropshadow 的 0 2）。
 const SHADOW_OFFSET_Y: f32 = 2.0;
+
+/// 登录/数据库配置卡等大阴影的垂直偏移（像素，取源 dropshadow 的 0 4）。
+const SHADOW_OFFSET_Y_LG: f32 = 4.0;
 
 /// 主色/危险色按钮上的前景色，固定为白色。
 const ON_PRIMARY: Rgba = Color::from_rgb_u8(0xff, 0xff, 0xff);
@@ -317,6 +338,13 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_icon_size_sm(tokens.icon_size_sm);
     theme.set_icon_button_size(tokens.icon_button_size);
     theme.set_focus_ring_width(tokens.focus_ring_width);
+    theme.set_icon_size_lg(tokens.icon_size_lg);
+    theme.set_page_padding(tokens.page_padding);
+    theme.set_page_padding_restricted(tokens.page_padding_restricted);
+    theme.set_page_max_width(tokens.page_max_width);
+    theme.set_form_label_width(tokens.form_label_width);
+    theme.set_toolbar_search_width(tokens.toolbar_search_width);
+    theme.set_shadow_offset_y_lg(tokens.shadow_offset_y_lg);
     theme.set_designer_canvas_bg(tokens.designer_canvas_bg);
     theme.set_designer_canvas_grid(tokens.designer_canvas_grid);
     theme.set_designer_paper_border(tokens.designer_paper_border);
@@ -469,6 +497,20 @@ pub struct ThemeTokens {
     pub icon_button_size: f32,
     /// 焦点环描边宽度（像素，已按 UI 缩放折算）。
     pub focus_ring_width: f32,
+    /// 通知/空态等大图标边长（像素，已按 UI 缩放折算）。
+    pub icon_size_lg: f32,
+    /// 全尺寸页面四周内边距（像素，已按 UI 缩放折算）。
+    pub page_padding: f32,
+    /// 受限页面四周内边距（像素，已按 UI 缩放折算）。
+    pub page_padding_restricted: f32,
+    /// 受限页面内容最大宽度（像素，已按 UI 缩放折算）。
+    pub page_max_width: f32,
+    /// 表单行左侧标签固定宽度（像素，已按 UI 缩放折算）。
+    pub form_label_width: f32,
+    /// 列表工具栏搜索框宽度（像素，已按 UI 缩放折算）。
+    pub toolbar_search_width: f32,
+    /// 大阴影垂直偏移（像素，已按 UI 缩放折算）。
+    pub shadow_offset_y_lg: f32,
 }
 
 /// 一组不含强调色的基础配色，供浅色与深色主题复用。
@@ -740,6 +782,13 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         icon_size_sm: scale(ICON_SIZE_SM),
         icon_button_size: scale(ICON_BUTTON_SIZE),
         focus_ring_width: scale(FOCUS_RING_WIDTH),
+        icon_size_lg: scale(ICON_SIZE_LG),
+        page_padding: scale(PAGE_PADDING),
+        page_padding_restricted: scale(PAGE_PADDING_RESTRICTED),
+        page_max_width: scale(PAGE_MAX_WIDTH),
+        form_label_width: scale(FORM_LABEL_WIDTH),
+        toolbar_search_width: scale(TOOLBAR_SEARCH_WIDTH),
+        shadow_offset_y_lg: scale(SHADOW_OFFSET_Y_LG),
     }
 }
 
@@ -1030,6 +1079,43 @@ mod tests {
         assert_eq!(load_preferences(&dir).scale, 50);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 页面/表单/工具栏专用令牌在 100% 下取设计值，并随 UI 缩放折算。
+    #[test]
+    fn should_scale_page_and_form_tokens() {
+        let tokens = compute_theme(false, AccentColor::Blue, 100);
+        assert_eq!(tokens.page_padding, 5.0);
+        assert_eq!(tokens.page_padding_restricted, 50.0);
+        assert_eq!(tokens.page_max_width, 800.0);
+        assert_eq!(tokens.form_label_width, 130.0);
+        assert_eq!(tokens.toolbar_search_width, 220.0);
+        assert_eq!(tokens.icon_size_lg, 24.0);
+        assert_eq!(tokens.shadow_offset_y_lg, 4.0);
+
+        let scaled = compute_theme(false, AccentColor::Blue, 200);
+        assert_eq!(scaled.page_padding, 10.0);
+        assert_eq!(scaled.page_padding_restricted, 100.0);
+        assert_eq!(scaled.page_max_width, 1600.0);
+        assert_eq!(scaled.form_label_width, 260.0);
+        assert_eq!(scaled.toolbar_search_width, 440.0);
+        assert_eq!(scaled.icon_size_lg, 48.0);
+        assert_eq!(scaled.shadow_offset_y_lg, 8.0);
+    }
+
+    /// 基础控件必须引用主题令牌，不得回退到旧的 32px 字面量高度。
+    #[test]
+    fn should_not_use_legacy_literal_heights_in_base_widgets() {
+        let widgets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/widgets");
+        for file in [
+            "button.slint",
+            "input.slint",
+            "tabs.slint",
+            "form_row.slint",
+        ] {
+            let source = std::fs::read_to_string(widgets.join(file)).unwrap();
+            assert!(!source.contains("height: 32px;"), "{file} still uses 32px");
+        }
     }
 
     #[test]

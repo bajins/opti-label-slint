@@ -1,4 +1,5 @@
 // 多行文本输入区：主题化边框、占位符、错误红框与焦点环，默认 Enter 在控件内换行。
+// select-all() 供连续扫码等场景在入框/回填后全选文本。
 
 import { Theme } from "../theme.slint";
 
@@ -44,18 +45,24 @@ export component TextArea inherits Rectangle {
         input.focus();
     }
 
-    height: max(1, root.rows) * 22px + 16px;
+    // 全选文本：连续扫码入框/提交/回填后由页面调用（需先 take-focus）。
+    public function select-all() {
+        input.select-all();
+    }
+
+    // 行高取正文行高（字号 + 8px），上下各 8px 内边距。
+    height: max(1, root.rows) * (Theme.font-size-md + Theme.spacing-8) + Theme.spacing-16;
     background: Theme.bg;
-    border-radius: Theme.radius-md;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.primary : (root.error ? Theme.danger : Theme.border);
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent-emphasis : (root.error ? Theme.danger : Theme.border);
     opacity: root.enabled ? 1 : 0.55;
 
     FocusScope {
-        x: 8px;
-        y: 8px;
-        width: parent.width - 16px;
-        height: parent.height - 16px;
+        x: Theme.spacing-8;
+        y: Theme.spacing-8;
+        width: parent.width - Theme.spacing-16;
+        height: parent.height - Theme.spacing-16;
         enabled: root.enabled;
         // 实际键盘焦点交给内部 TextInput，避免多出一个空焦点停靠点。
         focus-on-tab-navigation: false;
@@ -89,9 +96,9 @@ export component TextArea inherits Rectangle {
     }
 
     if input.text == "" && root.placeholder != "" : Text {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
+        x: Theme.spacing-10;
+        y: Theme.spacing-10;
+        width: parent.width - Theme.spacing-20;
         text: root.placeholder;
         color: Theme.muted;
         font-size: Theme.font-size-md;

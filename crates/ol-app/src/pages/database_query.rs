@@ -477,6 +477,8 @@ fn sync_popup(window: &AppWindow, page: &DatabaseQueryPage) {
         .map(|item| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
+            // 数据库查询页右键菜单图标由页面任务按源语义填充。
+            icon: "".into(),
         })
         .collect();
     global.set_popup_items(ModelRc::new(VecModel::from(items)));
