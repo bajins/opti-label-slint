@@ -300,10 +300,10 @@ pub trait ComBackend: Send + Sync {
         timeout: Duration,
     ) -> Result<(), ComError>;
 
-    /// 调用方法（DISPATCH_METHOD）。
+    /// 调用方法或取值（DISPATCH_METHOD | DISPATCH_PROPERTYGET，对齐 SWT `invoke`）。
     ///
     /// 形参 `object`：目标对象句柄；
-    /// 形参 `name`：方法名；
+    /// 形参 `name`：方法/属性名；
     /// 形参 `args`：按源顺序传入的参数（后端负责反转 DISPPARAMS 参数顺序）；
     /// 形参 `timeout`：本次调用最长等待时间。
     fn call(

@@ -193,7 +193,7 @@ impl CodeSoftPrintProvider {
         deadline: &ComDeadline,
     ) -> Result<(), CodeSoftError> {
         let documents = backend
-            .get(root, "Documents", remaining(deadline)?)?
+            .call(root, "Documents", Vec::new(), remaining(deadline)?)?
             .into_object()?;
         let mut owned = Vec::new();
         let mut active_document = None;
@@ -273,13 +273,13 @@ impl CodeSoftPrintProvider {
             owned.push(document);
         }
         let active = backend
-            .get(root, "ActiveDocument", remaining(deadline)?)?
+            .call(root, "ActiveDocument", Vec::new(), remaining(deadline)?)?
             .into_object()
             .map_err(|_| CodeSoftError::Message(ACTIVE_DOCUMENT_FAILED.to_owned()))?;
         *active_document = Some(active.clone());
 
         let printer_object = backend
-            .get(&active, "Printer", remaining(deadline)?)?
+            .call(&active, "Printer", Vec::new(), remaining(deadline)?)?
             .into_object()?;
         let switch_result = backend.call(
             &printer_object,
@@ -308,15 +308,25 @@ impl CodeSoftPrintProvider {
 
         // 每个对象取得后立即登记释放，任一后续获取失败都不会泄漏已取得的对象。
         let variables = backend
-            .get(&active, "Variables", remaining(deadline)?)?
+            .call(&active, "Variables", Vec::new(), remaining(deadline)?)?
             .into_object()?;
         owned.push(variables.clone());
         let free_variables = backend
-            .get(&variables, "FreeVariables", remaining(deadline)?)?
+            .call(
+                &variables,
+                "FreeVariables",
+                Vec::new(),
+                remaining(deadline)?,
+            )?
             .into_object()?;
         owned.push(free_variables.clone());
         let form_variables = backend
-            .get(&variables, "FormVariables", remaining(deadline)?)?
+            .call(
+                &variables,
+                "FormVariables",
+                Vec::new(),
+                remaining(deadline)?,
+            )?
             .into_object()?;
         owned.push(form_variables.clone());
 
@@ -410,10 +420,17 @@ impl CodeSoftPrintProvider {
             }
         };
         let timeout = remaining(deadline)?;
-        let result = backend.put(&item, "value", ComValue::String(text.to_owned()), timeout);
+        // 源 SWT `OleAutomation.invoke("value", ...)` 以 METHOD|PROPERTYGET 写入参数化属性；
+        // 不使用 PROPERTYPUT，避免只接受方法调用的 CodeSoft 版本报 DISP_E_MEMBERNOTFOUND。
+        let result = backend.call(
+            &item,
+            "value",
+            vec![ComValue::String(text.to_owned())],
+            timeout,
+        );
         backend.release_object(&item);
         match result {
-            Ok(()) => Ok(()),
+            Ok(_) => Ok(()),
             Err(ComError::Timeout) => Err(CodeSoftError::Timeout),
             Err(cause) => {
                 warn!(key = %key, %cause, "{warning}");

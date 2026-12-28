@@ -614,10 +614,13 @@ mod platform {
             status.map_err(|error| exception.into_error(name, error))
         }
 
-        /// 调用方法（DISPATCH_METHOD）。
+        /// 调用方法或取值（DISPATCH_METHOD | DISPATCH_PROPERTYGET）。
+        ///
+        /// 源 Java 侧 SWT `OleAutomation.invoke` 同时置 METHOD 与 PROPERTYGET 位，
+        /// 因此 CodeSoft 的 `Documents`/`ActiveDocument`/变量 `value` 等成员均走本路径。
         ///
         /// 形参 `object`：目标对象句柄；
-        /// 形参 `name`：方法名；
+        /// 形参 `name`：方法/属性名；
         /// 形参 `args`：按源顺序传入的参数。
         fn call(
             &mut self,
@@ -648,7 +651,7 @@ mod platform {
                     dispid,
                     &NULL_IID,
                     LOCALE_USER_DEFAULT,
-                    DISPATCH_METHOD,
+                    DISPATCH_METHOD | DISPATCH_PROPERTYGET,
                     &params,
                     Some(std::ptr::from_mut(&mut result)),
                     Some(std::ptr::from_mut(&mut excepinfo)),

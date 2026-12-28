@@ -305,7 +305,10 @@ impl ComBackend for FakeCom {
             return Ok(ComValue::Null);
         }
         match name {
-            "Open" | "Item" => Ok(ComValue::Object(self.object(format!(
+            // CodeSoft 经 `invoke`（METHOD|PROPERTYGET）取集合/文档/打印机对象；
+            // `Open`/`Item` 为方法调用，均返回子对象。
+            "Open" | "Item" | "Documents" | "ActiveDocument" | "Printer" | "Variables"
+            | "FreeVariables" | "FormVariables" => Ok(ComValue::Object(self.object(format!(
                 "{}.{}",
                 object.label(),
                 name
@@ -819,26 +822,26 @@ fn should_print_codesoft_full_com_sequence_through_dispatcher() {
         .to_string();
     let expected = vec![
         format!("create {CODESOFT_PROG_ID}"),
-        "get Documents".to_owned(),
+        "invoke Documents ()".to_owned(),
         format!("invoke Open ({absolute})"),
-        "get ActiveDocument".to_owned(),
-        "get Printer".to_owned(),
+        "invoke ActiveDocument ()".to_owned(),
+        "invoke Printer ()".to_owned(),
         format!("invoke SwitchTo ({PRINTER})"),
-        "get Variables".to_owned(),
-        "get FreeVariables".to_owned(),
-        "get FormVariables".to_owned(),
+        "invoke Variables ()".to_owned(),
+        "invoke FreeVariables ()".to_owned(),
+        "invoke FormVariables ()".to_owned(),
         "invoke Item (name)".to_owned(),
-        "put value 张三".to_owned(),
+        "invoke value (张三)".to_owned(),
         "invoke Item (name)".to_owned(),
-        "put value 张三".to_owned(),
+        "invoke value (张三)".to_owned(),
         "invoke Item (qty)".to_owned(),
-        "put value 2".to_owned(),
+        "invoke value (2)".to_owned(),
         "invoke Item (qty)".to_owned(),
-        "put value 2".to_owned(),
+        "invoke value (2)".to_owned(),
         "invoke Item (requestTimeZone)".to_owned(),
-        format!("put value {time_zone}"),
+        format!("invoke value ({time_zone})"),
         "invoke Item (requestTimeZone)".to_owned(),
-        format!("put value {time_zone}"),
+        format!("invoke value ({time_zone})"),
         "invoke PrintLabel (1,1,0,1,0,)".to_owned(),
         "invoke FormFeed ()".to_owned(),
         "invoke CloseAll (1)".to_owned(),
