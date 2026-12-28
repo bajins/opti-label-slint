@@ -362,7 +362,7 @@ impl MatchState {
             .and_then(|index| self.templates.get(index))
     }
 
-    /// 更新目标字段字典：启用字段按编码升序；已渲染结果时按新字典增补行并保留手工值。
+    /// 更新目标字段字典：启用字段按编码升序；已渲染结果时仅更新既有行标签。
     ///
     /// 形参 `enabled`：启用的目标字段；
     /// 形参 `all`：全部目标字段（含禁用，用于名称映射）。
@@ -380,25 +380,16 @@ impl MatchState {
             self.render_empty_state();
             return;
         }
-        // 已渲染结果：按新字典重建行顺序，保留同编码手工值，并保留字典已移除的旧行。
-        let preserved: BTreeMap<String, String> = self
+        // 已渲染结果：源仅按新名称映射更新标签，不增删/重排字段行，避免覆盖操作员
+        // 正在查看或修改的内容；字典外字段回退为仅显示编码。
+        let labels: Vec<String> = self
             .field_rows
             .iter()
-            .map(|row| (row.field_code.clone(), row.value.clone()))
+            .map(|row| self.field_label_text(&row.field_code))
             .collect();
-        let mut rows = self.rows_for(&self.extractions, &preserved);
-        let present: BTreeSet<String> = rows.iter().map(|row| row.field_code.clone()).collect();
-        let removed: Vec<FieldRow> = self
-            .field_rows
-            .iter()
-            .filter(|row| !present.contains(&row.field_code))
-            .map(|row| FieldRow {
-                label: self.field_label_text(&row.field_code),
-                ..row.clone()
-            })
-            .collect();
-        rows.extend(removed);
-        self.field_rows = rows;
+        for (row, label) in self.field_rows.iter_mut().zip(labels) {
+            row.label = label;
+        }
     }
 
     /// 应用实时识别结果；同一识别号只应用一次。
@@ -2074,21 +2065,32 @@ mod tests {
             ]
         );
 
-        // 字段字典晚到：按新字典补齐启用字段并保留手工值，字典外字段继续追加。
+        // 字段字典晚到：已渲染结果时不增删/重排行，仅按新名称更新标签并保留手工值。
         state.field_rows[0].value = "EDIT".to_owned();
         state.set_fields(
-            vec![field("a", "甲"), field("b", "乙"), field("c", "丙")],
-            vec![field("a", "甲"), field("b", "乙"), field("c", "丙")],
+            vec![field("a", "甲新"), field("b", "乙"), field("c", "丙")],
+            vec![field("a", "甲新"), field("b", "乙"), field("c", "丙")],
         );
-        let codes: Vec<&str> = state
+        let rows: Vec<(&str, &str, &str)> = state
             .field_rows
             .iter()
-            .map(|row| row.field_code.as_str())
+            .map(|row| {
+                (
+                    row.field_code.as_str(),
+                    row.label.as_str(),
+                    row.value.as_str(),
+                )
+            })
             .collect();
-        assert_eq!(codes, vec!["a", "b", "c", "z", "y"]);
-        assert_eq!(state.field_rows[0].value, "EDIT");
-        assert_eq!(state.field_rows[1].value, "Q\\x{1C}R");
-        assert_eq!(state.field_rows[2].value, "");
+        assert_eq!(
+            rows,
+            vec![
+                ("a", "a（甲新）", "EDIT"),
+                ("b", "b（乙）", "Q\\x{1C}R"),
+                ("z", "z", "Z"),
+                ("y", "y", "Y"),
+            ]
+        );
 
         // 无字典、无提取值：字段区为空并显示提示。
         let mut empty = MatchState::default();
