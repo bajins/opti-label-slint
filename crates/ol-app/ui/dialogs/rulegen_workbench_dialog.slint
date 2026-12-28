@@ -93,6 +93,8 @@ export global RuleGenState {
     in-out property <bool> view-only: false;
     // 当前 Tab：0 识别文本、1 二维码文本。
     in-out property <int> active-tab: 0;
+    // 替换规则草稿显式提交序号：底部动作前递增，驱动各段提交当前草稿。
+    in-out property <int> escape-flush-seq: 0;
     // 文字轨识别中。
     in-out property <bool> lines-loading: false;
     // 码轨识别中。
@@ -396,6 +398,12 @@ component RuleGenSegmentView inherits Rectangle {
         escape-draft = segment.escape;
     }
 
+    property <int> flush-mirror: RuleGenState.escape-flush-seq;
+
+    changed flush-mirror => {
+        RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
+    }
+
     width: 100%;
     height: 48px;
     border-radius: Theme.radius-md;
@@ -504,6 +512,7 @@ component RuleGenSegmentView inherits Rectangle {
             variant: 2;
             accessible-text: "格式转换模板";
             clicked => {
+                RuleGenState.escape-committed(root.segment.identity, root.escape-draft);
                 RuleGenState.escape-open(root.segment.identity);
             }
         }
@@ -1362,6 +1371,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         small: true;
                         variant: 2;
                         clicked => {
+                            RuleGenState.escape-flush-seq = RuleGenState.escape-flush-seq + 1;
                             RuleGenState.test-requested();
                         }
                     }
@@ -1385,6 +1395,7 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         text: "确认";
                         small: true;
                         clicked => {
+                            RuleGenState.escape-flush-seq = RuleGenState.escape-flush-seq + 1;
                             RuleGenState.confirm-requested();
                         }
                     }
