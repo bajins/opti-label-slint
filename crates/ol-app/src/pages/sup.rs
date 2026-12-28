@@ -152,6 +152,30 @@ pub fn validate(form: &SupForm) -> Result<(), Vec<String>> {
     }
 }
 
+/// 供应商表单字段级错误：与必填字段一一对应，供 FormRow 就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupFieldErrors {
+    /// 编码字段错误。
+    pub code: String,
+    /// 名称字段错误。
+    pub name: String,
+}
+
+/// 把校验错误列表映射为字段级错误（未知错误仅保留在汇总列表中）。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn field_errors(errors: &[String]) -> SupFieldErrors {
+    let mut fields = SupFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            "编码不能为空" => fields.code = error.clone(),
+            "名称不能为空" => fields.name = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
 /// 把表单草稿转换为持久化实体。
 ///
 /// 形参 `form`：表单草稿。
@@ -263,75 +287,39 @@ pub fn sup_deleted_toast(count: usize) -> String {
 /// 构建供应商表格列定义（不含表格内置的勾选列）。
 ///
 /// 列顺序为编码、名称、启用、关联模板数、备注与四列审计；编码/名称/启用/备注/审计可排序，
-/// 排序键与仓储白名单一致；关联模板数居中展示且不可排序。
+/// 排序键与仓储白名单一致；关联模板数居中展示且不可排序。最小宽取源 `TableUtils`
+/// 像素值（字符数 × 15 + 40；启用 90、审计人 110、时间 170），伸展权重取像素宽以
+/// 复现源按最小宽比例平铺的自适应列宽。
 fn table_columns() -> Vec<TableColumn> {
     let text_column = |key: &str, title: &str, min_width: i32, sortable: bool| TableColumn {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: CellAlign::Left.index(),
         kind: CellKind::Text.index(),
         sortable,
     };
+    let center_column =
+        |key: &str, title: &str, min_width: i32, kind: CellKind, sortable: bool| TableColumn {
+            key: key.into(),
+            title: title.into(),
+            min_width,
+            stretch: min_width,
+            align: CellAlign::Center.index(),
+            kind: kind.index(),
+            sortable,
+        };
     vec![
-        text_column("code", "编码", 3, true),
-        text_column("name", "名称", 5, true),
-        TableColumn {
-            key: "enabled".into(),
-            title: "启用".into(),
-            min_width: 2,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::Enabled.index(),
-            sortable: true,
-        },
-        TableColumn {
-            key: "template_count".into(),
-            title: "关联模板数".into(),
-            min_width: 3,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::Number.index(),
-            sortable: false,
-        },
-        text_column("remark", "备注", 2, true),
-        TableColumn {
-            key: "created_by".into(),
-            title: "创建人".into(),
-            min_width: 3,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::Text.index(),
-            sortable: true,
-        },
-        TableColumn {
-            key: "created_at".into(),
-            title: "创建时间".into(),
-            min_width: 3,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::DateTime.index(),
-            sortable: true,
-        },
-        TableColumn {
-            key: "updated_by".into(),
-            title: "更新人".into(),
-            min_width: 3,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::Text.index(),
-            sortable: true,
-        },
-        TableColumn {
-            key: "updated_at".into(),
-            title: "更新时间".into(),
-            min_width: 3,
-            stretch: 1,
-            align: CellAlign::Center.index(),
-            kind: CellKind::DateTime.index(),
-            sortable: true,
-        },
+        text_column("code", "编码", 130, true),
+        text_column("name", "名称", 220, true),
+        center_column("enabled", "启用", 90, CellKind::Enabled, true),
+        center_column("template_count", "关联模板数", 100, CellKind::Number, false),
+        text_column("remark", "备注", 70, true),
+        center_column("created_by", "创建人", 110, CellKind::Text, true),
+        center_column("created_at", "创建时间", 170, CellKind::DateTime, true),
+        center_column("updated_by", "更新人", 110, CellKind::Text, true),
+        center_column("updated_at", "更新时间", 170, CellKind::DateTime, true),
     ]
 }
 
@@ -587,6 +575,8 @@ impl SupPage {
         global.set_remark(draft.remark.clone().into());
         global.set_view_mode(mode == FormMode::View);
         global.set_edit_allowed(true);
+        global.set_code_error("".into());
+        global.set_name_error("".into());
         global.set_errors(empty_errors());
         match source.as_ref() {
             Some(source) => {
@@ -629,9 +619,14 @@ impl SupPage {
         session.draft.enabled = global.get_enabled();
         session.draft.remark = global.get_remark().to_string();
         if let Err(errors) = validate(&session.draft) {
+            let fields = field_errors(&errors);
+            global.set_code_error(fields.code.into());
+            global.set_name_error(fields.name.into());
             global.set_errors(errors_model(errors));
             return None;
         }
+        global.set_code_error("".into());
+        global.set_name_error("".into());
         global.set_errors(empty_errors());
         self.submitting.set(true);
         Some((session.token, to_entity(&session.draft)))
@@ -842,6 +837,9 @@ pub fn bind(controller: &Rc<StartupController>) {
         form_global.on_code_changed(move |text| {
             let text = text.to_string();
             update_draft(&controller, move |draft| draft.code = text);
+            if let Some(window) = controller.window.upgrade() {
+                window.global::<SupFormState>().set_code_error("".into());
+            }
         });
     }
 
@@ -850,6 +848,9 @@ pub fn bind(controller: &Rc<StartupController>) {
         form_global.on_name_changed(move |text| {
             let text = text.to_string();
             update_draft(&controller, move |draft| draft.name = text);
+            if let Some(window) = controller.window.upgrade() {
+                window.global::<SupFormState>().set_name_error("".into());
+            }
         });
     }
 
@@ -909,6 +910,8 @@ fn reset_form_state(window: &AppWindow) {
     form.set_enabled(true);
     form.set_view_mode(false);
     form.set_edit_allowed(true);
+    form.set_code_error("".into());
+    form.set_name_error("".into());
     form.set_errors(empty_errors());
     form.set_audit_created_by("".into());
     form.set_audit_created_at("".into());
@@ -1434,10 +1437,10 @@ mod tests {
 
     use super::{
         FormMode, FormSession, SUP_SAVED_TOAST, SUP_TEMPLATE_FILE_NAME, SUP_TEMPLATE_SAVED_TOAST,
-        SupForm, SupPage, delete_confirm, dialog_title, form_for, import_confirm,
-        import_failed_dialog, import_io_error_dialog, import_result_dialog, import_success_text,
-        next_request_token, rows_from_items, sup_deleted_toast, table_columns, table_row,
-        template_failed_dialog, to_entity, validate,
+        SupFieldErrors, SupForm, SupPage, delete_confirm, dialog_title, field_errors, form_for,
+        import_confirm, import_failed_dialog, import_io_error_dialog, import_result_dialog,
+        import_success_text, next_request_token, rows_from_items, sup_deleted_toast, table_columns,
+        table_row, template_failed_dialog, to_entity, validate,
     };
     use crate::dialog::{MessageSpec, MessageVariant};
     use crate::pages::import_flow::ImportTaskResult;
@@ -1717,7 +1720,7 @@ mod tests {
             ]
         );
         let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
-        assert_eq!(widths, [3, 5, 2, 3, 2, 3, 3, 3, 3]);
+        assert_eq!(widths, [130, 220, 90, 100, 70, 110, 170, 110, 170]);
         // 关联模板数居中且不可排序，其余 8 列可排序。
         assert_eq!(columns[3].align, CellAlign::Center.index());
         assert_eq!(columns[3].kind, CellKind::Number.index());
@@ -1892,5 +1895,60 @@ mod tests {
         assert!(!page.take_form_if_token(7));
         page.clear_submitting(7);
         assert!(!page.submitting.get());
+    }
+
+    #[test]
+    fn should_build_supplier_columns_with_pixel_min_widths() {
+        let columns = table_columns();
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.min_width)
+                .collect::<Vec<_>>(),
+            vec![130, 220, 90, 100, 70, 110, 170, 110, 170]
+        );
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+        assert!(!columns[3].sortable, "关联模板数不可排序");
+    }
+
+    #[test]
+    fn should_map_supplier_validation_errors_to_fields() {
+        let errors = vec!["编码不能为空".to_owned(), "名称不能为空".to_owned()];
+        assert_eq!(
+            field_errors(&errors),
+            SupFieldErrors {
+                code: "编码不能为空".to_owned(),
+                name: "名称不能为空".to_owned(),
+            }
+        );
+        assert_eq!(
+            field_errors(&["其他错误".to_owned()]),
+            SupFieldErrors::default()
+        );
+    }
+
+    #[test]
+    fn should_keep_supplier_page_and_form_layout_contract() {
+        let page = include_str!("../../ui/pages/sup.slint");
+        assert!(page.contains("ListToolbar"));
+        assert!(page.contains("PageContainer"));
+        assert!(page.contains("enabled: !SupPageState.importing"));
+        assert!(page.contains("FeatherIcons.upload"));
+        let form = include_str!("../../ui/dialogs/sup_form_dialog.slint");
+        assert_eq!(form.matches("FormRow {").count(), 8);
+        assert!(form.contains("error-text: SupFormState.code-error"));
+        assert!(form.contains("error-text: SupFormState.name-error"));
+    }
+
+    #[test]
+    fn should_scroll_long_message_dialog_body_with_fixed_footer() {
+        let source = include_str!("../../ui/dialogs/message_dialog.slint");
+        assert!(source.contains("message-flick := Flickable"));
+        assert!(source.contains("height: min(message-text.preferred-height, 260px)"));
+        assert!(source.contains("root.scroll-message(120px)"));
     }
 }

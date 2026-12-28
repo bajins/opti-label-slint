@@ -23,12 +23,12 @@ export component FormRow inherits Rectangle {
     row := HorizontalLayout {
         width: 100%;
         spacing: Theme.spacing-8;
-        alignment: start;
-        cross-axis-alignment: start;
 
-        // 标签单元格：高度扣掉错误行，标签在控件高度内垂直居中。
+        // 标签单元格：固定 130px 宽，高度扣掉错误行，标签在控件高度内垂直居中。
         label-cell := Rectangle {
-            width: Theme.form-label-width;
+            min-width: Theme.form-label-width;
+            preferred-width: Theme.form-label-width;
+            max-width: Theme.form-label-width;
             height: max(Theme.spacing-0, controls.preferred-height - root.error-extent);
             background: transparent;
 
@@ -46,7 +46,9 @@ export component FormRow inherits Rectangle {
         }
 
         // 右侧控件区：@children 为输入控件；错误提示位于控件下方。
+        // 横向伸展占据标签之外的剩余宽度（布局契约：子控件不得以首选宽塌缩）。
         controls := VerticalLayout {
+            min-width: 0px;
             horizontal-stretch: 1;
             spacing: Theme.spacing-2;
             @children

@@ -3,9 +3,10 @@
 // SupMtrlFormState 承载供应商物料表单弹窗的草稿、供应商下拉候选与错误列表，由 SupMtrlFormDialog 渲染。
 
 import { Theme } from "../theme.slint";
-import { Button } from "../widgets/button.slint";
-import { Input } from "../widgets/input.slint";
-import { ComboItem } from "../widgets/types.slint";
+import { ListToolbar } from "../widgets/list_toolbar.slint";
+import { PageContainer } from "../widgets/page_container.slint";
+import { ComboItem, ToolbarAction } from "../widgets/types.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
 
 // 供应商物料分页表格全局状态：与 Rust PagedTableState 一一对应。
@@ -97,6 +98,12 @@ export global SupMtrlFormState {
     in-out property <bool> view-mode: false;
     // 查看模式是否允许切换到编辑。
     in-out property <bool> edit-allowed: true;
+    // 供应商字段错误（就地提示与红框）。
+    in-out property <string> sup-error;
+    // 供应商物料编码字段错误（就地提示与红框）。
+    in-out property <string> sup-mtrl-code-error;
+    // 物料编码字段错误（就地提示与红框）。
+    in-out property <string> mtrl-code-error;
     // 校验错误列表（逐条展示）。
     in-out property <[string]> errors;
     // 审计信息：创建人。
@@ -133,125 +140,130 @@ export component SupMtrlPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    PageContainer {
+        width: 100%;
+        height: 100%;
+        full-size: true;
 
-        // 顶部工具栏：左侧操作按钮，右侧关键字搜索区。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                clicked => {
-                    SupMtrlPageState.add-clicked();
+            // 顶部工具栏：40px、26px 图标控件；查询按钮位于右侧操作组。
+            ListToolbar {
+                search-visible: true;
+                search-placeholder: "编码/名称";
+                search-text <=> SupMtrlPageState.keyword;
+                actions: [
+                    {
+                        id: "add",
+                        label: "新增",
+                        glyph: FeatherIcons.plus,
+                        family: 0,
+                        enabled: true,
+                        variant: 0,
+                    },
+                    {
+                        id: "import",
+                        label: "导入",
+                        glyph: FeatherIcons.upload,
+                        family: 0,
+                        enabled: !SupMtrlPageState.importing,
+                        variant: 0,
+                    },
+                    {
+                        id: "template",
+                        label: "模板",
+                        glyph: FeatherIcons.download,
+                        family: 0,
+                        enabled: true,
+                        variant: 2,
+                    },
+                    {
+                        id: "delete",
+                        label: "删除",
+                        glyph: FeatherIcons.trash,
+                        family: 0,
+                        enabled: SupMtrlPageState.can-delete,
+                        variant: 3,
+                    },
+                ];
+                trailing-actions: [
+                    {
+                        id: "query",
+                        label: "查询",
+                        glyph: FeatherIcons.search,
+                        family: 0,
+                        enabled: true,
+                        variant: 2,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "add" {
+                        SupMtrlPageState.add-clicked();
+                    } else if id == "import" {
+                        SupMtrlPageState.import-clicked();
+                    } else if id == "template" {
+                        SupMtrlPageState.template-clicked();
+                    } else if id == "delete" {
+                        SupMtrlPageState.delete-clicked();
+                    } else if id == "query" {
+                        SupMtrlPageState.query-clicked(SupMtrlPageState.keyword);
+                    }
                 }
-            }
-
-            Button {
-                text: "导入";
-                small: true;
-                enabled: !SupMtrlPageState.importing;
-                clicked => {
-                    SupMtrlPageState.import-clicked();
-                }
-            }
-
-            Button {
-                text: "模板";
-                small: true;
-                variant: 2;
-                clicked => {
-                    SupMtrlPageState.template-clicked();
-                }
-            }
-
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: SupMtrlPageState.can-delete;
-                clicked => {
-                    SupMtrlPageState.delete-clicked();
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-
-            Input {
-                width: 220px;
-                height: 28px;
-                text <=> SupMtrlPageState.keyword;
-                placeholder: "编码/名称";
-                label: "关键字";
-                edited(text) => {
+                search-edited(text) => {
                     SupMtrlPageState.keyword-changed(text);
                 }
-                accepted => {
+                search-accepted => {
                     SupMtrlPageState.query-clicked(SupMtrlPageState.keyword);
                 }
             }
 
-            Button {
-                text: "查询";
-                small: true;
-                variant: 2;
-                clicked => {
-                    SupMtrlPageState.query-clicked(SupMtrlPageState.keyword);
+            // 分页表格：固定行高、服务端分页、双击查看、右键编辑/复制。
+            PaginatedTableView {
+                vertical-stretch: 1;
+                columns: SupMtrlPageState.columns;
+                rows: SupMtrlPageState.rows;
+                total-elements: SupMtrlPageState.total-elements;
+                page-index: SupMtrlPageState.page-index;
+                page-size: SupMtrlPageState.page-size;
+                total-pages: SupMtrlPageState.total-pages;
+                selection-text: SupMtrlPageState.selection-text;
+                select-all-state: SupMtrlPageState.select-all-state;
+                sort-key: SupMtrlPageState.sort-key;
+                sort-asc: SupMtrlPageState.sort-asc;
+                loading: SupMtrlPageState.loading;
+                allow-edit: true;
+                allow-copy: true;
+                edit-label: "编辑";
+                copy-label: "复制";
+
+                select-row(id) => {
+                    SupMtrlPageState.select-row(id);
                 }
-            }
-        }
-
-        // 分页表格：固定行高、服务端分页、双击查看、右键编辑/复制。
-        PaginatedTableView {
-            vertical-stretch: 1;
-            columns: SupMtrlPageState.columns;
-            rows: SupMtrlPageState.rows;
-            total-elements: SupMtrlPageState.total-elements;
-            page-index: SupMtrlPageState.page-index;
-            page-size: SupMtrlPageState.page-size;
-            total-pages: SupMtrlPageState.total-pages;
-            selection-text: SupMtrlPageState.selection-text;
-            select-all-state: SupMtrlPageState.select-all-state;
-            sort-key: SupMtrlPageState.sort-key;
-            sort-asc: SupMtrlPageState.sort-asc;
-            loading: SupMtrlPageState.loading;
-            allow-edit: true;
-            allow-copy: true;
-            edit-label: "编辑";
-            copy-label: "复制";
-
-            select-row(id) => {
-                SupMtrlPageState.select-row(id);
-            }
-            select-all => {
-                SupMtrlPageState.select-all();
-            }
-            sort-requested(key) => {
-                SupMtrlPageState.sort-requested(key);
-            }
-            page-requested(page) => {
-                SupMtrlPageState.page-requested(page);
-            }
-            page-size-changed(size) => {
-                SupMtrlPageState.page-size-changed(size);
-            }
-            jump-requested(text) => {
-                SupMtrlPageState.jump-requested(text);
-            }
-            row-view(id) => {
-                SupMtrlPageState.row-view(id);
-            }
-            row-edit(id) => {
-                SupMtrlPageState.row-edit(id);
-            }
-            row-copy(id) => {
-                SupMtrlPageState.row-copy(id);
+                select-all => {
+                    SupMtrlPageState.select-all();
+                }
+                sort-requested(key) => {
+                    SupMtrlPageState.sort-requested(key);
+                }
+                page-requested(page) => {
+                    SupMtrlPageState.page-requested(page);
+                }
+                page-size-changed(size) => {
+                    SupMtrlPageState.page-size-changed(size);
+                }
+                jump-requested(text) => {
+                    SupMtrlPageState.jump-requested(text);
+                }
+                row-view(id) => {
+                    SupMtrlPageState.row-view(id);
+                }
+                row-edit(id) => {
+                    SupMtrlPageState.row-edit(id);
+                }
+                row-copy(id) => {
+                    SupMtrlPageState.row-copy(id);
+                }
             }
         }
     }

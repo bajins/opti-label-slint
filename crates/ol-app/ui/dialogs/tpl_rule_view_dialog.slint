@@ -4,8 +4,11 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
+import { FeatherIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 规则查看弹窗全局状态：由 Rust 写入规则快照，Slint 只渲染与转发关闭回调。
 export global TplRuleViewState {
@@ -65,13 +68,12 @@ component HelpToggle inherits Rectangle {
     border-width: 1px;
     border-color: scope.has-focus || toggle-area.has-hover ? Theme.primary : Theme.border;
 
-    Text {
-        text: "?";
-        color: root.checked ? Theme.accent-fg : Theme.muted;
-        font-size: Theme.font-size-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    FeatherIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: FeatherIcons.help_circle;
+        icon-size: Theme.icon-size-sm;
+        icon-color: root.checked ? Theme.accent-fg : Theme.muted;
     }
 
     toggle-area := TouchArea {
@@ -97,6 +99,90 @@ component HelpToggle inherits Rectangle {
     }
 }
 
+
+// 只读帮助字段行：130px 标签 + 帮助图标，右侧为可折叠帮助文案与只读多行文本。
+component HelpFieldRow inherits Rectangle {
+    // 标签文案。
+    in property <string> label;
+    // 帮助图标无障碍名称。
+    in property <string> help-label;
+    // 帮助文案。
+    in property <string> help-text;
+    // 帮助区是否展开。
+    in property <bool> open;
+    // 只读文本值。
+    in property <string> value;
+    // 文本行数。
+    in property <int> text-rows: 2;
+    // 切换帮助区展开。
+    callback toggled();
+
+    // 把键盘焦点移动到帮助图标。
+    public function take-focus() {
+        help-toggle.take-focus();
+    }
+
+    height: body.preferred-height;
+    background: transparent;
+
+    body := HorizontalLayout {
+        width: 100%;
+        spacing: Theme.spacing-8;
+
+        Rectangle {
+            min-width: Theme.form-label-width;
+            preferred-width: Theme.form-label-width;
+            max-width: Theme.form-label-width;
+            height: Theme.control-height;
+            background: transparent;
+
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: Theme.control-height;
+                spacing: Theme.spacing-6;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.label;
+                    color: Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                }
+
+                help-toggle := HelpToggle {
+                    label: root.help-label;
+                    checked: root.open;
+                    toggled => {
+                        root.toggled();
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: Theme.spacing-2;
+
+            if root.open : Text {
+                text: root.help-text;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+            }
+
+            TextArea {
+                text: root.value;
+                read-only: true;
+                rows: root.text-rows;
+                label: root.label;
+            }
+        }
+    }
+}
+
 export component TplRuleViewDialog inherits Rectangle {
     // 识别提取规则帮助文案（沿用源实现）。
     property <string> help-output-text: "用 $组名 或 $n 引用「识别匹配规则」的捕获组组合出字段值。$0 = 整段命中。\n留空:该字段无文字轨提取(纯二维码规则)。\n示例:$lotno1、$1$2、$1-$2";
@@ -115,15 +201,15 @@ export component TplRuleViewDialog inherits Rectangle {
     // 把焦点移到焦点循环中的第 index 个控件。
     function focus-item(index: int) {
         if index == 0 {
-            help-output.take-focus();
+            help-output-row.take-focus();
             return;
         }
         if index == 1 {
-            help-escape.take-focus();
+            help-escape-row.take-focus();
             return;
         }
         if index == 2 {
-            help-qrcode.take-focus();
+            help-qrcode-row.take-focus();
             return;
         }
         frame.focus-item(0);
@@ -189,14 +275,8 @@ export component TplRuleViewDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "目标字段";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "目标字段";
 
                     Text {
                         text: TplRuleViewState.target-field;
@@ -206,128 +286,44 @@ export component TplRuleViewDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    HorizontalLayout {
-                        spacing: Theme.spacing-6;
-                        cross-axis-alignment: center;
-
-                        Text {
-                            text: "识别提取规则";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                        }
-
-                        help-output := HelpToggle {
-                            label: "识别提取规则帮助";
-                            checked: root.show-help-output;
-                            toggled => {
-                                root.show-help-output = !root.show-help-output;
-                            }
-                        }
-                    }
-
-                    if root.show-help-output : Text {
-                        text: root.help-output-text;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        wrap: word-wrap;
-                    }
-
-                    TextArea {
-                        text: TplRuleViewState.ocr-expression;
-                        read-only: true;
-                        rows: 2;
-                        label: "识别提取规则";
+                help-output-row := HelpFieldRow {
+                    label: "识别提取规则";
+                    help-label: "识别提取规则帮助";
+                    help-text: root.help-output-text;
+                    open: root.show-help-output;
+                    value: TplRuleViewState.ocr-expression;
+                    text-rows: 2;
+                    toggled => {
+                        root.show-help-output = !root.show-help-output;
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    HorizontalLayout {
-                        spacing: Theme.spacing-6;
-                        cross-axis-alignment: center;
-
-                        Text {
-                            text: "替换规则";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                        }
-
-                        help-escape := HelpToggle {
-                            label: "替换规则帮助";
-                            checked: root.show-help-escape;
-                            toggled => {
-                                root.show-help-escape = !root.show-help-escape;
-                            }
-                        }
-                    }
-
-                    if root.show-help-escape : Text {
-                        text: root.help-escape-text;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        wrap: word-wrap;
-                    }
-
-                    TextArea {
-                        text: TplRuleViewState.escape-expression;
-                        read-only: true;
-                        rows: 2;
-                        label: "替换规则";
+                help-escape-row := HelpFieldRow {
+                    label: "替换规则";
+                    help-label: "替换规则帮助";
+                    help-text: root.help-escape-text;
+                    open: root.show-help-escape;
+                    value: TplRuleViewState.escape-expression;
+                    text-rows: 2;
+                    toggled => {
+                        root.show-help-escape = !root.show-help-escape;
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    HorizontalLayout {
-                        spacing: Theme.spacing-6;
-                        cross-axis-alignment: center;
-
-                        Text {
-                            text: "二维码提取规则";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                        }
-
-                        help-qrcode := HelpToggle {
-                            label: "二维码提取规则帮助";
-                            checked: root.show-help-qrcode;
-                            toggled => {
-                                root.show-help-qrcode = !root.show-help-qrcode;
-                            }
-                        }
-                    }
-
-                    if root.show-help-qrcode : Text {
-                        text: root.help-qrcode-text;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        wrap: word-wrap;
-                    }
-
-                    TextArea {
-                        text: TplRuleViewState.qrcode-expression;
-                        read-only: true;
-                        rows: 2;
-                        label: "二维码提取规则";
+                help-qrcode-row := HelpFieldRow {
+                    label: "二维码提取规则";
+                    help-label: "二维码提取规则帮助";
+                    help-text: root.help-qrcode-text;
+                    open: root.show-help-qrcode;
+                    value: TplRuleViewState.qrcode-expression;
+                    text-rows: 2;
+                    toggled => {
+                        root.show-help-qrcode = !root.show-help-qrcode;
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "启用";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "启用";
 
                     Text {
                         text: TplRuleViewState.enabled ? "启用" : "停用";
@@ -336,14 +332,8 @@ export component TplRuleViewDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     TextArea {
                         text: TplRuleViewState.remark;
@@ -357,14 +347,8 @@ export component TplRuleViewDialog inherits Rectangle {
                 VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "创建人";
 
                         Input {
                             text: TplRuleViewState.audit-created-by;
@@ -376,14 +360,8 @@ export component TplRuleViewDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "创建时间";
 
                         Input {
                             text: TplRuleViewState.audit-created-at;
@@ -395,14 +373,8 @@ export component TplRuleViewDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "更新人";
 
                         Input {
                             text: TplRuleViewState.audit-updated-by;
@@ -414,14 +386,8 @@ export component TplRuleViewDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "更新时间";
 
                         Input {
                             text: TplRuleViewState.audit-updated-at;

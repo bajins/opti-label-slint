@@ -1176,6 +1176,22 @@ mod tests {
         );
     }
 
+    /// FormRow 布局契约：标签固定 130px、右侧控件横向伸展；禁止主轴向 start 对齐
+    /// 导致控件按首选宽塌缩（R13 实证：Input 曾缩为 8px）。
+    #[test]
+    fn should_keep_form_row_stretch_contract() {
+        let source = include_str!("../ui/widgets/form_row.slint");
+        assert!(
+            !source.contains("alignment: start"),
+            "FormRow 不得用 alignment: start 阻止横向伸展"
+        );
+        assert!(source.contains("min-width: Theme.form-label-width"));
+        assert!(source.contains("preferred-width: Theme.form-label-width"));
+        assert!(source.contains("max-width: Theme.form-label-width"));
+        assert!(source.contains("horizontal-stretch: 1"));
+        assert!(source.contains("min-width: 0px"));
+    }
+
     #[test]
     fn should_embed_all_source_icons() {
         let feather = include_str!("../ui/icons/feather.slint");

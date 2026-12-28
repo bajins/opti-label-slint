@@ -6,6 +6,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { SearchableComboBox } from "../widgets/searchable_combo.slint";
@@ -181,14 +182,9 @@ export component SupMtrlFormDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "供应商";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "供应商";
+                    error-text: SupMtrlFormState.sup-error;
 
                     sup-combo := SearchableComboBox {
                         items: SupMtrlFormState.sup-items;
@@ -209,20 +205,16 @@ export component SupMtrlFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "供应商物料编码";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "供应商物料编码";
+                    error-text: SupMtrlFormState.sup-mtrl-code-error;
 
                     sup-mtrl-code-input := Input {
                         text <=> SupMtrlFormState.sup-mtrl-code;
                         read-only: root.view-mode;
                         placeholder: SupMtrlFormState.mode == 2 ? "请输入新编码" : "";
                         label: "供应商物料编码";
+                        error: SupMtrlFormState.sup-mtrl-code-error != "";
                         edited(text) => {
                             SupMtrlFormState.sup-mtrl-code-changed(text);
                         }
@@ -232,19 +224,15 @@ export component SupMtrlFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "物料编码";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "物料编码";
+                    error-text: SupMtrlFormState.mtrl-code-error;
 
                     mtrl-code-input := Input {
                         text <=> SupMtrlFormState.mtrl-code;
                         read-only: root.view-mode;
                         label: "物料编码";
+                        error: SupMtrlFormState.mtrl-code-error != "";
                         edited(text) => {
                             SupMtrlFormState.mtrl-code-changed(text);
                         }
@@ -254,14 +242,8 @@ export component SupMtrlFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> SupMtrlFormState.remark;
@@ -276,14 +258,9 @@ export component SupMtrlFormDialog inherits Rectangle {
                 if root.view-mode : VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建人";
 
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupMtrlFormState.audit-created-by;
                             read-only: true;
@@ -294,14 +271,9 @@ export component SupMtrlFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建时间";
 
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupMtrlFormState.audit-created-at;
                             read-only: true;
@@ -312,14 +284,9 @@ export component SupMtrlFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新人";
 
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupMtrlFormState.audit-updated-by;
                             read-only: true;
@@ -330,14 +297,9 @@ export component SupMtrlFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新时间";
 
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupMtrlFormState.audit-updated-at;
                             read-only: true;
@@ -349,8 +311,10 @@ export component SupMtrlFormDialog inherits Rectangle {
                     }
                 }
 
-                // 校验错误列表：逐条展示，随下一次提交刷新。
+                // 已知校验错误已映射到字段级提示（红框 + 就地文案），此处不再重复展示；
+                // 未知错误仍保留在汇总列表中，避免静默丢失。
                 for error in SupMtrlFormState.errors : Text {
+                    visible: error != "编码不能为空" && error != "名称不能为空" && error != "请选择供应商" && error != "供应商物料编码不能为空" && error != "物料编码不能为空";
                     text: error;
                     color: Theme.danger-fg;
                     font-size: Theme.font-size-sm;

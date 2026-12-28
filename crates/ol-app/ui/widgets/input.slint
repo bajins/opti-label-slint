@@ -80,7 +80,8 @@ export component Input inherits Rectangle {
         background: Theme.bg;
         border-radius: Theme.radius-control;
         border-width: 1px;
-        border-color: input.has-focus ? Theme.accent-emphasis : (root.error-visible ? Theme.danger : Theme.border);
+        // 错误态红框优先于聚焦蓝框，保证字段级校验始终可见。
+        border-color: root.error-visible ? Theme.danger : (input.has-focus ? Theme.accent-emphasis : Theme.border);
         opacity: root.enabled ? 1 : 0.55;
 
         input := TextInput {

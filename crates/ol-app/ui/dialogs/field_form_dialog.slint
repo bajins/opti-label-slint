@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
@@ -186,14 +187,8 @@ export component FieldFormDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "字段编码";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "字段编码";
 
                     field-code-input := Input {
                         text <=> FieldFormState.field-code;
@@ -209,14 +204,8 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "字段名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "字段名称";
 
                     field-name-input := Input {
                         text <=> FieldFormState.field-name;
@@ -231,14 +220,8 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "启用";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "启用";
 
                     enabled-combo := ComboBox {
                         items: root.enabled-items;
@@ -251,14 +234,8 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> FieldFormState.remark;
@@ -273,14 +250,9 @@ export component FieldFormDialog inherits Rectangle {
                 if root.view-mode : VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建人";
 
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: FieldFormState.audit-created-by;
                             read-only: true;
@@ -291,14 +263,9 @@ export component FieldFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建时间";
 
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: FieldFormState.audit-created-at;
                             read-only: true;
@@ -309,14 +276,9 @@ export component FieldFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新人";
 
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: FieldFormState.audit-updated-by;
                             read-only: true;
@@ -327,14 +289,9 @@ export component FieldFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新时间";
 
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: FieldFormState.audit-updated-at;
                             read-only: true;

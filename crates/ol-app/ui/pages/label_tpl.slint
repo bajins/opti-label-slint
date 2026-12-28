@@ -12,7 +12,11 @@ import { ComboBox } from "../widgets/combo_box.slint";
 import { Card } from "../widgets/card.slint";
 import { Tabs } from "../widgets/tabs.slint";
 import { EllipsisText } from "../widgets/ellipsis_text.slint";
-import { ComboItem } from "../widgets/types.slint";
+import { ListToolbar } from "../widgets/list_toolbar.slint";
+import { PageContainer } from "../widgets/page_container.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
+import { ComboItem, ToolbarAction } from "../widgets/types.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { PaginatedTableView, TableColumn, TableCell, TableRow } from "../widgets/paginated_table.slint";
 
 // 标签模板页全局状态：列表分页 + 详情状态机 + 参考图 + 子表骨架 + 全部回调。
@@ -125,16 +129,32 @@ export global LabelTplPageState {
     // 规则子表闪烁目标行（-1 无）与触发序号。
     in-out property <int> rule-flash-row: -1;
     in-out property <int> rule-flash-seq: 0;
+    // 规则子表当前排序键与方向；空键表示源顺序。
+    in-out property <string> rule-sort-key;
+    in-out property <bool> rule-sort-asc: true;
     // 关联供应商子表列定义。
     in-out property <[TableColumn]> sup-columns;
     // 关联供应商子表行模型。
     in-out property <[TableRow]> sup-rows;
     // 关联供应商子表空态文案。
     in-out property <string> sup-empty-text: "未关联供应商，点击「关联」添加";
+    // 关联供应商子表当前排序键与方向；空键表示源顺序。
+    in-out property <string> sup-sort-key;
+    in-out property <bool> sup-sort-asc: true;
+    // 关联供应商子表表头三态：0 未选、1 部分选中、2 全选。
+    in-out property <int> sup-select-all-state: 0;
     // 关联按钮是否可用（非 VIEW 且非保存中）。
     in-out property <bool> sup-link-enabled: false;
     // 取消关联按钮是否可用（非 VIEW、非保存中且存在勾选行）。
     in-out property <bool> sup-unlink-enabled: false;
+
+    // 详情卡片折叠状态：0 基本信息、1 模板参考图。
+    in-out property <bool> basic-card-expanded: true;
+    in-out property <bool> image-card-expanded: true;
+    // 字段帮助 Popover 开关：识别匹配规则/二维码匹配规则/净化码内容。
+    in-out property <bool> help-match-open: false;
+    in-out property <bool> help-qrcode-open: false;
+    in-out property <bool> help-sanitize-open: false;
 
     // 列表工具栏：新增。
     callback add-clicked();
@@ -209,6 +229,19 @@ export global LabelTplPageState {
     callback sup-unlink-clicked();
     // 详情页签切换。
     callback tpl-tab-changed(int);
+
+    // 详情卡片折叠回调（携带新展开状态）。
+    callback basic-card-toggled(bool);
+    callback image-card-toggled(bool);
+    // 字段帮助开关切换（下标 0/1/2）与外部点击/Esc 关闭。
+    callback help-toggled(int);
+    callback help-dismissed(int);
+    // 规则子表列头排序请求。
+    callback rule-sort-requested(string);
+    // 关联供应商子表列头排序请求。
+    callback sup-sort-requested(string);
+    // 关联供应商子表表头全选（true）/清空（false）。
+    callback sup-select-all(bool);
 }
 
 // 参考图完整路径链接：主色文字可换行，支持点击、Enter/Space 激活与可见焦点环。
@@ -268,12 +301,278 @@ component ImagePathLink inherits Rectangle {
     }
 }
 
-// 内存子表：只读多列表格（无分页、无排序），列与行模型由 Rust 驱动。
-// 支持双击行回调；checkbox-column >= 0 时该列渲染为行勾选框（行 selected 由 Rust 维护）。
+
+// 字段帮助入口：Feather 问号图标 + 点击/Enter/Space 打开的 Popover。
+// Popover 内容为自动换行帮助文本，外部点击或 Esc 关闭；关闭后焦点归还图标。
+component HelpButton inherits Rectangle {
+    // 无障碍名称。
+    in property <string> label;
+    // 帮助文本。
+    in property <string> help-text;
+    // 打开状态（由页面全局状态驱动，外部点击关闭时回调 dismissed）。
+    in property <bool> open;
+    // 图标点击：请求切换打开状态。
+    callback toggled();
+    // Popover 因外部点击/Esc 关闭。
+    callback dismissed();
+
+    // PopupWindow 的实际显示状态镜像。
+    property <bool> popup-open: help-popup.is-open;
+
+    min-width: Theme.control-height-sm;
+    preferred-width: Theme.control-height-sm;
+    max-width: Theme.control-height-sm;
+    height: Theme.control-height-sm;
+    background: transparent;
+
+    icon := IconButton {
+        x: 0;
+        y: 0;
+        glyph: FeatherIcons.help_circle;
+        label: root.label;
+        size: 0;
+        clicked => {
+            root.toggled();
+        }
+    }
+
+    // 打开状态变化：显示/关闭 Popover。
+    changed open => {
+        if root.open && !help-popup.is-open {
+            help-popup.show();
+        } else if !root.open && help-popup.is-open {
+            help-popup.close();
+        }
+    }
+
+    // 外部点击关闭：同步回全局状态，焦点归还问号图标。
+    changed popup-open => {
+        if !root.popup-open {
+            if root.open {
+                root.dismissed();
+            }
+            icon.take-focus();
+        }
+    }
+
+    help-popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: 360px;
+        height: 240px;
+        close-policy: close-on-click-outside;
+        forward-focus: help-scope;
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-md;
+
+            help-scope := FocusScope {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        help-popup.close();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                help-flick := Flickable {
+                    x: 12px;
+                    y: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height - 24px;
+                    interactive: true;
+                    content-width: self.width;
+                    content-height: help-content.preferred-height;
+
+                    help-content := Text {
+                        width: parent.width;
+                        text: root.help-text;
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+// 字段标签 + 帮助入口：11.2px 弱化色标签与问号图标同一行，用于详情卡字段。
+component FieldHelpLabel inherits Rectangle {
+    // 标签文案。
+    in property <string> text;
+    // 帮助图标的无障碍名称。
+    in property <string> help-label;
+    // 帮助文本。
+    in property <string> help-text;
+    // 帮助 Popover 打开状态。
+    in property <bool> open;
+    // 请求切换帮助开关。
+    callback toggled();
+    // Popover 被外部点击/Esc 关闭。
+    callback dismissed();
+
+    height: Theme.control-height-sm;
+    background: transparent;
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: Theme.spacing-6;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.text;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        HelpButton {
+            label: root.help-label;
+            help-text: root.help-text;
+            open: root.open;
+            toggled => {
+                root.toggled();
+            }
+            dismissed => {
+                root.dismissed();
+            }
+        }
+
+        Rectangle {
+            width: 0;
+            height: 100%;
+        }
+    }
+}
+
+// 子表表头单元格：可排序列提供按钮语义、可见焦点环与升序/降序指示。
+component SubTableHeaderCell inherits Rectangle {
+    // 列定义。
+    in property <TableColumn> column;
+    // 当前排序键。
+    in property <string> sort-key;
+    // 当前是否升序。
+    in property <bool> sort-asc;
+    // 请求按列键切换排序。
+    callback sort-requested(string);
+
+    // 当前列是否为排序列。
+    property <bool> sorted: root.column.sortable && root.sort-key == root.column.key;
+
+    clip: true;
+    background: transparent;
+
+    if root.column.sortable : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: header-touch.has-hover ? Theme.primary.with-alpha(0.08) : transparent;
+
+        accessible-role: button;
+        accessible-label: root.column.title + (root.sorted ? (root.sort-asc ? "，升序" : "，降序") : "");
+        accessible-action-default => {
+            root.sort-requested(root.column.key);
+        }
+
+        Text {
+            x: 8px;
+            width: parent.width - 8px - (root.sorted ? Theme.spacing-24 : 8px);
+            height: parent.height;
+            text: root.column.title;
+            color: Theme.text;
+            font-size: Theme.font-size-md;
+            font-weight: 700;
+            horizontal-alignment: root.column.align == 1 ? center : (root.column.align == 2 ? right : left);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.sorted : FeatherIcon {
+            x: parent.width - Theme.spacing-20;
+            y: (parent.height - self.height) / 2;
+            glyph: FeatherIcons.chevron_down;
+            icon-size: Theme.icon-size-sm;
+            icon-color: Theme.accent-fg;
+            transform-rotation: root.sort-asc ? 180deg : 0deg;
+            accessible-role: none;
+        }
+
+        if header-scope.has-focus : Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            background: transparent;
+            border-width: 2px;
+            border-color: Theme.primary;
+            border-radius: Theme.radius-md;
+            accessible-role: none;
+        }
+
+        header-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                header-scope.focus();
+                root.sort-requested(root.column.key);
+            }
+        }
+
+        header-scope := FocusScope {
+            x: 0;
+            y: 0;
+            width: 0;
+            height: 0;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.sort-requested(root.column.key);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+
+    if !root.column.sortable : Rectangle {
+        width: 100%;
+        height: 100%;
+        accessible-role: text;
+        accessible-label: root.column.title;
+
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.column.title;
+            color: Theme.text;
+            font-size: Theme.font-size-md;
+            font-weight: 700;
+            horizontal-alignment: root.column.align == 1 ? center : (root.column.align == 2 ? right : left);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+// 内存子表：只读多列表格（无分页），列与行模型由 Rust 驱动；支持列头排序与行勾选。
+// 列模型消费 TableColumn.min-width（像素下限）与 TableColumn.stretch（伸展权重）；
+// checkbox-column >= 0 时该列渲染为行勾选框，表头提供三态全选（行 selected 由 Rust 维护）。
 component SubTable inherits Rectangle {
     // 列定义。
-    // TODO(Task 10)：SubTable 仍把 TableColumn.min-width 当平铺权重；需改为像素下限 +
-    // TableColumn.stretch 伸展权重，与 PaginatedTableView 的列模型一致。本任务不改视觉。
     in property <[TableColumn]> columns;
     // 行模型。
     in property <[TableRow]> rows;
@@ -281,6 +580,11 @@ component SubTable inherits Rectangle {
     in property <string> empty-text;
     // 勾选列下标；-1 表示无勾选列。
     in property <int> checkbox-column: -1;
+    // 当前排序键与方向；空键表示源顺序。
+    in property <string> sort-key;
+    in property <bool> sort-asc: true;
+    // 表头三态全选状态：0 未选、1 部分选中、2 全选（仅勾选子表使用）。
+    in property <int> select-all-state: 0;
     // 滚动目标行（-1 无）与触发序号：序号变化时把目标行滚到可视区。
     in property <int> scroll-row: -1;
     in property <int> scroll-seq: 0;
@@ -300,6 +604,10 @@ component SubTable inherits Rectangle {
     callback row-activated(int);
     // 点击/键盘切换行勾选（携带行 id）。
     callback row-toggled(int);
+    // 列头排序请求（携带列键）。
+    callback sort-requested(string);
+    // 表头全选（true）/清空（false）。
+    callback select-all(bool);
 
     // 行无障碍名称：勾选表取名称与编码，其余表取首列文本。
     function row-label(index: int) -> string {
@@ -399,19 +707,95 @@ component SubTable inherits Rectangle {
                 spacing: Theme.spacing-0;
 
                 for col[col-index] in root.columns : Rectangle {
-                    min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
-                    preferred-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
-                    horizontal-stretch: col-index == root.checkbox-column ? 0 : col.min-width;
+                    min-width: col-index == root.checkbox-column ? 40px : col.min-width * 1px;
+                    preferred-width: col-index == root.checkbox-column ? 40px : col.min-width * 1px;
+                    horizontal-stretch: col-index == root.checkbox-column ? 0 : col.stretch;
                     clip: true;
+                    background: transparent;
 
-                    EllipsisText {
-                        x: 8px;
-                        y: 0;
-                        width: parent.width - 16px;
-                        height: parent.height;
-                        text: col.title;
-                        color: Theme.text;
-                        align: col.align;
+                    // 勾选列表头：三态全选框（全选/部分选中/未选），键盘可达。
+                    if col-index == root.checkbox-column : Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        accessible-role: checkbox;
+                        accessible-label: "全选当前页";
+                        accessible-checked: root.select-all-state == 2;
+                        accessible-action-default => {
+                            root.select-all(root.select-all-state != 2);
+                        }
+
+                        Rectangle {
+                            x: (parent.width - 16px) / 2;
+                            y: (parent.height - 16px) / 2;
+                            width: 16px;
+                            height: 16px;
+                            border-radius: Theme.radius-md;
+                            background: root.select-all-state == 0 ? Theme.bg : Theme.primary;
+                            border-width: root.select-all-state == 0 ? 1px : 0px;
+                            border-color: Theme.border;
+
+                            if root.select-all-state == 1 : Text {
+                                text: "−";
+                                color: Theme.on-primary;
+                                font-size: Theme.font-size-sm;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            if root.select-all-state == 2 : Text {
+                                text: "✓";
+                                color: Theme.on-primary;
+                                font-size: Theme.font-size-sm;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+
+                        if select-all-scope.has-focus : Rectangle {
+                            x: (parent.width - 22px) / 2;
+                            y: (parent.height - 22px) / 2;
+                            width: 22px;
+                            height: 22px;
+                            background: transparent;
+                            border-width: 2px;
+                            border-color: Theme.primary;
+                            border-radius: Theme.radius-md;
+                            accessible-role: none;
+                        }
+
+                        select-all-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                select-all-scope.focus();
+                                root.select-all(root.select-all-state != 2);
+                            }
+                        }
+
+                        select-all-scope := FocusScope {
+                            x: 0;
+                            y: 0;
+                            width: 0;
+                            height: 0;
+                            key-pressed(event) => {
+                                if event.text == Key.Space || event.text == Key.Return {
+                                    root.select-all(root.select-all-state != 2);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                    }
+
+                    if col-index != root.checkbox-column : SubTableHeaderCell {
+                        width: 100%;
+                        height: 100%;
+                        column: col;
+                        sort-key: root.sort-key;
+                        sort-asc: root.sort-asc;
+                        sort-requested(key) => {
+                            root.sort-requested(key);
+                        }
                     }
                 }
             }
@@ -494,9 +878,9 @@ component SubTable inherits Rectangle {
                         spacing: Theme.spacing-0;
 
                         for col[col-index] in root.columns : Rectangle {
-                            min-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
-                            preferred-width: col-index == root.checkbox-column ? 48px : col.min-width * 1px;
-                            horizontal-stretch: col-index == root.checkbox-column ? 0 : col.min-width;
+                            min-width: col-index == root.checkbox-column ? 40px : col.min-width * 1px;
+                            preferred-width: col-index == root.checkbox-column ? 40px : col.min-width * 1px;
+                            horizontal-stretch: col-index == root.checkbox-column ? 0 : col.stretch;
                             clip: true;
 
                             if col-index == root.checkbox-column : Rectangle {
@@ -613,6 +997,10 @@ export component LabelTplPage inherits Rectangle {
     // 备注监听镜像：TextArea 无独立 edited 回调，借全局属性变化转发备注回调；
     // Rust 侧对比草稿值，仅真实变化才置脏，预填期间不误置脏。
     property <string> remark-mirror: LabelTplPageState.remark;
+    // 基本信息卡帮助文案（沿用源实现）。
+    property <string> help-match-text: "正则，对识别出的全文(各行按序以换行拼接)按顺序 find，与二维码匹配规则任一命中即模板命中(双命中排序优先)；\n其捕获组可供各规则「识别提取规则」的 $组名/$n 引用。\n「从图生成」按全部识别行严格从上到下自动合成(行间 \\n 连接)，整行选中的段被锚定在所属行内。\n留空:文字轨不参与匹配与提取(规则仅剩二维码轨)。";
+    property <string> help-qrcode-text: "正则，对识别出的多个二维码按顺序 find，首个命中者为选定二维码，与识别匹配规则任一命中即模板命中(双命中排序优先)；\n其捕获组可供规则的 $n 引用。\n留空:按共识选定--首个让所有「二维码提取规则」都命中的二维码(不计分)。";
+    property <string> help-sanitize-text: "启用后剥离码内容中的控制字符与零宽字符;禁用保留原始内容(正则以 \\x{XX} 转义匹配)。\n默认取系统配置";
 
     changed remark-mirror => {
         LabelTplPageState.remark-changed(root.remark-mirror);
@@ -623,38 +1011,41 @@ export component LabelTplPage inherits Rectangle {
     background: Theme.bg;
 
     // ============================ 列表视图 ============================
-    if LabelTplPageState.list-visible : VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    if LabelTplPageState.list-visible : PageContainer {
+        full-size: true;
 
-        // 顶部工具栏：新增、删除与弹性空白。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                clicked => {
-                    LabelTplPageState.add-clicked();
+            // 顶部工具栏：40px，新增（主）/删除（危险）为 Ikonli 图标按钮。
+            ListToolbar {
+                search-visible: false;
+                actions: [
+                    {
+                        id: "add",
+                        label: "新增",
+                        glyph: FeatherIcons.plus,
+                        family: 0,
+                        enabled: true,
+                        variant: 0,
+                    },
+                    {
+                        id: "delete",
+                        label: "删除",
+                        glyph: FeatherIcons.trash,
+                        family: 0,
+                        enabled: LabelTplPageState.can-delete,
+                        variant: 3,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "add" {
+                        LabelTplPageState.add-clicked();
+                    } else if id == "delete" {
+                        LabelTplPageState.delete-clicked();
+                    }
                 }
             }
-
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: LabelTplPageState.can-delete;
-                clicked => {
-                    LabelTplPageState.delete-clicked();
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-        }
 
         // 分页表格：固定行高、服务端分页、双击查看、右键编辑/复制、参考图链接预览。
         PaginatedTableView {
@@ -706,91 +1097,97 @@ export component LabelTplPage inherits Rectangle {
                 LabelTplPageState.cell-link-clicked(row, column);
             }
         }
+        }
     }
 
     // ============================ 详情视图 ============================
-    if LabelTplPageState.detail-visible : VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    if LabelTplPageState.detail-visible : PageContainer {
+        full-size: true;
 
-        // 详情工具栏：新增/复制/编辑/保存/放弃/删除 + Spacer + 返回。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                enabled: LabelTplPageState.add-enabled;
-                clicked => {
-                    LabelTplPageState.detail-add-clicked();
+            // 详情工具栏：40px、26px 图标按钮；新增/保存为主按钮，删除为危险按钮。
+            ListToolbar {
+                search-visible: false;
+                actions: [
+                    {
+                        id: "add",
+                        label: "新增",
+                        glyph: FeatherIcons.plus,
+                        family: 0,
+                        enabled: LabelTplPageState.add-enabled,
+                        variant: 0,
+                    },
+                    {
+                        id: "copy",
+                        label: "复制",
+                        glyph: FeatherIcons.copy,
+                        family: 0,
+                        enabled: LabelTplPageState.copy-enabled,
+                        variant: 2,
+                    },
+                    {
+                        id: "edit",
+                        label: "编辑",
+                        glyph: FeatherIcons.edit,
+                        family: 0,
+                        enabled: LabelTplPageState.edit-enabled,
+                        variant: 2,
+                    },
+                    {
+                        id: "save",
+                        label: "保存",
+                        glyph: FeatherIcons.save,
+                        family: 0,
+                        enabled: LabelTplPageState.save-enabled,
+                        variant: 0,
+                    },
+                    {
+                        id: "revert",
+                        label: "放弃",
+                        glyph: FeatherIcons.rotate_ccw,
+                        family: 0,
+                        enabled: LabelTplPageState.revert-enabled,
+                        variant: 2,
+                    },
+                    {
+                        id: "delete",
+                        label: "删除",
+                        glyph: FeatherIcons.trash,
+                        family: 0,
+                        enabled: LabelTplPageState.delete-enabled,
+                        variant: 3,
+                    },
+                ];
+                trailing-actions: [
+                    {
+                        id: "back",
+                        label: "返回",
+                        glyph: FeatherIcons.arrow_left,
+                        family: 0,
+                        enabled: LabelTplPageState.back-enabled,
+                        variant: 2,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "add" {
+                        LabelTplPageState.detail-add-clicked();
+                    } else if id == "copy" {
+                        LabelTplPageState.copy-clicked();
+                    } else if id == "edit" {
+                        LabelTplPageState.edit-clicked();
+                    } else if id == "save" {
+                        LabelTplPageState.save-clicked();
+                    } else if id == "revert" {
+                        LabelTplPageState.revert-clicked();
+                    } else if id == "delete" {
+                        LabelTplPageState.detail-delete-clicked();
+                    } else if id == "back" {
+                        LabelTplPageState.back-clicked();
+                    }
                 }
             }
-
-            Button {
-                text: "复制";
-                small: true;
-                variant: 2;
-                enabled: LabelTplPageState.copy-enabled;
-                clicked => {
-                    LabelTplPageState.copy-clicked();
-                }
-            }
-
-            Button {
-                text: "编辑";
-                small: true;
-                variant: 2;
-                enabled: LabelTplPageState.edit-enabled;
-                clicked => {
-                    LabelTplPageState.edit-clicked();
-                }
-            }
-
-            Button {
-                text: "保存";
-                small: true;
-                enabled: LabelTplPageState.save-enabled;
-                clicked => {
-                    LabelTplPageState.save-clicked();
-                }
-            }
-
-            Button {
-                text: "放弃";
-                small: true;
-                variant: 2;
-                enabled: LabelTplPageState.revert-enabled;
-                clicked => {
-                    LabelTplPageState.revert-clicked();
-                }
-            }
-
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: LabelTplPageState.delete-enabled;
-                clicked => {
-                    LabelTplPageState.detail-delete-clicked();
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-
-            Button {
-                text: "返回";
-                small: true;
-                variant: 2;
-                enabled: LabelTplPageState.back-enabled;
-                clicked => {
-                    LabelTplPageState.back-clicked();
-                }
-            }
-        }
 
         // 详情正文：基本信息卡 + 参考图卡 + 页签内容，整页滚动。
         detail-flick := Flickable {
@@ -803,24 +1200,25 @@ export component LabelTplPage inherits Rectangle {
                 width: detail-flick.width;
                 spacing: Theme.spacing-10;
 
-                // ---------- 基本信息卡 ----------
+                // ---------- 基本信息卡：可折叠标题栏（源 TitledPane） ----------
                 Card {
                     width: 100%;
-                    height: basic-layout.preferred-height + 24px;
+                    collapsible: true;
+                    title: "基本信息";
+                    expanded <=> LabelTplPageState.basic-card-expanded;
+                    height: LabelTplPageState.basic-card-expanded
+                        ? basic-layout.preferred-height + 24px + Theme.toolbar-height
+                        : Theme.toolbar-height;
+                    toggled(expanded) => {
+                        LabelTplPageState.basic-card-toggled(expanded);
+                    }
 
                     basic-layout := VerticalLayout {
                         x: 12px;
                         y: 12px;
                         width: parent.width - 24px;
-                        height: parent.height - 24px;
+                        height: basic-layout.preferred-height;
                         spacing: Theme.spacing-10;
-
-                        Text {
-                            text: "基本信息";
-                            color: Theme.text;
-                            font-size: Theme.font-size-md;
-                            font-weight: 600;
-                        }
 
                         // 第一行：编码 / 名称。
                         HorizontalLayout {
@@ -918,10 +1316,17 @@ export component LabelTplPage inherits Rectangle {
                         VerticalLayout {
                             spacing: Theme.spacing-4;
 
-                            Text {
+                            FieldHelpLabel {
                                 text: "识别匹配规则";
-                                color: Theme.muted;
-                                font-size: Theme.font-size-sm;
+                                help-label: "识别匹配规则帮助";
+                                help-text: root.help-match-text;
+                                open: LabelTplPageState.help-match-open;
+                                toggled => {
+                                    LabelTplPageState.help-toggled(0);
+                                }
+                                dismissed => {
+                                    LabelTplPageState.help-dismissed(0);
+                                }
                             }
 
                             TextArea {
@@ -937,10 +1342,17 @@ export component LabelTplPage inherits Rectangle {
                         VerticalLayout {
                             spacing: Theme.spacing-4;
 
-                            Text {
+                            FieldHelpLabel {
                                 text: "二维码匹配规则";
-                                color: Theme.muted;
-                                font-size: Theme.font-size-sm;
+                                help-label: "二维码匹配规则帮助";
+                                help-text: root.help-qrcode-text;
+                                open: LabelTplPageState.help-qrcode-open;
+                                toggled => {
+                                    LabelTplPageState.help-toggled(1);
+                                }
+                                dismissed => {
+                                    LabelTplPageState.help-dismissed(1);
+                                }
                             }
 
                             TextArea {
@@ -960,10 +1372,17 @@ export component LabelTplPage inherits Rectangle {
                                 horizontal-stretch: 1;
                                 spacing: Theme.spacing-4;
 
-                                Text {
+                                FieldHelpLabel {
                                     text: "净化码内容";
-                                    color: Theme.muted;
-                                    font-size: Theme.font-size-sm;
+                                    help-label: "净化码内容帮助";
+                                    help-text: root.help-sanitize-text;
+                                    open: LabelTplPageState.help-sanitize-open;
+                                    toggled => {
+                                        LabelTplPageState.help-toggled(2);
+                                    }
+                                    dismissed => {
+                                        LabelTplPageState.help-dismissed(2);
+                                    }
                                 }
 
                                 ComboBox {
@@ -1092,29 +1511,30 @@ export component LabelTplPage inherits Rectangle {
                     }
                 }
 
-                // ---------- 模板参考图卡 ----------
+                // ---------- 模板参考图卡：可折叠标题栏（源 TitledPane） ----------
                 Card {
                     width: 100%;
-                    height: image-layout.preferred-height + 24px;
+                    collapsible: true;
+                    title: "模板参考图";
+                    expanded <=> LabelTplPageState.image-card-expanded;
+                    height: LabelTplPageState.image-card-expanded
+                        ? image-layout.preferred-height + 24px + Theme.toolbar-height
+                        : Theme.toolbar-height;
+                    toggled(expanded) => {
+                        LabelTplPageState.image-card-toggled(expanded);
+                    }
 
                     image-layout := VerticalLayout {
                         x: 12px;
                         y: 12px;
                         width: parent.width - 24px;
-                        height: parent.height - 24px;
+                        height: image-layout.preferred-height;
                         spacing: Theme.spacing-8;
-
-                        Text {
-                            text: "模板参考图";
-                            color: Theme.text;
-                            font-size: Theme.font-size-md;
-                            font-weight: 600;
-                        }
 
                         if LabelTplPageState.image-label-visible : Text {
                             text: LabelTplPageState.image-label;
                             color: Theme.muted;
-                            font-size: Theme.font-size-md;
+                            font-size: Theme.font-small;
                             wrap: word-wrap;
                         }
 
@@ -1126,12 +1546,14 @@ export component LabelTplPage inherits Rectangle {
                         }
 
                         HorizontalLayout {
+                            alignment: start;
                             spacing: Theme.spacing-8;
 
                             Button {
                                 text: "选择图片";
                                 small: true;
                                 variant: 2;
+                                icon-glyph: FeatherIcons.upload;
                                 enabled: !LabelTplPageState.view-mode && !LabelTplPageState.busy;
                                 clicked => {
                                     LabelTplPageState.image-select-requested();
@@ -1142,6 +1564,7 @@ export component LabelTplPage inherits Rectangle {
                                 text: "清除";
                                 small: true;
                                 variant: 2;
+                                icon-glyph: FeatherIcons.x;
                                 enabled: LabelTplPageState.image-clear-enabled;
                                 clicked => {
                                     LabelTplPageState.image-clear-requested();
@@ -1174,11 +1597,13 @@ export component LabelTplPage inherits Rectangle {
                     spacing: Theme.spacing-8;
 
                     HorizontalLayout {
+                        alignment: start;
                         spacing: Theme.spacing-8;
 
                         Button {
                             text: "从图生成";
                             small: true;
+                            icon-glyph: FeatherIcons.image;
                             enabled: LabelTplPageState.rulegen-enabled;
                             clicked => {
                                 LabelTplPageState.rulegen-clicked();
@@ -1196,8 +1621,13 @@ export component LabelTplPage inherits Rectangle {
                         flash-row: LabelTplPageState.rule-flash-row;
                         flash-seq: LabelTplPageState.rule-flash-seq;
                         selected-row: LabelTplPageState.rule-selected-row;
+                        sort-key: LabelTplPageState.rule-sort-key;
+                        sort-asc: LabelTplPageState.rule-sort-asc;
                         row-activated(id) => {
                             LabelTplPageState.rule-row-activated(id);
+                        }
+                        sort-requested(key) => {
+                            LabelTplPageState.rule-sort-requested(key);
                         }
                     }
                 }
@@ -1207,11 +1637,13 @@ export component LabelTplPage inherits Rectangle {
                     spacing: Theme.spacing-8;
 
                     HorizontalLayout {
+                        alignment: start;
                         spacing: Theme.spacing-8;
 
                         Button {
                             text: "关联";
                             small: true;
+                            icon-glyph: FeatherIcons.link;
                             enabled: LabelTplPageState.sup-link-enabled;
                             clicked => {
                                 LabelTplPageState.sup-link-clicked();
@@ -1222,6 +1654,7 @@ export component LabelTplPage inherits Rectangle {
                             text: "取消关联";
                             small: true;
                             variant: 3;
+                            icon-glyph: FeatherIcons.trash;
                             enabled: LabelTplPageState.sup-unlink-enabled;
                             clicked => {
                                 LabelTplPageState.sup-unlink-clicked();
@@ -1235,15 +1668,25 @@ export component LabelTplPage inherits Rectangle {
                         rows: LabelTplPageState.sup-rows;
                         empty-text: LabelTplPageState.sup-empty-text;
                         checkbox-column: 0;
+                        select-all-state: LabelTplPageState.sup-select-all-state;
+                        sort-key: LabelTplPageState.sup-sort-key;
+                        sort-asc: LabelTplPageState.sup-sort-asc;
                         row-activated(id) => {
                             LabelTplPageState.sup-row-activated(id);
                         }
                         row-toggled(id) => {
                             LabelTplPageState.sup-row-toggled(id);
                         }
+                        sort-requested(key) => {
+                            LabelTplPageState.sup-sort-requested(key);
+                        }
+                        select-all(select) => {
+                            LabelTplPageState.sup-select-all(select);
+                        }
                     }
                 }
             }
         }
+    }
     }
 }

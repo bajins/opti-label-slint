@@ -16,6 +16,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -555,6 +556,257 @@ pub fn sup_rel_form_state(mode: DetailMode, rel: Option<&OcrLabelTplSup>) -> Sup
     }
 }
 
+/// 标签模板详情视图的折叠与帮助状态：两张卡片与三处字段帮助各自独立。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelTplDetailState {
+    /// 卡片展开状态：0 基本信息、1 模板参考图。
+    cards: [bool; 2],
+    /// 字段帮助 Popover 状态：0 识别匹配规则、1 二维码匹配规则、2 净化码内容。
+    helps: [bool; 3],
+}
+
+impl Default for LabelTplDetailState {
+    /// 默认两张卡片展开、三处帮助关闭（对齐源 TitledPane 初始状态）。
+    fn default() -> Self {
+        Self {
+            cards: [true, true],
+            helps: [false, false, false],
+        }
+    }
+}
+
+impl LabelTplDetailState {
+    /// 创建默认状态。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 切换指定卡片折叠状态；越界下标忽略。
+    ///
+    /// 形参 `index`：卡片下标（0 基本信息、1 参考图）。
+    pub fn toggle_card(&mut self, index: usize) {
+        if let Some(expanded) = self.cards.get_mut(index) {
+            *expanded = !*expanded;
+        }
+    }
+
+    /// 设置指定卡片展开状态；越界下标忽略。
+    ///
+    /// 形参 `index`：卡片下标；
+    /// 形参 `expanded`：是否展开。
+    pub fn set_card(&mut self, index: usize, expanded: bool) {
+        if self.card_expanded(index) != expanded {
+            self.toggle_card(index);
+        }
+    }
+
+    /// 返回指定卡片是否展开；越界下标按展开处理。
+    ///
+    /// 形参 `index`：卡片下标。
+    pub fn card_expanded(&self, index: usize) -> bool {
+        self.cards.get(index).copied().unwrap_or(true)
+    }
+
+    /// 切换指定帮助 Popover 开关；越界下标忽略。
+    ///
+    /// 形参 `index`：帮助下标（0 识别匹配规则、1 二维码匹配规则、2 净化码内容）。
+    pub fn toggle_help(&mut self, index: usize) {
+        if let Some(open) = self.helps.get_mut(index) {
+            *open = !*open;
+        }
+    }
+
+    /// 设置指定帮助 Popover 开关；越界下标忽略。
+    ///
+    /// 形参 `index`：帮助下标；
+    /// 形参 `open`：是否打开。
+    pub fn set_help(&mut self, index: usize, open: bool) {
+        if let Some(value) = self.helps.get_mut(index) {
+            *value = open;
+        }
+    }
+
+    /// 返回指定帮助 Popover 是否打开；越界下标按关闭处理。
+    ///
+    /// 形参 `index`：帮助下标。
+    pub fn help_open(&self, index: usize) -> bool {
+        self.helps.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// 子表排序状态：稳定列键与方向；`None` 表示保持源顺序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortOrder {
+    /// 列稳定键。
+    pub key: String,
+    /// 是否升序。
+    pub asc: bool,
+}
+
+/// 按 JavaFX 默认比较器比较可空值：空值升序在前、降序随整体反转在后。
+///
+/// 形参 `left`：左侧值；
+/// 形参 `right`：右侧值。
+fn compare_optional<T: Ord>(left: Option<&T>, right: Option<&T>) -> CmpOrdering {
+    match (left, right) {
+        (None, None) => CmpOrdering::Equal,
+        (None, Some(_)) => CmpOrdering::Less,
+        (Some(_), None) => CmpOrdering::Greater,
+        (Some(left), Some(right)) => left.cmp(right),
+    }
+}
+
+/// 按 JavaFX 字符串比较语义比较可空文本；非空值按 UTF-16 码元序比较。
+///
+/// 形参 `left`：左侧文本；
+/// 形参 `right`：右侧文本。
+fn compare_optional_text(left: Option<&str>, right: Option<&str>) -> CmpOrdering {
+    match (left, right) {
+        (None, None) => CmpOrdering::Equal,
+        (None, Some(_)) => CmpOrdering::Less,
+        (Some(_), None) => CmpOrdering::Greater,
+        (Some(left), Some(right)) => left.encode_utf16().cmp(right.encode_utf16()),
+    }
+}
+
+/// 比较两条规则在指定列键上的值；未知键视为相等（保持源顺序）。
+///
+/// 形参 `left`：左侧规则；
+/// 形参 `right`：右侧规则；
+/// 形参 `key`：列稳定键。
+fn compare_rule_column(left: &OcrLabelTplRule, right: &OcrLabelTplRule, key: &str) -> CmpOrdering {
+    match key {
+        "target_field" => left.target_field.cmp(&right.target_field),
+        "ocr_expression" => compare_optional_text(
+            left.ocr_expression.as_deref(),
+            right.ocr_expression.as_deref(),
+        ),
+        "escape_expression" => compare_optional_text(
+            left.escape_expression.as_deref(),
+            right.escape_expression.as_deref(),
+        ),
+        "qrcode_expression" => compare_optional_text(
+            left.qrcode_expression.as_deref(),
+            right.qrcode_expression.as_deref(),
+        ),
+        "enabled" => left.enabled.cmp(&right.enabled),
+        "remark" => compare_optional_text(left.remark.as_deref(), right.remark.as_deref()),
+        "created_by" => left.created_by.cmp(&right.created_by),
+        "created_at" => left.created_at.cmp(&right.created_at),
+        "updated_by" => left.updated_by.cmp(&right.updated_by),
+        "updated_at" => left.updated_at.cmp(&right.updated_at),
+        _ => CmpOrdering::Equal,
+    }
+}
+
+/// 比较两条关联在指定列键上的值；未知键视为相等（保持源顺序）。
+///
+/// 形参 `left`：左侧关联；
+/// 形参 `right`：右侧关联；
+/// 形参 `key`：列稳定键。
+fn compare_sup_column(left: &OcrLabelTplSup, right: &OcrLabelTplSup, key: &str) -> CmpOrdering {
+    let left_sup = left.sup.as_ref();
+    let right_sup = right.sup.as_ref();
+    match key {
+        "code" => compare_optional_text(
+            left_sup.map(|sup| sup.code.as_str()),
+            right_sup.map(|sup| sup.code.as_str()),
+        ),
+        "name" => compare_optional_text(
+            left_sup.map(|sup| sup.name.as_str()),
+            right_sup.map(|sup| sup.name.as_str()),
+        ),
+        "identifier" => {
+            compare_optional_text(left.identifier.as_deref(), right.identifier.as_deref())
+        }
+        "feature_rule" => {
+            compare_optional_text(left.feature_rule.as_deref(), right.feature_rule.as_deref())
+        }
+        "priority" => compare_optional(left.priority.as_ref(), right.priority.as_ref()),
+        "remark" => compare_optional_text(left.remark.as_deref(), right.remark.as_deref()),
+        "created_by" => left.created_by.cmp(&right.created_by),
+        "created_at" => left.created_at.cmp(&right.created_at),
+        "updated_by" => left.updated_by.cmp(&right.updated_by),
+        "updated_at" => left.updated_at.cmp(&right.updated_at),
+        _ => CmpOrdering::Equal,
+    }
+}
+
+/// 把源下标按比较器排序：升序直接比较，降序整体反转（空值随之前后移动）。
+///
+/// 形参 `len`：源行数；
+/// 形参 `order`：排序状态；
+/// 形参 `compare`：按源下标比较两行的函数。
+fn sorted_indices(
+    len: usize,
+    order: &SortOrder,
+    compare: impl Fn(usize, usize) -> CmpOrdering,
+) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..len).collect();
+    // Rust 的 slice 排序稳定，等值行保持源顺序，与 JavaFX 稳定排序一致。
+    indices.sort_by(|&left, &right| {
+        let ordering = compare(left, right);
+        if order.asc {
+            ordering
+        } else {
+            ordering.reverse()
+        }
+    });
+    indices
+}
+
+/// 计算规则子表的展示下标顺序：按列键排序，`None` 保持源顺序。
+///
+/// 形参 `rules`：规则集合；
+/// 形参 `order`：排序状态。
+fn sorted_rule_indices(rules: &[OcrLabelTplRule], order: Option<&SortOrder>) -> Vec<usize> {
+    match order {
+        Some(order) => sorted_indices(rules.len(), order, |left, right| {
+            compare_rule_column(&rules[left], &rules[right], &order.key)
+        }),
+        None => (0..rules.len()).collect(),
+    }
+}
+
+/// 计算关联供应商子表的展示下标顺序：按列键排序，`None` 保持源顺序。
+///
+/// 形参 `sups`：关联集合；
+/// 形参 `order`：排序状态。
+fn sorted_sup_indices(sups: &[OcrLabelTplSup], order: Option<&SortOrder>) -> Vec<usize> {
+    match order {
+        Some(order) => sorted_indices(sups.len(), order, |left, right| {
+            compare_sup_column(&sups[left], &sups[right], &order.key)
+        }),
+        None => (0..sups.len()).collect(),
+    }
+}
+
+/// 关联供应商子表表头三态：0 未选、1 部分选中、2 全选。
+///
+/// 形参 `row_count`：当前子表行数；
+/// 形参 `selected`：已勾选源下标集合。
+pub fn sup_select_all_state(row_count: usize, selected: &BTreeSet<usize>) -> i32 {
+    if row_count == 0 || selected.is_empty() {
+        0
+    } else if selected.len() == row_count {
+        2
+    } else {
+        1
+    }
+}
+
+/// 全选/清空关联供应商子表勾选。
+///
+/// 形参 `selected`：勾选下标集合；
+/// 形参 `row_count`：当前子表行数；
+/// 形参 `select`：true 全选、false 清空。
+pub fn toggle_all_sup_rows(selected: &mut BTreeSet<usize>, row_count: usize, select: bool) {
+    selected.clear();
+    if select {
+        selected.extend(0..row_count);
+    }
+}
+
 /// 详情表单草稿：与详情页输入控件一一对应，保存时转换为模板实体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetailDraft {
@@ -704,7 +956,7 @@ impl DetailDraft {
 pub enum ImageSource {
     /// 无可用参考图。
     None,
-    /// 尚未落盘的待选文件，界面显示文件名 Label。
+    /// 尚未落盘的待选文件，界面显示完整路径 Label。
     PendingFile(String),
     /// 已持久化且文件存在，界面显示完整路径 Hyperlink。
     PersistedLink(String),
@@ -724,15 +976,11 @@ pub fn has_image(pending: Option<&Path>, image_path: Option<&str>) -> bool {
 /// 形参 `pending`：待落盘的参考图路径；
 /// 形参 `image_path`：已持久化的参考图路径。
 ///
-/// 待选文件优先并取文件名；否则持久化路径非空白时返回完整路径链接（文件缺失时仍保留
-/// 链接供点击定位，对齐源 `showImagePath`），其余返回 `None`。
+/// 待选文件优先并返回完整路径（对齐源 `showImagePath` 的待选 Label 文案）；否则持久化
+/// 路径非空白时返回完整路径链接（文件缺失时仍保留链接供点击定位），其余返回 `None`。
 pub fn image_source(pending: Option<&Path>, image_path: Option<&str>) -> ImageSource {
     if let Some(path) = pending {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        return ImageSource::PendingFile(name);
+        return ImageSource::PendingFile(path.display().to_string());
     }
     match image_path {
         Some(path) if !java_is_blank(path) => ImageSource::PersistedLink(path.to_owned()),
@@ -839,7 +1087,9 @@ fn image_cell(path: Option<&str>) -> TableCell {
 /// 构建标签模板列表列定义（不含表格内置勾选列）。
 ///
 /// 列顺序为编码、名称、参考图、规则数、供应商数、启用、备注与四列审计；参考图与两个
-/// 计数列不可排序，其余列排序键与仓储白名单一致。
+/// 计数列不可排序，其余列排序键与仓储白名单一致。最小宽取源 `TableUtils` 像素值
+///（字符数 × 15 + 40；启用 90、审计人 110、时间 170），伸展权重取像素宽以复现源
+/// “按最小宽比例平铺”的自适应列宽。
 fn table_columns() -> Vec<TableColumn> {
     let column = |key: &str,
                   title: &str,
@@ -850,27 +1100,27 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: align.index(),
         kind: kind.index(),
         sortable,
     };
     vec![
-        column("code", "编码", 2, CellAlign::Left, CellKind::Text, true),
-        column("name", "名称", 4, CellAlign::Left, CellKind::Text, true),
+        column("code", "编码", 70, CellAlign::Left, CellKind::Text, true),
+        column("name", "名称", 100, CellAlign::Left, CellKind::Text, true),
         column(
             "image_path",
             "参考图",
-            6,
+            130,
             CellAlign::Left,
             CellKind::Link,
             false,
         ),
-        column("", "规则数", 3, CellAlign::Center, CellKind::Number, false),
+        column("", "规则数", 85, CellAlign::Center, CellKind::Number, false),
         column(
             "",
             "供应商数",
-            4,
+            100,
             CellAlign::Center,
             CellKind::Number,
             false,
@@ -878,16 +1128,16 @@ fn table_columns() -> Vec<TableColumn> {
         column(
             "enabled",
             "启用",
-            3,
+            90,
             CellAlign::Center,
             CellKind::Enabled,
             true,
         ),
-        column("remark", "备注", 2, CellAlign::Left, CellKind::Text, true),
+        column("remark", "备注", 70, CellAlign::Left, CellKind::Text, true),
         column(
             "created_by",
             "创建人",
-            3,
+            110,
             CellAlign::Center,
             CellKind::Text,
             true,
@@ -895,7 +1145,7 @@ fn table_columns() -> Vec<TableColumn> {
         column(
             "created_at",
             "创建时间",
-            3,
+            170,
             CellAlign::Center,
             CellKind::DateTime,
             true,
@@ -903,7 +1153,7 @@ fn table_columns() -> Vec<TableColumn> {
         column(
             "updated_by",
             "更新人",
-            3,
+            110,
             CellAlign::Center,
             CellKind::Text,
             true,
@@ -911,7 +1161,7 @@ fn table_columns() -> Vec<TableColumn> {
         column(
             "updated_at",
             "更新时间",
-            3,
+            170,
             CellAlign::Center,
             CellKind::DateTime,
             true,
@@ -958,38 +1208,91 @@ fn rows_from_items(items: &[OcrLabelTplListItem], table: &PagedTableState) -> Ve
 }
 
 /// 构建规则子表列定义：目标字段、识别提取规则、替换规则、二维码提取规则、启用、备注与审计。
+///
+/// 列键用于本地排序（源 TableView 列默认允许表头排序）；最小宽取源像素值，伸展权重
+/// 取像素宽，复现源按最小宽比例平铺的列宽策略。
 fn rule_columns() -> Vec<TableColumn> {
-    let column = |title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
-        key: "".into(),
-        title: title.into(),
-        min_width,
-        stretch: 1,
-        align: align.index(),
-        kind: kind.index(),
-        sortable: false,
-    };
+    let column =
+        |key: &str, title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
+            key: key.into(),
+            title: title.into(),
+            min_width,
+            stretch: min_width,
+            align: align.index(),
+            kind: kind.index(),
+            sortable: true,
+        };
     vec![
-        column("目标字段", 12, CellAlign::Left, CellKind::Text),
-        column("识别提取规则", 8, CellAlign::Left, CellKind::Text),
-        column("替换规则", 6, CellAlign::Left, CellKind::Text),
-        column("二维码提取规则", 7, CellAlign::Left, CellKind::Text),
-        column("启用", 3, CellAlign::Center, CellKind::Enabled),
-        column("备注", 2, CellAlign::Left, CellKind::Text),
-        column("创建人", 3, CellAlign::Center, CellKind::Text),
-        column("创建时间", 3, CellAlign::Center, CellKind::DateTime),
-        column("更新人", 3, CellAlign::Center, CellKind::Text),
-        column("更新时间", 3, CellAlign::Center, CellKind::DateTime),
+        column(
+            "target_field",
+            "目标字段",
+            220,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column(
+            "ocr_expression",
+            "识别提取规则",
+            160,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column(
+            "escape_expression",
+            "替换规则",
+            130,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column(
+            "qrcode_expression",
+            "二维码提取规则",
+            145,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column("enabled", "启用", 90, CellAlign::Center, CellKind::Enabled),
+        column("remark", "备注", 70, CellAlign::Left, CellKind::Text),
+        column(
+            "created_by",
+            "创建人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
+        column(
+            "created_at",
+            "创建时间",
+            170,
+            CellAlign::Center,
+            CellKind::DateTime,
+        ),
+        column(
+            "updated_by",
+            "更新人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
+        column(
+            "updated_at",
+            "更新时间",
+            170,
+            CellAlign::Center,
+            CellKind::DateTime,
+        ),
     ]
 }
 
-/// 把规则集合转换为子表行模型（行编号取下标，兼容未持久化规则主键为 0）。
+/// 把规则集合转换为子表行模型（行编号取源下标，兼容未持久化规则主键为 0）。
 ///
-/// 形参 `rules`：规则集合。
-fn rule_rows(rules: &[OcrLabelTplRule]) -> Vec<TableRow> {
-    rules
-        .iter()
-        .enumerate()
-        .map(|(index, rule)| {
+/// 形参 `rules`：规则集合；
+/// 形参 `order`：展示排序状态；行编号始终指向源集合下标，双击/闪烁定位不受排序影响。
+fn rule_rows(rules: &[OcrLabelTplRule], order: Option<&SortOrder>) -> Vec<TableRow> {
+    sorted_rule_indices(rules, order)
+        .into_iter()
+        .map(|index| {
+            let rule = &rules[index];
             let cells = vec![
                 table_cell(rule.target_field.clone(), CellKind::Text),
                 table_cell(
@@ -1021,48 +1324,100 @@ fn rule_rows(rules: &[OcrLabelTplRule]) -> Vec<TableRow> {
 }
 
 /// 构建关联供应商子表列定义：勾选、编码、名称、标识字段、特征规则、优先级、备注与审计。
+///
+/// 勾选列固定 40px 不参与平铺；其余列键用于本地排序，最小宽取源像素值、伸展权重取
+/// 像素宽（与规则子表一致）。
 fn sup_columns() -> Vec<TableColumn> {
-    let column = |title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
-        key: "".into(),
-        title: title.into(),
-        min_width,
-        stretch: 1,
-        align: align.index(),
-        kind: kind.index(),
-        sortable: false,
-    };
+    let column =
+        |key: &str, title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
+            key: key.into(),
+            title: title.into(),
+            min_width,
+            stretch: min_width,
+            align: align.index(),
+            kind: kind.index(),
+            sortable: true,
+        };
     vec![
         // 勾选列为子表固定的复选框列，不参与剩余宽度平铺。
         TableColumn {
             key: "".into(),
             title: "勾选".into(),
-            min_width: 2,
+            min_width: 40,
             stretch: 0,
             align: CellAlign::Center.index(),
             kind: CellKind::Text.index(),
             sortable: false,
         },
-        column("编码", 3, CellAlign::Left, CellKind::Text),
-        column("名称", 5, CellAlign::Left, CellKind::Text),
-        column("标识字段", 4, CellAlign::Left, CellKind::Text),
-        column("特征规则", 5, CellAlign::Left, CellKind::Text),
-        column("优先级", 2, CellAlign::Center, CellKind::Number),
-        column("备注", 2, CellAlign::Left, CellKind::Text),
-        column("创建人", 3, CellAlign::Center, CellKind::Text),
-        column("创建时间", 3, CellAlign::Center, CellKind::DateTime),
-        column("更新人", 3, CellAlign::Center, CellKind::Text),
-        column("更新时间", 3, CellAlign::Center, CellKind::DateTime),
+        column("code", "编码", 85, CellAlign::Left, CellKind::Text),
+        column("name", "名称", 115, CellAlign::Left, CellKind::Text),
+        column(
+            "identifier",
+            "标识字段",
+            100,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column(
+            "feature_rule",
+            "特征规则",
+            115,
+            CellAlign::Left,
+            CellKind::Text,
+        ),
+        column(
+            "priority",
+            "优先级",
+            70,
+            CellAlign::Center,
+            CellKind::Number,
+        ),
+        column("remark", "备注", 70, CellAlign::Left, CellKind::Text),
+        column(
+            "created_by",
+            "创建人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
+        column(
+            "created_at",
+            "创建时间",
+            170,
+            CellAlign::Center,
+            CellKind::DateTime,
+        ),
+        column(
+            "updated_by",
+            "更新人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
+        column(
+            "updated_at",
+            "更新时间",
+            170,
+            CellAlign::Center,
+            CellKind::DateTime,
+        ),
     ]
 }
 
-/// 把关联供应商集合与勾选下标转换为子表行模型（行编号取下标，兼容未持久化关联主键为 0）。
+/// 把关联供应商集合与勾选下标转换为子表行模型（行编号取源下标，兼容未持久化关联主键为 0）。
 ///
 /// 形参 `sups`：模板-供应商关联集合；
-/// 形参 `selected_indices`：已勾选行的下标集合。
-fn sup_rows(sups: &[OcrLabelTplSup], selected_indices: &BTreeSet<usize>) -> Vec<TableRow> {
-    sups.iter()
-        .enumerate()
-        .map(|(index, link)| {
+/// 形参 `selected_indices`：已勾选行的源下标集合；
+/// 形参 `order`：展示排序状态；行编号始终指向源集合下标。
+fn sup_rows(
+    sups: &[OcrLabelTplSup],
+    selected_indices: &BTreeSet<usize>,
+    order: Option<&SortOrder>,
+) -> Vec<TableRow> {
+    sorted_sup_indices(sups, order)
+        .into_iter()
+        .map(|index| {
+            let link = &sups[index];
             let (code, name) = match link.sup.as_ref() {
                 Some(sup) => (sup.code.clone(), sup.name.clone()),
                 None => (String::new(), String::new()),
@@ -1109,6 +1464,10 @@ struct DetailSession {
     draft: DetailDraft,
     /// 关联供应商子表已勾选行下标集合（按行下标标识，兼容未持久化行）。
     selected_sups: BTreeSet<usize>,
+    /// 规则子表展示排序；`None` 保持源顺序。
+    rule_sort: Option<SortOrder>,
+    /// 关联供应商子表展示排序；`None` 保持源顺序。
+    sup_sort: Option<SortOrder>,
     /// 是否有保存任务在途。
     saving: bool,
     /// 是否有详情删除任务在途。
@@ -1168,6 +1527,8 @@ pub struct LabelTplPage {
     detail: RefCell<Option<DetailSession>>,
     /// 当前关联供应商弹窗会话；未打开时为 `None`。
     sup_session: RefCell<Option<SupRelSession>>,
+    /// 详情折叠卡片与字段帮助 Popover 状态。
+    detail_state: Cell<LabelTplDetailState>,
     /// 是否已在本次页面实例内触发过首次加载。
     loaded: Cell<bool>,
     /// 列表查询请求令牌，用于丢弃乱序或跨实例的旧结果。
@@ -1320,6 +1681,8 @@ impl LabelTplPage {
             source,
             draft,
             selected_sups: BTreeSet::new(),
+            rule_sort: None,
+            sup_sort: None,
             saving: false,
             deleting: false,
         });
@@ -1364,6 +1727,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
         items: RefCell::new(Vec::new()),
         detail: RefCell::new(None),
         sup_session: RefCell::new(None),
+        detail_state: Cell::new(LabelTplDetailState::new()),
         loaded: Cell::new(false),
         load_token: Cell::new(0),
         row_action_pending: Cell::new(false),
@@ -1450,6 +1814,8 @@ fn view_session_after_save(reloaded: OcrLabelTpl, system_sanitize: bool) -> Deta
         source: Some(reloaded),
         draft,
         selected_sups: BTreeSet::new(),
+        rule_sort: None,
+        sup_sort: None,
         saving: false,
         deleting: false,
     }
@@ -1864,6 +2230,8 @@ fn apply_detail_mode(
             source,
             draft,
             selected_sups: BTreeSet::new(),
+            rule_sort: None,
+            sup_sort: None,
             saving: false,
             deleting: false,
         });
@@ -2479,6 +2847,10 @@ pub(crate) fn rulegen_apply_plan(
     };
     let _ = with_tpl_page(controller, |page: &LabelTplPage| {
         if let Some(window) = controller.window.upgrade() {
+            // 回填定位使用源下标：复位排序，保证滚动/闪烁/选中行与展示下标一致。
+            if let Some(session) = page.detail.borrow_mut().as_mut() {
+                session.rule_sort = None;
+            }
             render_detail(controller, page, &window);
             let global = window.global::<LabelTplPageState>();
             global.set_tab_index(0);
@@ -2700,7 +3072,22 @@ fn sync_sup_table_global(window: &AppWindow, session: &DetailSession) {
     global.set_sup_rows(ModelRc::new(VecModel::from(sup_rows(
         &session.draft.sups,
         &session.selected_sups,
+        session.sup_sort.as_ref(),
     ))));
+    global.set_sup_select_all_state(sup_select_all_state(
+        session.draft.sups.len(),
+        &session.selected_sups,
+    ));
+    match session.sup_sort.as_ref() {
+        Some(sort) => {
+            global.set_sup_sort_key(sort.key.clone().into());
+            global.set_sup_sort_asc(sort.asc);
+        }
+        None => {
+            global.set_sup_sort_key("".into());
+            global.set_sup_sort_asc(true);
+        }
+    }
     global.set_sup_link_enabled(!view_mode && !busy);
     global.set_sup_unlink_enabled(!view_mode && !busy && !session.selected_sups.is_empty());
     global.set_dirty(session.draft.dirty);
@@ -2742,7 +3129,27 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     global.set_audit_updated_at(audit[3].1.clone().into());
     global.set_dirty(draft.dirty);
     global.set_rule_columns(ModelRc::new(VecModel::from(rule_columns())));
-    global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(&draft.rules))));
+    global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(
+        &draft.rules,
+        session.rule_sort.as_ref(),
+    ))));
+    match session.rule_sort.as_ref() {
+        Some(sort) => {
+            global.set_rule_sort_key(sort.key.clone().into());
+            global.set_rule_sort_asc(sort.asc);
+        }
+        None => {
+            global.set_rule_sort_key("".into());
+            global.set_rule_sort_asc(true);
+        }
+    }
+    // 折叠/帮助状态由页面实例持有：详情重建（保存/模式切换）保持用户当前展开状态。
+    let detail_state = page.detail_state.get();
+    global.set_basic_card_expanded(detail_state.card_expanded(0));
+    global.set_image_card_expanded(detail_state.card_expanded(1));
+    global.set_help_match_open(detail_state.help_open(0));
+    global.set_help_qrcode_open(detail_state.help_open(1));
+    global.set_help_sanitize_open(detail_state.help_open(2));
     global.set_rule_empty_text(RULE_EMPTY_TEXT.into());
     // 详情重建时复位上一会话的回填滚动/闪烁目标，避免旧行号在新模板上重放。
     global.set_rule_flash_row(-1);
@@ -3275,6 +3682,154 @@ fn sup_row_toggled(controller: &Rc<StartupController>, row_id: i32) {
     });
 }
 
+/// 详情卡片折叠回调：更新页面持有的展开状态并回写全局（两向绑定已同步）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `index`：卡片下标（0 基本信息、1 参考图）；
+/// 形参 `expanded`：新展开状态。
+fn set_detail_card(controller: &Rc<StartupController>, index: usize, expanded: bool) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut state = page.detail_state.get();
+        state.set_card(index, expanded);
+        page.detail_state.set(state);
+    });
+    let global = window.global::<LabelTplPageState>();
+    if index == 0 {
+        global.set_basic_card_expanded(expanded);
+    } else if index == 1 {
+        global.set_image_card_expanded(expanded);
+    }
+}
+
+/// 字段帮助 Popover 开关回调：独立切换指定帮助并回写全局。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `index`：帮助下标（0 识别匹配规则、1 二维码匹配规则、2 净化码内容）。
+fn toggle_detail_help(controller: &Rc<StartupController>, index: usize) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut state = page.detail_state.get();
+        state.toggle_help(index);
+        page.detail_state.set(state);
+    });
+    let open = with_tpl_page(controller, |page: &LabelTplPage| {
+        page.detail_state.get().help_open(index)
+    })
+    .unwrap_or(false);
+    let global = window.global::<LabelTplPageState>();
+    match index {
+        0 => global.set_help_match_open(open),
+        1 => global.set_help_qrcode_open(open),
+        2 => global.set_help_sanitize_open(open),
+        _ => {}
+    }
+}
+
+/// 字段帮助 Popover 关闭回调（外部点击/Esc）：清除指定帮助开关。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `index`：帮助下标；
+/// 形参 `open`：目标开关状态（固定为 false）。
+fn set_detail_help(controller: &Rc<StartupController>, index: usize, open: bool) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut state = page.detail_state.get();
+        state.set_help(index, open);
+        page.detail_state.set(state);
+    });
+    let global = window.global::<LabelTplPageState>();
+    match index {
+        0 => global.set_help_match_open(open),
+        1 => global.set_help_qrcode_open(open),
+        2 => global.set_help_sanitize_open(open),
+        _ => {}
+    }
+}
+
+/// 规则子表列头排序：同列切换升降序，不同列从升序开始，并按新顺序重建行模型。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `key`：列稳定键。
+fn request_rule_sort(controller: &Rc<StartupController>, key: &str) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let Some(session) = detail.as_mut() else {
+            return;
+        };
+        let asc = match session.rule_sort.as_ref() {
+            Some(sort) if sort.key == key => !sort.asc,
+            _ => true,
+        };
+        session.rule_sort = Some(SortOrder {
+            key: key.to_owned(),
+            asc,
+        });
+        let global = window.global::<LabelTplPageState>();
+        global.set_rule_sort_key(key.into());
+        global.set_rule_sort_asc(asc);
+        global.set_rule_rows(ModelRc::new(VecModel::from(rule_rows(
+            &session.draft.rules,
+            session.rule_sort.as_ref(),
+        ))));
+    });
+}
+
+/// 关联供应商子表列头排序：同列切换升降序，不同列从升序开始，并按新顺序重建行模型。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `key`：列稳定键。
+fn request_sup_sort(controller: &Rc<StartupController>, key: &str) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let Some(session) = detail.as_mut() else {
+            return;
+        };
+        let asc = match session.sup_sort.as_ref() {
+            Some(sort) if sort.key == key => !sort.asc,
+            _ => true,
+        };
+        session.sup_sort = Some(SortOrder {
+            key: key.to_owned(),
+            asc,
+        });
+        sync_sup_table_global(&window, session);
+    });
+}
+
+/// 关联供应商子表表头全选/清空：仅非查看态且空闲时生效。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `select`：true 全选当前全部关联、false 清空勾选。
+fn sup_select_all(controller: &Rc<StartupController>, select: bool) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+        let mut detail = page.detail.borrow_mut();
+        let Some(session) = detail.as_mut() else {
+            return;
+        };
+        if !can_toggle_sup_row(session.mode, session.saving) {
+            return;
+        }
+        toggle_all_sup_rows(&mut session.selected_sups, session.draft.sups.len(), select);
+        sync_sup_table_global(&window, session);
+    });
+}
+
 /// 点击「取消关联」：弹确认框，确认后按选中下标从内存移除关联并置脏。
 ///
 /// 形参 `controller`：启动流控制器。
@@ -3555,6 +4110,49 @@ pub fn bind(controller: &Rc<StartupController>) {
 
     {
         let controller = Rc::clone(controller);
+        page.on_basic_card_toggled(move |expanded| set_detail_card(&controller, 0, expanded));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_image_card_toggled(move |expanded| set_detail_card(&controller, 1, expanded));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_help_toggled(move |index| {
+            if let Ok(index) = usize::try_from(index) {
+                toggle_detail_help(&controller, index);
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_help_dismissed(move |index| {
+            if let Ok(index) = usize::try_from(index) {
+                set_detail_help(&controller, index, false);
+            }
+        });
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_rule_sort_requested(move |key| request_rule_sort(&controller, &key));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_sort_requested(move |key| request_sup_sort(&controller, &key));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        page.on_sup_select_all(move |select| sup_select_all(&controller, select));
+    }
+
+    {
+        let controller = Rc::clone(controller);
         page.on_rule_row_activated(move |row_id| rule_row_activated(&controller, row_id));
     }
 
@@ -3725,6 +4323,16 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_sup_empty_text(SUP_EMPTY_TEXT.into());
     page.set_sup_link_enabled(false);
     page.set_sup_unlink_enabled(false);
+    page.set_rule_sort_key("".into());
+    page.set_rule_sort_asc(true);
+    page.set_sup_sort_key("".into());
+    page.set_sup_sort_asc(true);
+    page.set_sup_select_all_state(0);
+    page.set_basic_card_expanded(true);
+    page.set_image_card_expanded(true);
+    page.set_help_match_open(false);
+    page.set_help_qrcode_open(false);
+    page.set_help_sanitize_open(false);
     page.set_rule_flash_row(-1);
     page.set_rule_flash_seq(0);
     page.set_rule_scroll_row(-1);
@@ -3738,6 +4346,7 @@ pub fn reset_page_globals(window: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::rc::Weak;
@@ -3746,15 +4355,18 @@ mod tests {
     use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
 
     use super::{
-        DetailDraft, DetailMode, ImageSource, LabelTplPage, RULEGEN_NO_IMAGE_WARNING,
-        RuleGenAction, SupRelDialogMode, TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX,
-        TPL_IMAGE_PREVIEW_ERROR_PREFIX, TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX,
-        TPL_SAVED_TOAST, ToolbarState, apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image,
-        complete_row_action, detail_delete_confirm, has_image, image_source, is_tpl_page,
-        leave_confirm, list_delete_confirm, mark_save_failed, missing_image_warning,
-        remove_linked_sups, revert_confirm, rule_view_dialog_title, rulegen_action, select_image,
-        sup_link_candidates, sup_link_dialog_title, sup_rel_form_state, sup_rel_validate,
-        sup_unlink_confirm, toolbar_state, validate_basic, view_session_after_save,
+        DetailDraft, DetailMode, ImageSource, LabelTplDetailState, LabelTplPage,
+        RULEGEN_NO_IMAGE_WARNING, RuleGenAction, SortOrder, SupRelDialogMode, TPL_DELETED_TOAST,
+        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
+        TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
+        apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image, complete_row_action,
+        detail_delete_confirm, has_image, image_source, is_tpl_page, leave_confirm,
+        list_delete_confirm, mark_save_failed, missing_image_warning, remove_linked_sups,
+        revert_confirm, rule_columns, rule_view_dialog_title, rulegen_action, select_image,
+        sorted_rule_indices, sorted_sup_indices, sup_columns, sup_link_candidates,
+        sup_link_dialog_title, sup_rel_form_state, sup_rel_validate, sup_select_all_state,
+        sup_unlink_confirm, table_columns, toggle_all_sup_rows, toolbar_state, validate_basic,
+        view_session_after_save,
     };
     use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
@@ -3772,6 +4384,7 @@ mod tests {
             items: RefCell::new(Vec::new()),
             detail: RefCell::new(None),
             sup_session: RefCell::new(None),
+            detail_state: Cell::new(LabelTplDetailState::new()),
             loaded: Cell::new(false),
             load_token: Cell::new(0),
             row_action_pending: Cell::new(false),
@@ -4288,7 +4901,7 @@ mod tests {
         assert!(has_image(Some(&missing), None));
         assert_eq!(
             image_source(Some(&source), Some(&missing_str)),
-            ImageSource::PendingFile("source.png".to_owned())
+            ImageSource::PendingFile(source_str.clone())
         );
         assert_eq!(
             missing_image_warning(Some(&source), Some(&missing_str)),
@@ -4328,7 +4941,7 @@ mod tests {
         assert_eq!(draft.pending_image.as_deref(), Some(source.as_path()));
         assert_eq!(
             image_source(draft.pending_image.as_deref(), draft.image_path.as_deref()),
-            ImageSource::PendingFile("source.png".to_owned())
+            ImageSource::PendingFile(source_str.clone())
         );
         assert!(has_image(
             draft.pending_image.as_deref(),
@@ -4647,5 +5260,242 @@ mod tests {
             assert!(can_toggle_sup_row(mode, false));
             assert!(!can_toggle_sup_row(mode, true));
         }
+    }
+
+    #[test]
+    fn should_build_label_tpl_list_columns_with_pixel_min_widths() {
+        let columns = table_columns();
+        let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
+        // 源 TableUtils：字符数 × 15 + 40；启用 90、审计人 110、时间 170。
+        assert_eq!(
+            widths,
+            vec![70, 100, 130, 85, 100, 90, 70, 110, 170, 110, 170]
+        );
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+        assert!(!columns[2].sortable, "参考图列不可排序");
+        assert!(!columns[3].sortable, "规则数列不可排序");
+        assert!(!columns[4].sortable, "供应商数列不可排序");
+        assert_eq!(
+            columns
+                .iter()
+                .filter(|column| column.sortable)
+                .map(|column| column.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "code",
+                "name",
+                "enabled",
+                "remark",
+                "created_by",
+                "created_at",
+                "updated_by",
+                "updated_at"
+            ]
+        );
+    }
+
+    #[test]
+    fn should_build_rule_columns_with_pixel_min_widths_and_sort_keys() {
+        let columns = rule_columns();
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.min_width)
+                .collect::<Vec<_>>(),
+            vec![220, 160, 130, 145, 90, 70, 110, 170, 110, 170]
+        );
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "target_field",
+                "ocr_expression",
+                "escape_expression",
+                "qrcode_expression",
+                "enabled",
+                "remark",
+                "created_by",
+                "created_at",
+                "updated_by",
+                "updated_at"
+            ]
+        );
+        // 源 TableView 列默认可排序（本地排序）。
+        assert!(columns.iter().all(|column| column.sortable));
+    }
+
+    #[test]
+    fn should_build_sup_columns_with_pixel_min_widths_and_fixed_checkbox() {
+        let columns = sup_columns();
+        assert_eq!(columns[0].min_width, 40);
+        assert_eq!(columns[0].stretch, 0);
+        assert!(!columns[0].sortable);
+        assert_eq!(
+            columns[1..]
+                .iter()
+                .map(|column| column.min_width)
+                .collect::<Vec<_>>(),
+            vec![85, 115, 100, 115, 70, 70, 110, 170, 110, 170]
+        );
+        assert!(
+            columns[1..]
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+        assert!(columns[1..].iter().all(|column| column.sortable));
+        assert_eq!(
+            columns[1..]
+                .iter()
+                .map(|column| column.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "code",
+                "name",
+                "identifier",
+                "feature_rule",
+                "priority",
+                "remark",
+                "created_by",
+                "created_at",
+                "updated_by",
+                "updated_at"
+            ]
+        );
+    }
+
+    #[test]
+    fn should_toggle_detail_cards_and_help_entries_independently() {
+        let mut state = LabelTplDetailState::default();
+        assert!(state.card_expanded(0));
+        assert!(state.card_expanded(1));
+        state.toggle_card(0);
+        assert!(!state.card_expanded(0));
+        assert!(state.card_expanded(1));
+        state.toggle_card(0);
+        assert!(state.card_expanded(0));
+
+        assert!(!state.help_open(0));
+        assert!(!state.help_open(1));
+        assert!(!state.help_open(2));
+        state.toggle_help(1);
+        assert!(!state.help_open(0));
+        assert!(state.help_open(1));
+        assert!(!state.help_open(2));
+        state.set_help(2, true);
+        assert!(state.help_open(1));
+        assert!(state.help_open(2));
+        state.set_help(1, false);
+        assert!(!state.help_open(1));
+        // 越界下标不改变任何状态。
+        state.toggle_card(9);
+        state.toggle_help(9);
+        assert!(state.card_expanded(0));
+        assert!(state.card_expanded(1));
+    }
+
+    #[test]
+    fn should_sort_rule_indices_by_target_field_both_directions() {
+        let mut rules = sample_template().rules;
+        rules[0].target_field = "zeta".to_owned();
+        let mut second = rules[0].clone();
+        second.id = 12;
+        second.target_field = "alpha".to_owned();
+        rules.push(second);
+
+        let asc = sorted_rule_indices(
+            &rules,
+            Some(&SortOrder {
+                key: "target_field".to_owned(),
+                asc: true,
+            }),
+        );
+        assert_eq!(asc, vec![1, 0]);
+        let desc = sorted_rule_indices(
+            &rules,
+            Some(&SortOrder {
+                key: "target_field".to_owned(),
+                asc: false,
+            }),
+        );
+        assert_eq!(desc, vec![0, 1]);
+        assert_eq!(sorted_rule_indices(&rules, None), vec![0, 1]);
+    }
+
+    #[test]
+    fn should_sort_sup_indices_by_priority_with_nulls_first_ascending() {
+        let mut sups = vec![sample_link(1, 5), sample_link(2, 6), sample_link(3, 7)];
+        sups[0].priority = Some(2);
+        sups[1].priority = None;
+        sups[2].priority = Some(1);
+
+        let asc = sorted_sup_indices(
+            &sups,
+            Some(&SortOrder {
+                key: "priority".to_owned(),
+                asc: true,
+            }),
+        );
+        // 对齐 JavaFX 默认比较器：空值升序在前、降序在后。
+        assert_eq!(asc, vec![1, 2, 0]);
+        let desc = sorted_sup_indices(
+            &sups,
+            Some(&SortOrder {
+                key: "priority".to_owned(),
+                asc: false,
+            }),
+        );
+        assert_eq!(desc, vec![0, 2, 1]);
+    }
+
+    #[test]
+    fn should_compute_sup_select_all_tri_state_and_toggle_rows() {
+        let empty = BTreeSet::new();
+        assert_eq!(sup_select_all_state(0, &empty), 0);
+        assert_eq!(sup_select_all_state(3, &empty), 0);
+        let mut partial = BTreeSet::from([1]);
+        assert_eq!(sup_select_all_state(3, &partial), 1);
+        partial.extend([0, 2]);
+        assert_eq!(sup_select_all_state(3, &partial), 2);
+
+        let mut selected = BTreeSet::from([1]);
+        toggle_all_sup_rows(&mut selected, 3, true);
+        assert_eq!(selected, BTreeSet::from([0, 1, 2]));
+        toggle_all_sup_rows(&mut selected, 3, false);
+        assert!(selected.is_empty());
+        let mut stale = BTreeSet::from([9]);
+        toggle_all_sup_rows(&mut stale, 2, true);
+        assert_eq!(stale, BTreeSet::from([0, 1]));
+    }
+
+    #[test]
+    fn should_keep_label_tpl_detail_and_subtable_layout_contract() {
+        let source = include_str!("../../ui/pages/label_tpl.slint");
+        // 两张详情卡可折叠并带帮助入口；SubTable 消费像素下限与伸展权重。
+        assert_eq!(source.matches("collapsible: true").count(), 2);
+        assert!(source.contains("help_circle"));
+        assert!(source.contains("PopupWindow"));
+        assert!(
+            source.contains(
+                "horizontal-stretch: col-index == root.checkbox-column ? 0 : col.stretch"
+            )
+        );
+        assert!(
+            !source.contains(
+                "horizontal-stretch: col-index == root.checkbox-column ? 0 : col.min-width"
+            )
+        );
+        assert!(source.contains("select-all-state"));
+        assert!(source.contains("sort-requested"));
     }
 }

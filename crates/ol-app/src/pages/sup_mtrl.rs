@@ -162,6 +162,33 @@ pub fn validate_selected_supplier(
     }
 }
 
+/// 供应商物料表单字段级错误：与必填字段一一对应，供 FormRow 就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupMtrlFieldErrors {
+    /// 供应商字段错误。
+    pub sup: String,
+    /// 供应商物料编码字段错误。
+    pub sup_mtrl_code: String,
+    /// 物料编码字段错误。
+    pub mtrl_code: String,
+}
+
+/// 把校验错误列表映射为字段级错误（未知错误仅保留在汇总列表中）。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn field_errors(errors: &[String]) -> SupMtrlFieldErrors {
+    let mut fields = SupMtrlFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            "请选择供应商" => fields.sup = error.clone(),
+            "供应商物料编码不能为空" => fields.sup_mtrl_code = error.clone(),
+            "物料编码不能为空" => fields.mtrl_code = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
 /// 按编辑器文本在全部供应商候选中按编码精确匹配（对齐源 `StringConverter.fromString`）。
 ///
 /// 形参 `candidates`：全部供应商候选（来自 `find_all`）；
@@ -354,30 +381,31 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: CellAlign::Left.index(),
         kind: CellKind::Text.index(),
         sortable: true,
     };
-    let audit_column = |key: &str, title: &str, kind: CellKind| TableColumn {
+    let audit_column = |key: &str, title: &str, min_width: i32, kind: CellKind| TableColumn {
         key: key.into(),
         title: title.into(),
-        min_width: 3,
-        stretch: 1,
+        min_width,
+        stretch: min_width,
         align: CellAlign::Center.index(),
         kind: kind.index(),
         sortable: true,
     };
+    // 最小宽取源 TableUtils 像素值（字符数 × 15 + 40；审计人 110、时间 170）。
     vec![
-        text_column("sup.code", "供应商编码", 8),
-        text_column("sup.name", "供应商名称", 12),
-        text_column("sup_mtrl_code", "供应商物料编码", 10),
-        text_column("mtrl_code", "物料编码", 8),
-        text_column("remark", "备注", 2),
-        audit_column("created_by", "创建人", CellKind::Text),
-        audit_column("created_at", "创建时间", CellKind::DateTime),
-        audit_column("updated_by", "更新人", CellKind::Text),
-        audit_column("updated_at", "更新时间", CellKind::DateTime),
+        text_column("sup.code", "供应商编码", 160),
+        text_column("sup.name", "供应商名称", 220),
+        text_column("sup_mtrl_code", "供应商物料编码", 190),
+        text_column("mtrl_code", "物料编码", 160),
+        text_column("remark", "备注", 70),
+        audit_column("created_by", "创建人", 110, CellKind::Text),
+        audit_column("created_at", "创建时间", 170, CellKind::DateTime),
+        audit_column("updated_by", "更新人", 110, CellKind::Text),
+        audit_column("updated_at", "更新时间", 170, CellKind::DateTime),
     ]
 }
 
@@ -597,9 +625,9 @@ impl SupMtrlPage {
             return;
         }
         self.apply_sup_filter(window, query);
-        window
-            .global::<SupMtrlFormState>()
-            .set_errors(empty_errors());
+        let global = window.global::<SupMtrlFormState>();
+        global.set_sup_error("".into());
+        global.set_errors(empty_errors());
     }
 
     /// 处理供应商下拉选中：按过滤列表下标回查供应商并回填草稿与编辑器编码。
@@ -649,6 +677,7 @@ impl SupMtrlPage {
         global.set_sup_editor_text(selected_code.into());
         global.set_sup_query("".into());
         global.set_sup_items(combo_items_model(all));
+        global.set_sup_error("".into());
         global.set_errors(empty_errors());
     }
 
@@ -732,6 +761,9 @@ impl SupMtrlPage {
         global.set_remark(draft.remark.clone().into());
         global.set_view_mode(mode == FormMode::View);
         global.set_edit_allowed(true);
+        global.set_sup_error("".into());
+        global.set_sup_mtrl_code_error("".into());
+        global.set_mtrl_code_error("".into());
         global.set_errors(empty_errors());
         match source.as_ref() {
             Some(source) => {
@@ -787,13 +819,23 @@ impl SupMtrlPage {
         );
 
         if let Err(errors) = validate(&session.draft) {
+            let fields = field_errors(&errors);
+            global.set_sup_error(fields.sup.into());
+            global.set_sup_mtrl_code_error(fields.sup_mtrl_code.into());
+            global.set_mtrl_code_error(fields.mtrl_code.into());
             global.set_errors(errors_model(errors));
             return Some(SubmitCheck::InvalidForm);
         }
         if validate_selected_supplier(selected_item.as_ref(), &editor_text).is_err() {
+            global.set_sup_error(SELECT_SUPPLIER_WARNING.into());
+            global.set_sup_mtrl_code_error("".into());
+            global.set_mtrl_code_error("".into());
             global.set_errors(empty_errors());
             return Some(SubmitCheck::SelectionWarning);
         }
+        global.set_sup_error("".into());
+        global.set_sup_mtrl_code_error("".into());
+        global.set_mtrl_code_error("".into());
         global.set_errors(empty_errors());
         self.submitting.set(true);
         let token = session.token;
@@ -1047,6 +1089,11 @@ pub fn bind(controller: &Rc<StartupController>) {
         form_global.on_sup_mtrl_code_changed(move |text| {
             let text = text.to_string();
             update_draft(&controller, move |draft| draft.sup_mtrl_code = text);
+            if let Some(window) = controller.window.upgrade() {
+                window
+                    .global::<SupMtrlFormState>()
+                    .set_sup_mtrl_code_error("".into());
+            }
         });
     }
 
@@ -1055,6 +1102,11 @@ pub fn bind(controller: &Rc<StartupController>) {
         form_global.on_mtrl_code_changed(move |text| {
             let text = text.to_string();
             update_draft(&controller, move |draft| draft.mtrl_code = text);
+            if let Some(window) = controller.window.upgrade() {
+                window
+                    .global::<SupMtrlFormState>()
+                    .set_mtrl_code_error("".into());
+            }
         });
     }
 
@@ -1106,6 +1158,9 @@ fn reset_form_state(window: &AppWindow) {
     form.set_remark("".into());
     form.set_view_mode(false);
     form.set_edit_allowed(true);
+    form.set_sup_error("".into());
+    form.set_sup_mtrl_code_error("".into());
+    form.set_mtrl_code_error("".into());
     form.set_errors(empty_errors());
     form.set_audit_created_by("".into());
     form.set_audit_created_at("".into());
@@ -1723,10 +1778,11 @@ mod tests {
 
     use super::{
         FormMode, SUP_MTRL_SAVED_TOAST, SUP_MTRL_TEMPLATE_FILE_NAME, SUP_MTRL_TEMPLATE_SAVED_TOAST,
-        SupMtrlForm, delete_confirm, dialog_title, filter_sup_items, form_for, import_confirm,
-        import_result_dialog, import_success_text, resolve_submit_supplier_item,
-        resolve_supplier_by_exact_code, rows_from_items, sup_mtrl_deleted_toast, table_columns,
-        table_row, template_failed_dialog, to_entity, validate, validate_selected_supplier,
+        SupMtrlFieldErrors, SupMtrlForm, delete_confirm, dialog_title, field_errors,
+        filter_sup_items, form_for, import_confirm, import_result_dialog, import_success_text,
+        resolve_submit_supplier_item, resolve_supplier_by_exact_code, rows_from_items,
+        sup_mtrl_deleted_toast, table_columns, table_row, template_failed_dialog, to_entity,
+        validate, validate_selected_supplier,
     };
     use crate::combo::{ComboItem, sup_combo_item};
     use crate::dialog::{MessageSpec, MessageVariant};
@@ -2215,5 +2271,56 @@ mod tests {
             validate_selected_supplier(none.as_ref(), "sup-1"),
             Err("请从下拉选择供应商")
         );
+    }
+
+    #[test]
+    fn should_build_supplier_material_columns_with_pixel_min_widths() {
+        let columns = table_columns();
+        assert_eq!(
+            columns
+                .iter()
+                .map(|column| column.min_width)
+                .collect::<Vec<_>>(),
+            vec![160, 220, 190, 160, 70, 110, 170, 110, 170]
+        );
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+    }
+
+    #[test]
+    fn should_map_supplier_material_errors_to_fields() {
+        let errors = vec![
+            "请选择供应商".to_owned(),
+            "供应商物料编码不能为空".to_owned(),
+            "物料编码不能为空".to_owned(),
+        ];
+        assert_eq!(
+            field_errors(&errors),
+            SupMtrlFieldErrors {
+                sup: "请选择供应商".to_owned(),
+                sup_mtrl_code: "供应商物料编码不能为空".to_owned(),
+                mtrl_code: "物料编码不能为空".to_owned(),
+            }
+        );
+        assert_eq!(
+            field_errors(&["其他错误".to_owned()]),
+            SupMtrlFieldErrors::default()
+        );
+    }
+
+    #[test]
+    fn should_keep_supplier_material_page_and_form_layout_contract() {
+        let page = include_str!("../../ui/pages/sup_mtrl.slint");
+        assert!(page.contains("ListToolbar"));
+        assert!(page.contains("PageContainer"));
+        assert!(page.contains("enabled: !SupMtrlPageState.importing"));
+        let form = include_str!("../../ui/dialogs/sup_mtrl_form_dialog.slint");
+        assert_eq!(form.matches("FormRow {").count(), 8);
+        assert!(form.contains("error-text: SupMtrlFormState.sup-error"));
+        assert!(form.contains("error-text: SupMtrlFormState.sup-mtrl-code-error"));
+        assert!(form.contains("error-text: SupMtrlFormState.mtrl-code-error"));
     }
 }

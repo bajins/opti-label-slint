@@ -1,7 +1,8 @@
 // 通用消息弹窗：读取 DialogState.message，支持错误/警告/确认/危险确认四档。
 // 按钮顺序从左到右为「确认」「取消」（错误/警告仅「关闭」）；危险确认红按钮在左且
 // 非默认，「取消」为默认按钮与初始焦点；持久遮罩，点击遮罩不关闭，Esc 按取消/关闭语义处理。
-// 头部右上有与 Esc/取消同义的关闭图标；footer 按钮为 26px 小号基线（正文滚动在后续任务补齐）。
+// 头部右上有与 Esc/取消同义的关闭图标；footer 按钮为 26px 小号基线。
+// 正文超出限高时在独立滚动区内滚动（滚轮或 PageUp/PageDown/方向键），footer 始终固定可见。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
@@ -40,6 +41,14 @@ export component MessageDialog inherits Rectangle {
         } else {
             confirm-button.take-focus();
         }
+    }
+
+    // 正文滚动步进：按正向滚动距离夹在内容可滚动范围内（content-y 为负向内容位置）。
+    function scroll-message(step: length) {
+        let max-scroll = Math.max(message-flick.content-height - message-flick.height, 0px);
+        let current = -message-flick.content-y;
+        let next = Math.max(0px, Math.min(max-scroll, current + step));
+        message-flick.content-y = -next;
     }
 
     // Esc 语义：有取消按钮时映射为取消，否则映射为关闭（主按钮）。
@@ -112,6 +121,16 @@ export component MessageDialog inherits Rectangle {
                 }
                 return accept;
             }
+            if message-flick.content-height > message-flick.height {
+                if event.text == Key.PageDown || event.text == Key.DownArrow {
+                    root.scroll-message(120px);
+                    return accept;
+                }
+                if event.text == Key.PageUp || event.text == Key.UpArrow {
+                    root.scroll-message(-120px);
+                    return accept;
+                }
+            }
             return reject;
         }
 
@@ -165,11 +184,21 @@ export component MessageDialog inherits Rectangle {
                     }
                 }
 
-                Text {
-                    text: DialogState.message.message;
-                    color: Theme.text;
-                    font-size: Theme.font-size-md;
-                    wrap: word-wrap;
+                // 正文限高滚动：长导入错误不撑破卡片，footer 固定可见。
+                message-flick := Flickable {
+                    width: 100%;
+                    height: min(message-text.preferred-height, 260px);
+                    interactive: true;
+                    content-width: self.width;
+                    content-height: message-text.preferred-height;
+
+                    message-text := Text {
+                        width: parent.width;
+                        text: DialogState.message.message;
+                        color: Theme.text;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
+                    }
                 }
 
                 // 危险确认警示横幅。

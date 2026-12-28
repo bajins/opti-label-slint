@@ -4,6 +4,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
@@ -185,20 +186,16 @@ export component SupFormDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "编码";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "编码";
+                    error-text: SupFormState.code-error;
 
                     code-input := Input {
                         text <=> SupFormState.code;
                         read-only: root.view-mode;
                         placeholder: SupFormState.mode == 2 ? "请输入新编码" : "";
                         label: "编码";
+                        error: SupFormState.code-error != "";
                         edited(text) => {
                             SupFormState.code-changed(text);
                         }
@@ -208,19 +205,15 @@ export component SupFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "名称";
+                    error-text: SupFormState.name-error;
 
                     name-input := Input {
                         text <=> SupFormState.name;
                         read-only: root.view-mode;
                         label: "名称";
+                        error: SupFormState.name-error != "";
                         edited(text) => {
                             SupFormState.name-changed(text);
                         }
@@ -230,14 +223,8 @@ export component SupFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "启用";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "启用";
 
                     enabled-combo := ComboBox {
                         items: root.enabled-items;
@@ -250,14 +237,8 @@ export component SupFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> SupFormState.remark;
@@ -272,14 +253,9 @@ export component SupFormDialog inherits Rectangle {
                 if root.view-mode : VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建人";
 
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupFormState.audit-created-by;
                             read-only: true;
@@ -290,14 +266,9 @@ export component SupFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建时间";
 
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupFormState.audit-created-at;
                             read-only: true;
@@ -308,14 +279,9 @@ export component SupFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新人";
 
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupFormState.audit-updated-by;
                             read-only: true;
@@ -326,14 +292,9 @@ export component SupFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新时间";
 
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: SupFormState.audit-updated-at;
                             read-only: true;
@@ -345,8 +306,10 @@ export component SupFormDialog inherits Rectangle {
                     }
                 }
 
-                // 校验错误列表：逐条展示，随下一次提交刷新。
+                // 已知校验错误已映射到字段级提示（红框 + 就地文案），此处不再重复展示；
+                // 未知错误仍保留在汇总列表中，避免静默丢失。
                 for error in SupFormState.errors : Text {
+                    visible: error != "编码不能为空" && error != "名称不能为空" && error != "请选择供应商" && error != "供应商物料编码不能为空" && error != "物料编码不能为空";
                     text: error;
                     color: Theme.danger-fg;
                     font-size: Theme.font-size-sm;

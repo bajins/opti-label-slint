@@ -5,10 +5,13 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { FeatherIcon } from "../widgets/icon.slint";
 import { ComboItem } from "../widgets/types.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 关联供应商弹窗全局状态：由 Rust 写入标题、模式、供应商候选与表单值，Slint 渲染并转发交互。
 export global TplSupRelState {
@@ -90,13 +93,12 @@ component HelpToggle inherits Rectangle {
     border-width: 1px;
     border-color: scope.has-focus || toggle-area.has-hover ? Theme.primary : Theme.border;
 
-    Text {
-        text: "?";
-        color: root.checked ? Theme.accent-fg : Theme.muted;
-        font-size: Theme.font-size-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    FeatherIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: FeatherIcons.help_circle;
+        icon-size: Theme.icon-size-sm;
+        icon-color: root.checked ? Theme.accent-fg : Theme.muted;
     }
 
     toggle-area := TouchArea {
@@ -309,14 +311,8 @@ export component TplSupRelDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "供应商";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "供应商";
 
                     sup-combo := SearchableComboBox {
                         items: TplSupRelState.sup-items;
@@ -337,14 +333,8 @@ export component TplSupRelDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "标识字段";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "标识字段";
 
                     identifier-input := Input {
                         text <=> TplSupRelState.identifier;
@@ -357,53 +347,67 @@ export component TplSupRelDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
+                // 特征规则：130px 标签 + 帮助图标，右侧控件为帮助文案与多行输入。
+                HorizontalLayout {
+                    width: 100%;
+                    spacing: Theme.spacing-8;
 
-                    HorizontalLayout {
-                        spacing: Theme.spacing-6;
-                        cross-axis-alignment: center;
+                    Rectangle {
+                        min-width: Theme.form-label-width;
+                        preferred-width: Theme.form-label-width;
+                        max-width: Theme.form-label-width;
+                        height: Theme.control-height;
+                        background: transparent;
 
-                        Text {
-                            text: "特征规则";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                        }
+                        HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: 100%;
+                            height: 100%;
+                            spacing: Theme.spacing-6;
+                            cross-axis-alignment: center;
 
-                        feature-help := HelpToggle {
-                            label: "特征规则帮助";
-                            checked: root.show-feature-help;
-                            toggled => {
-                                root.show-feature-help = !root.show-feature-help;
+                            Text {
+                                text: "特征规则";
+                                color: Theme.muted;
+                                font-size: Theme.font-small;
+                                vertical-alignment: center;
+                            }
+
+                            feature-help := HelpToggle {
+                                label: "特征规则帮助";
+                                checked: root.show-feature-help;
+                                toggled => {
+                                    root.show-feature-help = !root.show-feature-help;
+                                }
                             }
                         }
                     }
 
-                    if root.show-feature-help : Text {
-                        text: root.help-feature-text;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        wrap: word-wrap;
-                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: Theme.spacing-2;
 
-                    feature-input := TextArea {
-                        text <=> TplSupRelState.feature-rule;
-                        read-only: TplSupRelState.view-mode;
-                        rows: 2;
-                        placeholder: "正则，OCR 全文 find 命中即特征匹配，可空";
-                        label: "特征规则";
+                        if root.show-feature-help : Text {
+                            text: root.help-feature-text;
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+
+                        feature-input := TextArea {
+                            text <=> TplSupRelState.feature-rule;
+                            read-only: TplSupRelState.view-mode;
+                            rows: 2;
+                            placeholder: "正则，OCR 全文 find 命中即特征匹配，可空";
+                            label: "特征规则";
+                        }
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "优先级";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "优先级";
 
                     priority-input := Input {
                         text <=> TplSupRelState.priority;
@@ -420,14 +424,8 @@ export component TplSupRelDialog inherits Rectangle {
                 if TplSupRelState.view-mode : VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "创建人";
 
                         Input {
                             text: TplSupRelState.audit-created-by;
@@ -439,14 +437,8 @@ export component TplSupRelDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "创建时间";
 
                         Input {
                             text: TplSupRelState.audit-created-at;
@@ -458,14 +450,8 @@ export component TplSupRelDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "更新人";
 
                         Input {
                             text: TplSupRelState.audit-updated-by;
@@ -477,14 +463,8 @@ export component TplSupRelDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "更新时间";
 
                         Input {
                             text: TplSupRelState.audit-updated-at;
