@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use ol_core::javacompat::str::java_trim;
 
 use super::{PAGE_LOGIN, StartupController, developer, license, refresh_startup_countdown};
+use crate::native_window;
 use crate::tasks::is_current_login_request;
 
 /// 开发者入口手势允许的最大时间跨度。
@@ -128,11 +129,6 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         window.on_open_developer(move || developer::show(&controller));
     }
-
-    {
-        let controller = Rc::clone(controller);
-        window.on_login_mouse_button(move |code| record_mouse_button(&controller, code));
-    }
 }
 
 /// 进入登录页：递增请求令牌、复位忙碌标记，清空错误、用户名与密码，并按试用模式显示返回箭头。
@@ -162,6 +158,8 @@ fn show_inner(controller: &Rc<StartupController>, preserve_inputs: bool) {
         .login_request
         .set(controller.login_request.get().wrapping_add(1));
     controller.login_busy.set(false);
+    // 每次进入登录页都从空手势序列开始（源在 Scene 层重新挂载过滤器时重置）。
+    controller.mouse_events.borrow_mut().clear();
     window.set_login_error_text("".into());
     if !preserve_inputs {
         window.set_login_username("".into());
@@ -229,19 +227,45 @@ fn submit(controller: &Rc<StartupController>) {
     );
 }
 
+/// 消费原生窗口捕获的鼠标释放事件，仅在登录页参与隐藏手势判定。
+///
+/// 形参 `controller`：启动流控制器。
+pub fn drain_native_mouse_clicks(controller: &Rc<StartupController>) {
+    let clicks = native_window::take_mouse_clicks();
+    if clicks.is_empty() {
+        return;
+    }
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    if window.get_page() != PAGE_LOGIN {
+        // 源在离开登录页时移除 Scene 过滤器并清空序列；这里丢弃登录页外的事件。
+        controller.mouse_events.borrow_mut().clear();
+        return;
+    }
+    for click in clicks {
+        let button = match click.button {
+            native_window::NativeMouseButton::Left => MouseButton::Left,
+            native_window::NativeMouseButton::Right => MouseButton::Right,
+        };
+        record_mouse_button(controller, button, click.at);
+        // 手势命中会立即切到开发者页；同批剩余点击不再计入。
+        if window.get_page() != PAGE_LOGIN {
+            controller.mouse_events.borrow_mut().clear();
+            break;
+        }
+    }
+}
+
 /// 记录一次鼠标按键并检测「右右左右」手势；命中后打开开发者验证页。
 ///
 /// 形参 `controller`：启动流控制器；
-/// 形参 `code`：界面传入的按键编码，0 为左键、1 为右键。
-fn record_mouse_button(controller: &Rc<StartupController>, code: i32) {
-    let button = if code == 1 {
-        MouseButton::Right
-    } else {
-        MouseButton::Left
-    };
+/// 形参 `button`：释放的按键；
+/// 形参 `at`：释放发生的时刻。
+fn record_mouse_button(controller: &Rc<StartupController>, button: MouseButton, at: Instant) {
     let matched = {
         let mut events = controller.mouse_events.borrow_mut();
-        events.push((button, Instant::now()));
+        events.push((button, at));
         // 只保留最近 8 次，避免长期运行时无界增长。
         if events.len() > 8 {
             let excess = events.len() - 8;

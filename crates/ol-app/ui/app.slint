@@ -95,8 +95,8 @@ import { OcrLogDetailState } from "dialogs/ocr_log_detail_dialog.slint";
 export { OcrLogDetailState }
 import { TplSupRelState } from "dialogs/tpl_sup_rel_dialog.slint";
 export { TplSupRelState }
-import { RuleGenState, RuleGenMessageState, RuleGenChar, RuleGenLine, RuleGenQrCard, RuleGenSegmentRow, RuleGenIgnoredRow, RuleGenOverlay } from "dialogs/rulegen_workbench_dialog.slint";
-export { RuleGenState, RuleGenMessageState, RuleGenChar, RuleGenLine, RuleGenQrCard, RuleGenSegmentRow, RuleGenIgnoredRow, RuleGenOverlay }
+import { RuleGenState, RuleGenMessageState, RuleGenChar, RuleGenCharRow, RuleGenLine, RuleGenQrCard, RuleGenSegmentRow, RuleGenIgnoredRow, RuleGenOverlay } from "dialogs/rulegen_workbench_dialog.slint";
+export { RuleGenState, RuleGenMessageState, RuleGenChar, RuleGenCharRow, RuleGenLine, RuleGenQrCard, RuleGenSegmentRow, RuleGenIgnoredRow, RuleGenOverlay }
 import { RuleGenTestState, RuleGenTestInput, RuleGenTestResult } from "dialogs/rulegen_test_dialog.slint";
 export { RuleGenTestState, RuleGenTestInput, RuleGenTestResult }
 import { RuleGenEscapeState, RuleGenEscapeTemplate } from "dialogs/rulegen_escape_template_dialog.slint";
@@ -519,8 +519,6 @@ export component AppWindow inherits Window {
     callback submit-db-setup();
     // 提交登录。
     callback submit-login();
-    // 登录页鼠标按键事件：0 左键、1 右键。
-    callback login-mouse-button(int);
     // 打开开发者验证页。
     callback open-developer();
     // 提交开发者密码。
@@ -689,9 +687,6 @@ export component AppWindow inherits Window {
                 }
                 open-developer => {
                     root.open-developer();
-                }
-                mouse-button(code) => {
-                    root.login-mouse-button(code);
                 }
             }
 

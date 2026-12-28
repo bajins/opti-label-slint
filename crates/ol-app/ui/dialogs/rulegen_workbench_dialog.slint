@@ -30,11 +30,16 @@ export struct RuleGenChar {
     end: int,
 }
 
-// 行轨行：文本、逐字符单元、UTF-16 长度、手改标记与 OCR 行框（图片像素坐标）。
+// 字符行：按文本中的 `\n` 拆分后的单行字符单元（换行符本身不渲染）。
+export struct RuleGenCharRow {
+    chars: [RuleGenChar],
+}
+
+// 行轨行：文本、按 `\n` 拆分的字符行、UTF-16 长度、手改标记与 OCR 行框（图片像素坐标）。
 export struct RuleGenLine {
     index: int,
     text: string,
-    chars: [RuleGenChar],
+    rows: [RuleGenCharRow],
     unit-count: int,
     manual: bool,
     x: float,
@@ -43,11 +48,11 @@ export struct RuleGenLine {
     height: float,
 }
 
-// 二维码卡片：内容、逐字符单元、UTF-16 长度、是否手动添加与是否选中。
+// 二维码卡片：内容、按 `\n` 拆分的字符行、UTF-16 长度、是否手动添加与是否选中。
 export struct RuleGenQrCard {
     index: int,
     content: string,
-    chars: [RuleGenChar],
+    rows: [RuleGenCharRow],
     unit-count: int,
     manual: bool,
     selected: bool,
@@ -170,12 +175,12 @@ export global RuleGenState {
     callback reference-image();
     // 识别失败重试。
     callback retry();
-    // 行轨拖选（行索引, 行内像素 x；移动/释放回传相对锚点行的 x/y）。
-    callback line-press(int, float);
+    // 行轨拖选（行索引, 行内像素 x/y；移动/释放回传相对锚点行的 x/y）。
+    callback line-press(int, float, float);
     callback line-drag(float, float);
     callback line-release(float, float);
-    // 码轨拖选（码索引/内容内像素 x）。
-    callback qr-press(int, float);
+    // 码轨拖选（码索引/内容内像素 x/y）。
+    callback qr-press(int, float, float);
     callback qr-drag(float, float);
     callback qr-release(float, float);
     // 清除文字轨/码轨标记。
@@ -227,16 +232,16 @@ export global RuleGenMessageState {
     in-out property <bool> danger: true;
 }
 
-// 可选文本条：逐字符等宽网格，支持拖选范围与实时预览高亮。
+// 可选文本条：按 `\n` 拆行后逐字符等宽网格，支持拖选范围与实时预览高亮。
 component RuleGenTextStrip inherits Rectangle {
-    in property <[RuleGenChar]> chars;
+    in property <[RuleGenCharRow]> rows;
     in property <int> unit-count;
     // 0 行轨、1 码轨（决定拖选预览坐标口径）。
     in property <int> mode: 0;
     in property <int> line-index: 0;
     in property <bool> interactive: true;
 
-    callback pressed(float);
+    callback pressed(float, float);
     callback dragged(float, float);
     callback released(float, float);
 
@@ -328,39 +333,43 @@ component RuleGenTextStrip inherits Rectangle {
         return ch.style;
     }
 
-    width: strip.preferred-width;
-    height: 26px;
+    width: max(1px, strip.preferred-width);
+    height: max(26px, strip.preferred-height);
 
-    strip := HorizontalLayout {
+    strip := VerticalLayout {
         x: 0;
         y: 0;
-        height: parent.height;
         spacing: 0px;
 
-        for ch in root.chars : Rectangle {
-            width: ch.width * 1px;
-            height: parent.height;
-            background: root.style-of(ch) == 1 ? Theme.success.with-alpha(0.20)
-                : root.style-of(ch) == 2 ? Theme.warning.with-alpha(0.22)
-                : root.style-of(ch) == 3 ? Theme.primary.with-alpha(0.28)
-                : root.style-of(ch) == 4 ? Theme.primary.with-alpha(0.16)
-                : transparent;
+        for row in root.rows : HorizontalLayout {
+            height: 26px;
+            spacing: 0px;
 
-            Text {
-                width: parent.width;
+            for ch in row.chars : Rectangle {
+                width: ch.width * 1px;
                 height: parent.height;
-                text: ch.ch;
-                color: Theme.text;
-                font-size: Theme.font-size-md;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
+                background: root.style-of(ch) == 1 ? Theme.success.with-alpha(0.20)
+                    : root.style-of(ch) == 2 ? Theme.warning.with-alpha(0.22)
+                    : root.style-of(ch) == 3 ? Theme.primary.with-alpha(0.28)
+                    : root.style-of(ch) == 4 ? Theme.primary.with-alpha(0.16)
+                    : transparent;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: ch.ch;
+                    color: Theme.text;
+                    font-size: Theme.font-size-md;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
             }
         }
     }
 
-    if root.interactive && root.chars.length > 0 : TouchArea {
+    if root.interactive && root.rows.length > 0 : TouchArea {
         x: 0;
         y: 0;
         width: 100%;
@@ -368,7 +377,7 @@ component RuleGenTextStrip inherits Rectangle {
 
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                root.pressed(self.mouse-x / 1px);
+                root.pressed(self.mouse-x / 1px, self.mouse-y / 1px);
             } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
                 root.released(self.mouse-x / 1px, self.mouse-y / 1px);
             }
@@ -673,7 +682,7 @@ component RuleGenQrCardView inherits Rectangle {
     callback delete();
     callback clear();
     callback ignore-unmarked-toggle();
-    callback press(float);
+    callback press(float, float);
     callback drag(float, float);
     callback release(float, float);
 
@@ -700,14 +709,14 @@ component RuleGenQrCardView inherits Rectangle {
 
             RuleGenTextStrip {
                 horizontal-stretch: 1;
-                chars: root.data.chars;
+                rows: root.data.rows;
                 unit-count: root.data.unit-count;
                 mode: 1;
                 line-index: root.data.index;
                 interactive: root.data.selected && !root.view-only;
 
-                pressed(x) => {
-                    root.press(x);
+                pressed(x, y) => {
+                    root.press(x, y);
                 }
                 dragged(x, y) => {
                     root.drag(x, y);
@@ -1203,14 +1212,14 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                         spacing: 4px;
 
                                         for line in RuleGenState.lines : RuleGenTextStrip {
-                                            chars: line.chars;
+                                            rows: line.rows;
                                             unit-count: line.unit-count;
                                             mode: 0;
                                             line-index: line.index;
                                             interactive: !RuleGenState.view-only;
 
-                                            pressed(x) => {
-                                                RuleGenState.line-press(line.index, x);
+                                            pressed(x, y) => {
+                                                RuleGenState.line-press(line.index, x, y);
                                             }
                                             dragged(x, y) => {
                                                 RuleGenState.line-drag(x, y);
@@ -1337,8 +1346,8 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                         ignore-unmarked-toggle => {
                                             RuleGenState.qr-ignore-unmarked-toggle();
                                         }
-                                        press(x) => {
-                                            RuleGenState.qr-press(qr-card.index, x);
+                                        press(x, y) => {
+                                            RuleGenState.qr-press(qr-card.index, x, y);
                                         }
                                         drag(x, y) => {
                                             RuleGenState.qr-drag(x, y);

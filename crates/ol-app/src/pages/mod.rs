@@ -357,6 +357,8 @@ impl StartupController {
     /// 代际不一致或未知请求编号的结果被静默丢弃；先收集再执行保证回调内可再次
     /// 提交任务或推进会话代际而不会触发 `RefCell` 重复借用。
     pub fn poll_tasks(self: &Rc<Self>) {
+        // 原生窗口层按真实释放时刻捕获鼠标点击；仅登录页参与开发者隐藏手势。
+        login::drain_native_mouse_clicks(self);
         let results = self.context.tasks.drain_completed();
         let pending: Vec<(TaskHandler, Box<dyn Any + Send>)> = {
             let mut pending_tasks = self.pending_tasks.borrow_mut();

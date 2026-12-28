@@ -47,10 +47,10 @@ use ol_ocr::rulegen::{
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::app::{
-    AppWindow, ComboItem as SlintComboItem, RuleGenChar, RuleGenConfirmState, RuleGenEscapeState,
-    RuleGenEscapeTemplate, RuleGenIgnoredRow, RuleGenLine, RuleGenMessageState, RuleGenOverlay,
-    RuleGenQrCard, RuleGenQrInputState, RuleGenResultRow, RuleGenSegmentRow, RuleGenState,
-    RuleGenTestInput, RuleGenTestResult, RuleGenTestState,
+    AppWindow, ComboItem as SlintComboItem, RuleGenChar, RuleGenCharRow, RuleGenConfirmState,
+    RuleGenEscapeState, RuleGenEscapeTemplate, RuleGenIgnoredRow, RuleGenLine, RuleGenMessageState,
+    RuleGenOverlay, RuleGenQrCard, RuleGenQrInputState, RuleGenResultRow, RuleGenSegmentRow,
+    RuleGenState, RuleGenTestInput, RuleGenTestResult, RuleGenTestState,
 };
 use crate::dialog::DialogLayer;
 use crate::nav::PageId;
@@ -1387,7 +1387,54 @@ fn display_char_width(ch: char) -> f32 {
     }
 }
 
-/// 把行内像素 x 坐标换算为 UTF-16 偏移（取最近的字符边界）。
+/// 按 `\n` 拆分文本行；末尾换行不产生额外的空尾行（对齐源 FlowPane 构建循环）。
+///
+/// 形参 `text`：待拆分文本。
+fn text_rows(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') {
+        rows.pop();
+    }
+    rows
+}
+
+/// 文本在网格中的显示行数；空文本按一行占位高度参与拖选映射。
+///
+/// 形参 `text`：行文本。
+fn visual_row_count(text: &str) -> usize {
+    text_rows(text).len().max(1)
+}
+
+/// 文本在网格中的显示高度（像素）。
+///
+/// 形参 `text`：行文本。
+fn line_visual_height(text: &str) -> f32 {
+    visual_row_count(text) as f32 * LINE_ROW_HEIGHT
+}
+
+/// 把行内像素坐标换算为 UTF-16 偏移（按 `\n` 行与字符边界命中）。
+///
+/// 形参 `text`：行文本；
+/// 形参 `x`：相对行左缘的像素偏移；
+/// 形参 `y`：相对行顶部的像素偏移。
+pub fn offset_at_xy(text: &str, x: f32, y: f32) -> usize {
+    let rows = text_rows(text);
+    if rows.is_empty() {
+        return 0;
+    }
+    let row = ((y.max(0.0) / LINE_ROW_HEIGHT).floor() as usize).min(rows.len() - 1);
+    let row_start: usize = rows
+        .iter()
+        .take(row)
+        .map(|row| Utf16Str::from_str(row).len() + 1)
+        .sum();
+    row_start + offset_at_x(rows[row], x)
+}
+
+/// 把行内像素 x 坐标换算为 UTF-16 偏移（单行/首行调用兼容入口）。
 ///
 /// 形参 `text`：行文本；
 /// 形参 `x`：相对行左缘的像素偏移。
@@ -1406,20 +1453,43 @@ pub fn offset_at_x(text: &str, x: f32) -> usize {
     offset
 }
 
-/// 按相对起始行的纵向位移推算拖选目标行。
+/// 按相对起始行的纵向位移推算拖选目标行与目标行内 y。
 ///
 /// 形参 `anchor_line`：锚点行；
 /// 形参 `y`：相对锚点行顶部的像素位移（可越出）；
-/// 形参 `line_count`：行总数。
-pub fn dragged_line_at(anchor_line: usize, y: f32, line_count: usize) -> usize {
-    if line_count == 0 {
-        return 0;
+/// 形参 `line_texts`：各行文本（用于多行文本的可变行高）。
+pub fn dragged_line_at(anchor_line: usize, y: f32, line_texts: &[String]) -> (usize, f32) {
+    if line_texts.is_empty() {
+        return (0, 0.0);
     }
-    let stride = LINE_ROW_HEIGHT + LINE_ROW_GAP;
-    let delta = ((y + LINE_ROW_GAP / 2.0) / stride).floor();
-    let delta = delta as i64;
-    let target = anchor_line as i64 + delta;
-    target.clamp(0, line_count as i64 - 1) as usize
+    let mut line = anchor_line.min(line_texts.len() - 1);
+    if y >= 0.0 {
+        let mut offset = y;
+        loop {
+            let height = line_visual_height(&line_texts[line]);
+            if offset < height + LINE_ROW_GAP / 2.0 || line + 1 >= line_texts.len() {
+                return (line, offset.clamp(0.0, (height - 1.0).max(0.0)));
+            }
+            offset -= height + LINE_ROW_GAP;
+            line += 1;
+        }
+    }
+
+    // 向上：先跨过锚点行上方的间隙，再按前一行的高度定位行内 y。
+    let mut distance = -y;
+    while line > 0 {
+        if distance <= LINE_ROW_GAP / 2.0 {
+            return (line, 0.0);
+        }
+        distance -= LINE_ROW_GAP;
+        line -= 1;
+        let height = line_visual_height(&line_texts[line]);
+        if distance < height + LINE_ROW_GAP / 2.0 {
+            return (line, (height - distance).max(0.0));
+        }
+        distance -= height;
+    }
+    (line, 0.0)
 }
 
 /// 确认前的配置违规文案（段未选目标字段）。
@@ -3126,8 +3196,15 @@ pub fn request_delete_qr(controller: &Rc<StartupController>, page: &LabelTplPage
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例；
 /// 形参 `line`：行索引；
-/// 形参 `x`：行内像素偏移。
-pub fn line_press(controller: &Rc<StartupController>, page: &LabelTplPage, line: usize, x: f32) {
+/// 形参 `x`：行内像素 x 偏移；
+/// 形参 `y`：行内像素 y 偏移。
+pub fn line_press(
+    controller: &Rc<StartupController>,
+    page: &LabelTplPage,
+    line: usize,
+    x: f32,
+    y: f32,
+) {
     {
         let mut guard = page.rulegen.borrow_mut();
         let Some(session) = guard.as_mut() else {
@@ -3136,7 +3213,7 @@ pub fn line_press(controller: &Rc<StartupController>, page: &LabelTplPage, line:
         let Some(text) = session.model.line_track().text(line) else {
             return;
         };
-        let offset = offset_at_x(text, x);
+        let offset = offset_at_xy(text, x, y);
         session.line_drag = Some(LineDrag {
             anchor_line: line,
             anchor_offset: offset,
@@ -3163,14 +3240,19 @@ pub fn line_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32
             return;
         };
         let line_count = session.model.line_count();
-        let current_line = dragged_line_at(drag.anchor_line, y, line_count);
-        let text = session
-            .model
-            .line_track()
-            .text(current_line)
-            .unwrap_or_default()
-            .to_owned();
-        let offset = offset_at_x(&text, x);
+        let texts: Vec<String> = (0..line_count)
+            .map(|index| {
+                session
+                    .model
+                    .line_track()
+                    .text(index)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let (current_line, line_y) = dragged_line_at(drag.anchor_line, y, &texts);
+        let text = texts.get(current_line).cloned().unwrap_or_default();
+        let offset = offset_at_xy(&text, x, line_y);
         session.line_drag = Some(LineDrag {
             current_line,
             current_offset: offset,
@@ -3240,7 +3322,6 @@ pub fn line_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: 
             return;
         };
         let line_count = session.model.line_count();
-        let current_line = dragged_line_at(drag.anchor_line, y, line_count);
         let texts: Vec<String> = (0..line_count)
             .map(|index| {
                 session
@@ -3251,8 +3332,9 @@ pub fn line_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: 
                     .to_owned()
             })
             .collect();
+        let (current_line, line_y) = dragged_line_at(drag.anchor_line, y, &texts);
         let current_text = texts.get(current_line).cloned().unwrap_or_default();
-        let current_offset = offset_at_x(&current_text, x);
+        let current_offset = offset_at_xy(&current_text, x, line_y);
         let ranges = cross_line_ranges(
             &texts,
             drag.anchor_line,
@@ -3270,8 +3352,15 @@ pub fn line_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: 
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例；
 /// 形参 `index`：码索引；
-/// 形参 `x`：码内容左缘像素偏移。
-pub fn qr_press(controller: &Rc<StartupController>, page: &LabelTplPage, index: usize, x: f32) {
+/// 形参 `x`：码内容左缘像素偏移；
+/// 形参 `y`：码内容顶部像素偏移。
+pub fn qr_press(
+    controller: &Rc<StartupController>,
+    page: &LabelTplPage,
+    index: usize,
+    x: f32,
+    y: f32,
+) {
     let selected = {
         let mut guard = page.rulegen.borrow_mut();
         let Some(session) = guard.as_mut() else {
@@ -3284,7 +3373,7 @@ pub fn qr_press(controller: &Rc<StartupController>, page: &LabelTplPage, index: 
             true
         } else {
             let content = session.model.selected_qr_content().to_owned();
-            let offset = offset_at_x(&content, x);
+            let offset = offset_at_xy(&content, x, y);
             session.qr_drag = Some(QrDrag {
                 anchor_offset: offset,
                 current_offset: offset,
@@ -3303,8 +3392,9 @@ pub fn qr_press(controller: &Rc<StartupController>, page: &LabelTplPage, index: 
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例；
-/// 形参 `x`：码内容左缘像素偏移。
-pub fn qr_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32) {
+/// 形参 `x`：码内容左缘像素偏移；
+/// 形参 `y`：码内容顶部像素偏移。
+pub fn qr_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32, y: f32) {
     {
         let mut guard = page.rulegen.borrow_mut();
         let Some(session) = guard.as_mut() else {
@@ -3314,7 +3404,7 @@ pub fn qr_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32) 
             return;
         };
         let content = session.model.selected_qr_content().to_owned();
-        let offset = offset_at_x(&content, x);
+        let offset = offset_at_xy(&content, x, y);
         session.qr_drag = Some(QrDrag {
             current_offset: offset,
             ..drag
@@ -3327,8 +3417,9 @@ pub fn qr_drag(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32) 
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例；
-/// 形参 `x`：码内容左缘像素偏移。
-pub fn qr_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32) {
+/// 形参 `x`：码内容左缘像素偏移；
+/// 形参 `y`：码内容顶部像素偏移。
+pub fn qr_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: f32, y: f32) {
     {
         let mut guard = page.rulegen.borrow_mut();
         let Some(session) = guard.as_mut() else {
@@ -3338,7 +3429,7 @@ pub fn qr_release(controller: &Rc<StartupController>, page: &LabelTplPage, x: f3
             return;
         };
         let content = session.model.selected_qr_content().to_owned();
-        let current_offset = offset_at_x(&content, x);
+        let current_offset = offset_at_xy(&content, x, y);
         let start = drag.anchor_offset.min(current_offset);
         let end = drag.anchor_offset.max(current_offset);
         commit_qr_release_range(&mut session.model, start, end, session.qr_ignored_mode);
@@ -4626,11 +4717,11 @@ fn build_lines(session: &RuleGenSession) -> Vec<RuleGenLine> {
             for range in &line.ignored_ranges {
                 paint_range(&mut styles, range.start, range.end, 2);
             }
-            let chars = build_chars(&line.text, &styles);
+            let rows = build_char_rows(&line.text, &styles);
             RuleGenLine {
                 index: line.index as i32,
                 text: line.text.clone().into(),
-                chars: ModelRc::new(VecModel::from(chars)),
+                rows: ModelRc::new(VecModel::from(rows)),
                 unit_count: Utf16Str::from_str(&line.text).len() as i32,
                 manual: line.manual_rule.is_some(),
                 x: line.bounds.map_or(0.0, |bounds| bounds.x),
@@ -4642,25 +4733,33 @@ fn build_lines(session: &RuleGenSession) -> Vec<RuleGenLine> {
         .collect()
 }
 
-/// 构造单行字符模型。
+/// 构造按 `\n` 拆分的字符行模型。
 ///
-/// 形参 `text`：行文本；
+/// 形参 `text`：行文本（换行符作为行分隔，不产生渲染单元）；
 /// 形参 `styles`：按 UTF-16 码元对齐的样式（0 普通、1 段、2 忽略、3 选中段）。
-fn build_chars(text: &str, styles: &[i32]) -> Vec<RuleGenChar> {
-    let mut chars = Vec::new();
+fn build_char_rows(text: &str, styles: &[i32]) -> Vec<RuleGenCharRow> {
+    let mut rows = Vec::new();
     let mut offset = 0usize;
-    for ch in text.chars() {
-        let style = styles.get(offset).copied().unwrap_or(0);
-        chars.push(RuleGenChar {
-            ch: display_char(ch).into(),
-            width: display_char_width(ch),
-            style,
-            start: offset as i32,
-            end: (offset + ch.len_utf16()) as i32,
+    for row_text in text_rows(text) {
+        let mut chars = Vec::new();
+        for ch in row_text.chars() {
+            let style = styles.get(offset).copied().unwrap_or(0);
+            chars.push(RuleGenChar {
+                ch: display_char(ch).into(),
+                width: display_char_width(ch),
+                style,
+                start: offset as i32,
+                end: (offset + ch.len_utf16()) as i32,
+            });
+            offset += ch.len_utf16();
+        }
+        rows.push(RuleGenCharRow {
+            chars: ModelRc::new(VecModel::from(chars)),
         });
-        offset += ch.len_utf16();
+        // 每个拆分结果后都有一个换行符（末尾已剔除的行也按原偏移推进，不再产生单元）。
+        offset += 1;
     }
-    chars
+    rows
 }
 
 /// 把区间样式写入按 UTF-16 码元对齐的样式数组。
@@ -4792,7 +4891,7 @@ fn build_qr_cards(session: &RuleGenSession) -> Vec<RuleGenQrCard> {
             RuleGenQrCard {
                 index: index as i32,
                 content: content.into(),
-                chars: ModelRc::new(VecModel::from(build_chars(content, &styles))),
+                rows: ModelRc::new(VecModel::from(build_char_rows(content, &styles))),
                 unit_count: Utf16Str::from_str(content).len() as i32,
                 manual: session.model.is_qr_manual(index),
                 selected: is_selected,
@@ -4942,9 +5041,9 @@ pub fn bind(controller: &Rc<StartupController>) {
     }
     {
         let controller = Rc::clone(controller);
-        state.on_line_press(move |line, x| {
+        state.on_line_press(move |line, x, y| {
             run_with_page(&controller, |page| {
-                line_press(&controller, page, line as usize, x)
+                line_press(&controller, page, line as usize, x, y)
             })
         });
     }
@@ -4962,22 +5061,22 @@ pub fn bind(controller: &Rc<StartupController>) {
     }
     {
         let controller = Rc::clone(controller);
-        state.on_qr_press(move |index, x| {
+        state.on_qr_press(move |index, x, y| {
             run_with_page(&controller, |page| {
-                qr_press(&controller, page, index as usize, x)
+                qr_press(&controller, page, index as usize, x, y)
             })
         });
     }
     {
         let controller = Rc::clone(controller);
-        state.on_qr_drag(move |x, _y| {
-            run_with_page(&controller, |page| qr_drag(&controller, page, x))
+        state.on_qr_drag(move |x, y| {
+            run_with_page(&controller, |page| qr_drag(&controller, page, x, y))
         });
     }
     {
         let controller = Rc::clone(controller);
-        state.on_qr_release(move |x, _y| {
-            run_with_page(&controller, |page| qr_release(&controller, page, x))
+        state.on_qr_release(move |x, y| {
+            run_with_page(&controller, |page| qr_release(&controller, page, x, y))
         });
     }
     {
@@ -5618,9 +5717,14 @@ mod tests {
             vec![(0, 1, 4), (1, 0, 4), (2, 0, 3)]
         );
         assert_eq!(cross_line_ranges(&texts, 1, 1, 1, 3), vec![(1, 1, 3)]);
-        assert_eq!(dragged_line_at(0, 0.0, 3), 0);
-        assert_eq!(dragged_line_at(0, 32.0, 3), 1);
-        assert_eq!(dragged_line_at(2, -32.0, 3), 1);
+        assert_eq!(dragged_line_at(0, 0.0, &texts), (0, 0.0));
+        assert_eq!(dragged_line_at(0, 32.0, &texts), (1, 2.0));
+        assert_eq!(dragged_line_at(2, -32.0, &texts), (1, 0.0));
+
+        // 锚点行包含两行文本时，行内第二行仍属于锚点行；跨过可视高度才进入下一行。
+        let multiline = vec!["A\nB".to_owned(), "C".to_owned()];
+        assert_eq!(dragged_line_at(0, 26.0, &multiline), (0, 26.0));
+        assert_eq!(dragged_line_at(0, 56.0, &multiline), (1, 0.0));
     }
 
     #[test]
@@ -6142,7 +6246,14 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].x, 10.0);
         assert_eq!(lines[0].unit_count, 6);
-        let styles: Vec<i32> = lines[0].chars.iter().map(|ch| ch.style).collect();
+        let mut styles = Vec::new();
+        for index in 0..lines[0].rows.row_count() {
+            let row = lines[0].rows.row_data(index).expect("字符行存在");
+            for char_index in 0..row.chars.row_count() {
+                let ch = row.chars.row_data(char_index).expect("字符单元存在");
+                styles.push(ch.style);
+            }
+        }
         assert_eq!(styles, vec![2, 2, 0, 0, 3, 3]);
         let overlays = build_overlays(&session);
         assert!(overlays.iter().any(|o| o.kind == 0 && o.width == 70.0));
@@ -6169,6 +6280,27 @@ mod tests {
         assert_eq!(display_char_width('\u{1C}'), CHAR_CELL_NARROW * 6.0);
         assert_eq!(offset_at_x("\u{1C}A", 20.0), 0);
         assert_eq!(offset_at_x("\u{1C}A", 56.0), 1);
+        // `\n` 拆行后按 y 命中：第二行起始偏移跨过换行符。
+        assert_eq!(offset_at_xy("AB\nCD", 0.0, 0.0), 0);
+        assert_eq!(offset_at_xy("AB\nCD", 20.0, 0.0), 2);
+        assert_eq!(offset_at_xy("AB\nCD", 0.0, 26.0), 3);
+        assert_eq!(offset_at_xy("AB\nCD", 20.0, 26.0), 5);
+        // 空行仍保留行高，命中落到该行起始偏移。
+        assert_eq!(offset_at_xy("\nA", 0.0, 0.0), 0);
+        assert_eq!(offset_at_xy("\nA", 0.0, 26.0), 1);
+
+        let rows = build_char_rows("AB\nCD", &[0, 1, 0, 2, 3]);
+        assert_eq!(rows.len(), 2);
+        let row0: Vec<_> = rows[0].chars.iter().map(|ch| ch.ch.to_string()).collect();
+        let row0_styles: Vec<_> = rows[0].chars.iter().map(|ch| ch.style).collect();
+        let row1: Vec<_> = rows[1]
+            .chars
+            .iter()
+            .map(|ch| (ch.start, ch.style))
+            .collect();
+        assert_eq!(row0, vec!["A", "B"]);
+        assert_eq!(row0_styles, vec![0, 1]);
+        assert_eq!(row1, vec![(3, 2), (4, 3)]);
     }
 
     #[test]

@@ -5,10 +5,33 @@
 
 #![allow(unsafe_code)]
 
+use std::time::Instant;
+
+/// 原生窗口层捕获的鼠标按键（仅用于登录页开发者隐藏手势）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeMouseButton {
+    /// 左键。
+    Left,
+    /// 右键。
+    Right,
+}
+
+/// 一次已配对的鼠标释放事件；`at` 为释放发生时刻，供手势间隔判定。
+#[derive(Debug, Clone, Copy)]
+pub struct NativeMouseClick {
+    /// 按键。
+    pub button: NativeMouseButton,
+    /// 释放时刻。
+    pub at: Instant,
+}
+
 /// Windows 平台实现。
 #[cfg(windows)]
 mod platform {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+    use std::time::Instant;
 
     use ol_core::error::AppError;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -19,8 +42,12 @@ mod platform {
         GetCursorPos, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
         IsZoomed, MINMAXINFO, SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-        SetForegroundWindow, SetWindowPos, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        SetForegroundWindow, SetWindowPos, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
     };
+
+    use super::{NativeMouseButton, NativeMouseClick};
 
     /// 窗口子类化标识；单窗口应用使用固定值即可。
     const SUBCLASS_ID: usize = 0x0F1A_0001;
@@ -33,6 +60,15 @@ mod platform {
 
     /// 窗口最小高度（物理像素）；由安装函数写入。
     static MIN_HEIGHT: AtomicU32 = AtomicU32::new(680);
+
+    /// 已按下按钮：0 无、1 左键、2 右键；释放时只有同键才生成点击。
+    static PRESSED_BUTTON: AtomicU8 = AtomicU8::new(0);
+
+    /// 窗口过程捕获、等待根轮询消费的鼠标释放队列（上限 64，防止异常无界增长）。
+    static MOUSE_QUEUE: Mutex<VecDeque<NativeMouseClick>> = Mutex::new(VecDeque::new());
+
+    /// 队列上限。
+    const MOUSE_QUEUE_CAP: usize = 64;
 
     /// 把原始句柄整数转换为 windows 库的 `HWND` 包装类型。
     ///
@@ -136,7 +172,35 @@ mod platform {
         let _ = unsafe { SetForegroundWindow(hwnd_from_isize(hwnd)) };
     }
 
+    /// 取出窗口过程捕获的全部鼠标释放事件（保持发生顺序）。
+    ///
+    /// 返回值为空表示没有新点击；调用方应在登录页之外丢弃这些事件，避免旧手势在
+    /// 重新进入登录页时被消费。
+    pub fn take_mouse_clicks() -> Vec<NativeMouseClick> {
+        MOUSE_QUEUE
+            .lock()
+            .map(|mut queue| queue.drain(..).collect())
+            .unwrap_or_default()
+    }
+
+    /// 把一次已配对的鼠标释放事件放入队列。
+    ///
+    /// - `button`：释放的按键。
+    fn push_mouse_click(button: NativeMouseButton) {
+        let Ok(mut queue) = MOUSE_QUEUE.lock() else {
+            return;
+        };
+        if queue.len() < MOUSE_QUEUE_CAP {
+            queue.push_back(NativeMouseClick {
+                button,
+                at: Instant::now(),
+            });
+        }
+    }
+
     /// 子类化回调：叠加边缘命中测试与最小尺寸约束，其余消息交给默认处理。
+    ///
+    /// 鼠标消息只记录按下/释放配对；不消费消息，点击仍正常交给 Slint。
     ///
     /// - `hwnd`：被处理的窗口句柄；
     /// - `message`：窗口消息编号；
@@ -151,6 +215,30 @@ mod platform {
         _reference_data: usize,
     ) -> LRESULT {
         match message {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                PRESSED_BUTTON.store(1, Ordering::Relaxed);
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
+                PRESSED_BUTTON.store(2, Ordering::Relaxed);
+            }
+            WM_LBUTTONUP => {
+                // 只有释放键与最近按下键一致时才生成一次完整点击；不一致的释放
+                // 不清除按下状态（源 pressedButton 配对语义）。
+                if PRESSED_BUTTON
+                    .compare_exchange(1, 0, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    push_mouse_click(NativeMouseButton::Left);
+                }
+            }
+            WM_RBUTTONUP => {
+                if PRESSED_BUTTON
+                    .compare_exchange(2, 0, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    push_mouse_click(NativeMouseButton::Right);
+                }
+            }
             WM_NCHITTEST => {
                 let hit = unsafe { hit_test_resize_border(hwnd, lparam) };
                 if hit != 0 {
@@ -236,6 +324,23 @@ mod platform {
         let y = ((raw >> 16) & 0xFFFF) as u16 as i16 as i32;
         Some(POINT { x, y })
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{NativeMouseButton, push_mouse_click, take_mouse_clicks};
+
+        #[test]
+        fn should_queue_and_drain_native_mouse_clicks() {
+            let _ = take_mouse_clicks();
+            push_mouse_click(NativeMouseButton::Right);
+            push_mouse_click(NativeMouseButton::Left);
+            let clicks = take_mouse_clicks();
+            assert_eq!(clicks.len(), 2);
+            assert_eq!(clicks[0].button, NativeMouseButton::Right);
+            assert_eq!(clicks[1].button, NativeMouseButton::Left);
+            assert!(take_mouse_clicks().is_empty());
+        }
+    }
 }
 
 /// 非 Windows 平台的空实现：项目目标为 Windows，其他平台保持可编译但不提供原生行为。
@@ -281,6 +386,11 @@ mod platform {
         Ok(())
     }
 
+    /// 非 Windows 平台没有原生鼠标事件捕获。
+    pub fn take_mouse_clicks() -> Vec<super::NativeMouseClick> {
+        Vec::new()
+    }
+
     /// 非 Windows 平台的聚焦为空操作。
     ///
     /// - `_hwnd`：窗口句柄（未使用）。
@@ -289,5 +399,5 @@ mod platform {
 
 pub use platform::{
     focus_window, install_window_behaviors, primary_screen_size, set_always_on_top, start_drag,
-    window_hwnd,
+    take_mouse_clicks, window_hwnd,
 };
