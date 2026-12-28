@@ -82,11 +82,19 @@ pub fn is_dev_gesture(events: &[(MouseButton, Instant)]) -> bool {
     let [first, second, third, fourth] = window else {
         return false;
     };
-    let within_window = fourth
-        .1
-        .checked_duration_since(first.1)
-        .is_some_and(|span| span <= GESTURE_WINDOW);
-    within_window
+    // 源按相邻点击间隔判断：任一次与上一次间隔超过 3 秒即清空序列；四击总跨度可超过 3 秒。
+    let adjacent_within_window =
+        [second, third, fourth]
+            .iter()
+            .enumerate()
+            .all(|(index, event)| {
+                let previous = [first, second, third][index];
+                event
+                    .1
+                    .checked_duration_since(previous.1)
+                    .is_some_and(|gap| gap <= GESTURE_WINDOW)
+            });
+    adjacent_within_window
         && matches!(
             (first.0, second.0, third.0, fourth.0),
             (
@@ -272,15 +280,27 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_dev_gesture_outside_three_seconds() {
+    fn should_reject_dev_gesture_with_adjacent_gap_over_three_seconds() {
         let start = Instant::now();
         let events = vec![
             (MouseButton::Right, start),
             (MouseButton::Right, start + Duration::from_millis(1000)),
             (MouseButton::Left, start + Duration::from_millis(2000)),
-            (MouseButton::Right, start + Duration::from_millis(3001)),
+            (MouseButton::Right, start + Duration::from_millis(5001)),
         ];
         assert!(!is_dev_gesture(&events));
+    }
+
+    #[test]
+    fn should_accept_dev_gesture_spread_over_three_seconds_when_adjacent_gaps_short() {
+        let start = Instant::now();
+        let events = vec![
+            (MouseButton::Right, start),
+            (MouseButton::Right, start + Duration::from_millis(2000)),
+            (MouseButton::Left, start + Duration::from_millis(4000)),
+            (MouseButton::Right, start + Duration::from_millis(6000)),
+        ];
+        assert!(is_dev_gesture(&events));
     }
 
     #[test]
