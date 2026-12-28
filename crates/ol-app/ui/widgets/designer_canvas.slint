@@ -331,6 +331,11 @@ export component DesignerCanvasView inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         enabled: DesignerPaneState.editable;
+                        mouse-cursor: DesignerPaneState.cursor-kind == 1 ? MouseCursor.ew-resize
+                            : (DesignerPaneState.cursor-kind == 2 ? MouseCursor.ns-resize
+                            : (DesignerPaneState.cursor-kind == 3 ? MouseCursor.nesw-resize
+                            : (DesignerPaneState.cursor-kind == 4 ? MouseCursor.nwse-resize
+                            : MouseCursor.default)));
                         accessible-role: none;
     
                         pointer-event(event) => {

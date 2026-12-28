@@ -52,7 +52,7 @@ use crate::app::{
 
 use crate::designer::canvas::{
     CanvasEffect, CanvasEvent, CanvasInteraction, CanvasPhase, CanvasTarget, HANDLE_MARGIN_PX,
-    Modifiers,
+    Modifiers, pick_target,
 };
 use crate::designer::context::{DesignerContext, DesignerMode};
 use crate::designer::data::{self, DataGroup, ImportResult};
@@ -60,7 +60,7 @@ use crate::designer::dataset_fetch::DefaultDatasetFetcher;
 use crate::designer::datasource::{
     self, DataSourceForm, DatasetForm, FieldForm, QueryParamForm, VariableForm,
 };
-use crate::designer::geometry::RulerTickType;
+use crate::designer::geometry::{Handle, RulerTickType};
 use crate::designer::model::{self, DesignerDoc};
 use crate::designer::panes;
 use crate::designer::print_dialog::{
@@ -4180,7 +4180,39 @@ impl DesignerController {
     /// 形参 `screen`：指针视口坐标（逻辑像素）；`None` 表示离开画布。
     fn update_pointer(&self, screen: Option<(f32, f32)>) {
         self.last_pointer.set(screen);
-        self.with_global(|global| global.set_position_text(self.position_text(screen).into()));
+        let cursor_kind = self.cursor_kind(screen);
+        self.with_global(|global| {
+            global.set_position_text(self.position_text(screen).into());
+            global.set_cursor_kind(cursor_kind);
+        });
+    }
+
+    /// 返回当前指针位置应显示的缩放光标类别。
+    ///
+    /// 形参 `screen`：视口坐标（逻辑像素）；`None` 复位为默认光标。
+    fn cursor_kind(&self, screen: Option<(f32, f32)>) -> i32 {
+        let Some((x, y)) = screen else {
+            return 0;
+        };
+        if !self.editable() {
+            return 0;
+        }
+        let layout = self.layout.get();
+        let (workspace_x, workspace_y) = layout.screen_to_workspace(x, y);
+        let target = {
+            let ctx = self.ctx.borrow();
+            pick_target(ctx.doc(), ctx.selection(), workspace_x, workspace_y)
+        };
+        match target {
+            CanvasTarget::ModelHandle(handle) => match handle {
+                Handle::E | Handle::W => 1,
+                Handle::N | Handle::S => 2,
+                Handle::NE | Handle::SW => 3,
+                Handle::NW | Handle::SE => 4,
+            },
+            CanvasTarget::PaperResize => 4,
+            _ => 0,
+        }
     }
 
     // ==================== 后台渲染 ====================

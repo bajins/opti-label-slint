@@ -141,6 +141,8 @@ export global DesignerPaneState {
     in-out property <[DesignerGhostText]> ghost-texts;
     // 吸附游标十字（红色短线，仅存在参考线且指针在纸张内时显示）。
     in-out property <[DesignerLine]> cursor-lines;
+    // 指针悬停光标：0 默认、1 水平缩放、2 垂直缩放、3 东北-西南、4 西北-东南。
+    in-out property <int> cursor-kind: 0;
     in-out property <bool> marquee-visible: false;
     in-out property <length> marquee-x;
     in-out property <length> marquee-y;
