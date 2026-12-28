@@ -1,9 +1,12 @@
 // 通用消息弹窗：读取 DialogState.message，支持错误/警告/确认/危险确认四档。
 // 按钮顺序从左到右为「确认」「取消」（错误/警告仅「关闭」）；危险确认红按钮在左且
 // 非默认，「取消」为默认按钮与初始焦点；持久遮罩，点击遮罩不关闭，Esc 按取消/关闭语义处理。
+// 头部右上有与 Esc/取消同义的关闭图标；footer 按钮为 26px 小号基线（正文滚动在后续任务补齐）。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { IconButton } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { DialogState } from "../widgets/dialog_host.slint";
 
 export component MessageDialog inherits Rectangle {
@@ -17,9 +20,7 @@ export component MessageDialog inherits Rectangle {
     property <bool> has-cancel: DialogState.message.cancel-visible;
     // 是否显示详情折叠按钮。
     property <bool> has-detail-toggle: DialogState.message.detail-toggle-visible;
-    // Tab 焦点循环下标，按声明顺序（详情按钮、主按钮、取消按钮）循环。
-    property <int> focus-index: 0;
-    // 消息代际镜像：队列推进到新消息时递增，触发默认焦点与循环下标复位。
+    // 消息代际镜像：队列推进到新消息时递增，触发默认焦点复位。
     property <int> message-generation: DialogState.message-generation;
 
     // 执行 Enter 默认动作：危险确认默认取消，其余默认主按钮。
@@ -31,14 +32,12 @@ export component MessageDialog inherits Rectangle {
         }
     }
 
-    // 按当前消息类型重置焦点循环下标并把焦点落到默认按钮：
-    // 危险确认落取消按钮，其余落主按钮（详情按钮不抢初始焦点）。
+    // 按当前消息类型把焦点落到默认按钮：危险确认落取消按钮，其余落主按钮
+    // （详情按钮与右上关闭不抢初始焦点）。
     function focus-default() {
         if root.danger {
-            root.focus-index = root.has-detail-toggle ? 2 : 1;
             cancel-button.take-focus();
         } else {
-            root.focus-index = root.has-detail-toggle ? 1 : 0;
             confirm-button.take-focus();
         }
     }
@@ -52,57 +51,65 @@ export component MessageDialog inherits Rectangle {
         }
     }
 
-    // 当前可聚焦控件数量：主按钮 + 可选详情按钮 + 可选取消按钮。
-    function focus-count() -> int {
-        return 1 + (root.has-detail-toggle ? 1 : 0) + (root.has-cancel ? 1 : 0);
-    }
-
-    // 按声明顺序把焦点移到第 index 个可聚焦控件。
-    function focus-item(index: int) {
-        if root.has-detail-toggle {
-            if index == 0 {
-                detail-button.take-focus();
-                return;
-            }
-            if index == 1 {
-                confirm-button.take-focus();
-                return;
-            }
-            if root.has-cancel && index == 2 {
-                cancel-button.take-focus();
-            }
-            return;
-        }
-        if index == 0 {
-            confirm-button.take-focus();
-            return;
-        }
-        if root.has-cancel && index == 1 {
-            cancel-button.take-focus();
-        }
-    }
-
-    // Tab/Shift+Tab 在可聚焦控件间首尾循环。
-    function cycle-focus(backwards: bool) {
-        let count = root.focus-count();
-        if backwards {
-            root.focus-index = Math.mod(root.focus-index + count - 1, count);
-        } else {
-            root.focus-index = Math.mod(root.focus-index + 1, count);
-        }
-        root.focus-item(root.focus-index);
-    }
-
     dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
         accessible-role: region;
         accessible-label: DialogState.message.title;
 
-        // 捕获阶段拦截 Tab/Backtab，避免焦点从输入控件逃出弹窗。
+        // 捕获阶段圈闭 Tab/Backtab：详情（可选）→ 主按钮 → 取消（可选）→ 右上关闭。
         capture-key-pressed(event) => {
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                root.cycle-focus(event.text == Key.Backtab || event.modifiers.shift);
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if (backwards) {
+                    if (root.has-detail-toggle && detail-button.has-focus) {
+                        close-button.take-focus();
+                    } else if (confirm-button.has-focus) {
+                        if (root.has-detail-toggle) {
+                            detail-button.take-focus();
+                        } else {
+                            close-button.take-focus();
+                        }
+                    } else if (root.has-cancel && cancel-button.has-focus) {
+                        confirm-button.take-focus();
+                    } else if (close-button.has-focus) {
+                        if (root.has-cancel) {
+                            cancel-button.take-focus();
+                        } else {
+                            confirm-button.take-focus();
+                        }
+                    } else {
+                        if (root.has-cancel) {
+                            cancel-button.take-focus();
+                        } else {
+                            confirm-button.take-focus();
+                        }
+                    }
+                } else {
+                    if (root.has-detail-toggle && detail-button.has-focus) {
+                        confirm-button.take-focus();
+                    } else if (confirm-button.has-focus) {
+                        if (root.has-cancel) {
+                            cancel-button.take-focus();
+                        } else {
+                            close-button.take-focus();
+                        }
+                    } else if (root.has-cancel && cancel-button.has-focus) {
+                        close-button.take-focus();
+                    } else if (close-button.has-focus) {
+                        if (root.has-detail-toggle) {
+                            detail-button.take-focus();
+                        } else {
+                            confirm-button.take-focus();
+                        }
+                    } else {
+                        if (root.has-detail-toggle) {
+                            detail-button.take-focus();
+                        } else {
+                            confirm-button.take-focus();
+                        }
+                    }
+                }
                 return accept;
             }
             return reject;
@@ -137,12 +144,25 @@ export component MessageDialog inherits Rectangle {
                 height: parent.height - 40px;
                 spacing: Theme.spacing-10;
 
-                Text {
-                    text: DialogState.message.title;
-                    color: root.danger || DialogState.message.variant == 0 ? Theme.danger-fg : (DialogState.message.variant == 1 ? Theme.warning : Theme.text);
-                    font-size: 18px;
-                    font-weight: 600;
-                    wrap: word-wrap;
+                // 标题行：右侧为右上角关闭图标预留宽度，标题超长时换行。
+                HorizontalLayout {
+                    spacing: Theme.spacing-0;
+
+                    Text {
+                        text: DialogState.message.title;
+                        color: root.danger || DialogState.message.variant == 0 ? Theme.danger-fg : (DialogState.message.variant == 1 ? Theme.warning : Theme.text);
+                        font-size: Theme.font-title-4;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+
+                    // 关闭图标的占位（宽 26 + 8px 间隔）。
+                    Rectangle {
+                        width: Theme.control-height-sm + Theme.spacing-8;
+                        height: Theme.spacing-1;
+                        background: transparent;
+                    }
                 }
 
                 Text {
@@ -239,6 +259,7 @@ export component MessageDialog inherits Rectangle {
                     confirm-button := Button {
                         text: DialogState.message.confirm-text;
                         variant: root.danger ? 3 : 0;
+                        small: true;
                         clicked => {
                             DialogState.message-confirm();
                         }
@@ -250,17 +271,30 @@ export component MessageDialog inherits Rectangle {
                         preferred-width: root.has-cancel ? 72px : 0px;
                         text: DialogState.message.cancel-text;
                         variant: 2;
+                        small: true;
                         clicked => {
                             DialogState.message-cancel();
                         }
                     }
                 }
             }
+
+            // 右上角关闭图标：与 Esc/取消同义，进入 Tab 焦点循环。
+            close-button := IconButton {
+                x: card.width - Theme.spacing-20 - Theme.control-height-sm;
+                y: Theme.spacing-20;
+                glyph: FeatherIcons.x;
+                label: "关闭";
+                size: 0;
+                clicked => {
+                    root.escape-action();
+                }
+            }
         }
     }
 
     // 消息切换（含队列推进到下一条消息）时，组件实例被复用不会重跑 init，
-    // 需按新消息类型重新计算 focus-index 并把焦点移到新的默认按钮。
+    // 需把焦点移到新消息的默认按钮。
     changed message-generation => {
         root.focus-default();
     }

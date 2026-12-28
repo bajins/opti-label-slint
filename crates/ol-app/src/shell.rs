@@ -236,6 +236,11 @@ pub fn bind(controller: &Rc<StartupController>) {
 
     {
         let controller = Rc::clone(controller);
+        window.on_shell_diagnostics_copy(move || copy_diagnostics(&controller));
+    }
+
+    {
+        let controller = Rc::clone(controller);
         window.on_shell_fullscreen(move |fullscreen| set_fullscreen(&controller, fullscreen));
     }
 
@@ -495,22 +500,45 @@ pub fn close_top_dialog(controller: &Rc<StartupController>) {
     state.set_kind(kind);
 }
 
-/// 会话结束时的弹窗纯逻辑清理：清空弹窗栈与挂起确认回调，并复位图片预览状态。
+/// 会话复位后清空的应用级弹窗可见性。
+///
+/// `kind` 复位通用弹窗宿主（关于、识别日志详情、规则工作台等全部按 kind 渲染的层级），
+/// 另两项复位位于根窗口、不随 Shell 销毁的关闭行为选择与退出确认模态弹窗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AppDialogVisibility {
+    /// 通用弹窗宿主类型编号；0 表示无弹窗。
+    pub kind: i32,
+    /// 关闭行为选择弹窗是否可见。
+    pub close_action: bool,
+    /// 退出确认弹窗是否可见。
+    pub confirm_exit: bool,
+}
+
+/// 会话结束时的弹窗纯逻辑清理：清空弹窗栈与挂起确认回调，复位图片预览状态，
+/// 并把全部应用级弹窗可见性恢复为关闭，供界面层写回 Slint 状态。
 ///
 /// 形参 `dialogs`：弹窗界面状态；
-/// 形参 `preview`：图片预览缩放与平移状态。
-fn reset_dialog_state(dialogs: &mut DialogUiState, preview: &mut PreviewState) {
+/// 形参 `preview`：图片预览缩放与平移状态；
+/// 形参 `visibility`：应用级弹窗可见性镜像。
+fn reset_dialog_state(
+    dialogs: &mut DialogUiState,
+    preview: &mut PreviewState,
+    visibility: &mut AppDialogVisibility,
+) {
     dialogs.reset();
     *preview = PreviewState::new();
+    *visibility = AppDialogVisibility::default();
 }
 
 /// 重置全部通用弹窗界面状态：清理弹窗栈、挂起确认回调与预览状态，并同步 Slint 侧状态。
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn reset_dialogs(controller: &StartupController) {
+    let mut visibility = AppDialogVisibility::default();
     reset_dialog_state(
         &mut controller.dialogs.borrow_mut(),
         &mut controller.preview_state.borrow_mut(),
+        &mut visibility,
     );
     let Some(window) = controller.window.upgrade() else {
         return;
@@ -518,7 +546,11 @@ pub fn reset_dialogs(controller: &StartupController) {
     // 会话切换/结束时复位表格右键菜单，避免跨会话残留菜单状态。
     table::reset_menu(&window);
     let state = window.global::<DialogState>();
-    state.set_kind(0);
+    state.set_kind(visibility.kind);
+    // 关闭行为选择与退出确认位于根窗口（不随 Shell 销毁），登出/到期时必须一并收起，
+    // 否则登录页会残留上一会话的应用级弹窗。
+    window.set_close_action_dialog_visible(visibility.close_action);
+    window.set_confirm_exit_visible(visibility.confirm_exit);
     // 释放已加载图片并复位缩放/偏移，避免下一次会话短暂显示旧预览。
     state.set_preview_image(Image::default());
     state.set_preview_image_width(0.0);
@@ -528,6 +560,73 @@ pub fn reset_dialogs(controller: &StartupController) {
     state.set_preview_zoom(1.0);
     state.set_preview_offset_x(0.0);
     state.set_preview_offset_y(0.0);
+}
+
+/// 诊断信息内容：版本、日志目录、API 端口（含运行状态）与数据库路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiagnosticsInfo {
+    /// 应用版本。
+    version: String,
+    /// 日志目录。
+    log_path: String,
+    /// API 监听端口。
+    api_port: String,
+    /// API 服务状态（已启动/未启动）。
+    api_status: String,
+    /// 数据库文件路径；未配置时为空串或占位文案。
+    db_path: String,
+}
+
+impl DiagnosticsInfo {
+    /// 生成可复制的纯文本：每行「字段: 值」，字段顺序与信息页一致。
+    fn to_text(&self) -> String {
+        format!(
+            "版本: {}\n日志目录: {}\nAPI 端口: {}（{}）\n数据库: {}",
+            self.version, self.log_path, self.api_port, self.api_status, self.db_path
+        )
+    }
+}
+
+/// 按运行期上下文收集诊断信息（版本、日志目录、API 端口与状态、数据库路径）。
+///
+/// 形参 `controller`：启动流控制器。
+fn diagnostics_info(controller: &StartupController) -> DiagnosticsInfo {
+    let context = &controller.context;
+    let server_running = context
+        .ocr_services
+        .get()
+        .is_some_and(|services| services.is_server_running());
+    DiagnosticsInfo {
+        version: context.config.app.version.clone(),
+        log_path: log_path(),
+        api_port: context.config.server.port.to_string(),
+        api_status: if server_running {
+            "已启动".to_owned()
+        } else {
+            "未启动".to_owned()
+        },
+        // 主界面阶段数据库已就绪；`.dbpass` 异常时退回占位文案，避免空白行。
+        // 展示绝对路径：数据库路径由数据目录拼接而来，直接展示会得到相对路径。
+        db_path: crate::context::database_path(context)
+            .map(|path| {
+                std::path::absolute(&path)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string()
+            })
+            .unwrap_or_else(|| "未配置".to_owned()),
+    }
+}
+
+/// 把诊断信息复制到剪贴板，并以通知反馈结果。
+///
+/// 形参 `controller`：启动流控制器。
+fn copy_diagnostics(controller: &Rc<StartupController>) {
+    let text = diagnostics_info(controller).to_text();
+    match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
+        Ok(()) => controller.toast(ToastKind::Success, "诊断信息已复制"),
+        Err(error) => controller.toast(ToastKind::Error, format!("复制到剪贴板失败: {error}")),
+    }
 }
 
 /// 把消息弹窗规格转换为 Slint `MessageData`。
@@ -770,21 +869,13 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     window.set_shell_current_page(PageId::OcrMatch.index());
     window.set_shell_page_title(PageId::OcrMatch.title().into());
     window.set_shell_search_results(ModelRc::new(VecModel::from(Vec::new())));
-    window.set_shell_log_path(log_path().into());
-    // HTTP 服务随登录前完成的服务装配启动；绑定失败时保持「未启动」并由日志暴露原因。
-    let server_running = controller
-        .context
-        .ocr_services
-        .get()
-        .is_some_and(|services| services.is_server_running());
-    window.set_shell_api_status(
-        if server_running {
-            "已启动"
-        } else {
-            "未启动"
-        }
-        .into(),
-    );
+    // 诊断信息页在打开时读取的只读数据：日志目录、API 端口/状态与数据库路径。
+    // HTTP 服务随登录前完成的服务装配启动；绑定失败时状态保持「未启动」并由日志暴露原因。
+    let diagnostics = diagnostics_info(controller);
+    window.set_shell_log_path(diagnostics.log_path.clone().into());
+    window.set_shell_api_port(diagnostics.api_port.clone().into());
+    window.set_shell_api_status(diagnostics.api_status.clone().into());
+    window.set_shell_db_path(diagnostics.db_path.clone().into());
 
     let preferences = *controller.preferences.borrow();
     window.set_shell_theme_dark(preferences.dark);
@@ -1422,8 +1513,9 @@ mod tests {
     use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 
     use super::{
-        ShellState, WATCH_AUTO_START_FAILED_TITLE, cached_page, page_snapshot_rect,
-        plan_auto_start, reset_dialog_state, reset_session, with_page,
+        AppDialogVisibility, DiagnosticsInfo, ShellState, WATCH_AUTO_START_FAILED_TITLE,
+        cached_page, page_snapshot_rect, plan_auto_start, reset_dialog_state, reset_session,
+        with_page,
     };
 
     #[test]
@@ -1666,13 +1758,57 @@ mod tests {
         preview.zoom = 2.5;
         preview.offset_x = 12.0;
         preview.offset_y = -8.0;
+        let mut visibility = AppDialogVisibility::default();
 
-        reset_dialog_state(&mut dialogs, &mut preview);
+        reset_dialog_state(&mut dialogs, &mut preview, &mut visibility);
 
         assert!(dialogs.stack.is_empty());
         assert!(dialogs.pending_confirm.is_none());
         assert!(!confirm_executed.get(), "挂起的确认回调应被丢弃而不是执行");
         assert_eq!(preview, PreviewState::new());
+        assert_eq!(visibility, AppDialogVisibility::default());
+    }
+
+    #[test]
+    fn should_clear_all_application_dialogs_on_session_reset() {
+        // 会话复位（登出/授权到期）时，通用弹窗宿主（关于/识别日志详情/规则工作台经
+        // DialogState.kind 承载）与根窗口的关闭行为选择/退出确认必须全部清除，
+        // 否则登录页会残留上一会话的弹窗。
+        let mut dialogs = DialogUiState::new();
+        dialogs.stack.push(DialogLayer::About);
+        dialogs.stack.push(DialogLayer::OcrLogDetail);
+        dialogs.stack.push(DialogLayer::RuleGenWorkbench);
+        let mut preview = PreviewState::new();
+        let mut visibility = AppDialogVisibility {
+            kind: 10,
+            close_action: true,
+            confirm_exit: true,
+        };
+
+        reset_dialog_state(&mut dialogs, &mut preview, &mut visibility);
+
+        assert!(dialogs.stack.is_empty());
+        assert_eq!(visibility.kind, 0, "通用弹窗宿主必须关闭");
+        assert!(!visibility.close_action, "关闭行为选择弹窗必须关闭");
+        assert!(!visibility.confirm_exit, "退出确认弹窗必须关闭");
+    }
+
+    #[test]
+    fn should_compose_diagnostics_text_with_all_sections() {
+        // 诊断信息页的可复制文本：版本、日志目录、API 端口（含运行状态）与数据库路径；
+        // 字段间以换行分隔，供用户粘贴到问题反馈中。
+        let info = DiagnosticsInfo {
+            version: "1.0.0".to_owned(),
+            log_path: "C:/app/logs".to_owned(),
+            api_port: "8080".to_owned(),
+            api_status: "已启动".to_owned(),
+            db_path: "C:/app/data/optilabel.db".to_owned(),
+        };
+
+        assert_eq!(
+            info.to_text(),
+            "版本: 1.0.0\n日志目录: C:/app/logs\nAPI 端口: 8080（已启动）\n数据库: C:/app/data/optilabel.db"
+        );
     }
 
     #[test]
@@ -1710,5 +1846,117 @@ mod tests {
         assert!(state.set_current_page(PageId::OcrMatch));
         assert!(!state.set_current_page(PageId::UserManage));
         assert_eq!(state.current_page, Some(PageId::OcrMatch));
+    }
+
+    #[test]
+    fn should_align_search_dialog_empty_state_and_navigation() {
+        // Slint 源文件使用 CRLF；归一化后按多行片段核对。
+        let shell = include_str!("../ui/pages/shell.slint").replace("\r\n", "\n");
+        // 空关键字显示源占位文案，非空无匹配显示「没有匹配的页面」；旧文案必须移除。
+        assert!(shell.contains("您的搜索结果将显示在此处"));
+        assert!(shell.contains("没有匹配的页面"));
+        assert!(!shell.contains("未找到匹配页面"));
+        // 结果行尾部显示回车图标（Material keyboard_return），提示双击/Enter 打开。
+        assert!(shell.contains("glyph: MaterialIcons.keyboard_return;"));
+        // 单击只选中并把焦点移入结果列表；双击才导航。
+        assert!(shell.contains("// 单击只选中（源 ListCell 仅双击导航），并把焦点移入结果列表，"));
+        assert!(shell.contains("double-clicked => {\n                                        root.selected = i;\n                                        root.open-page(result.page);"));
+        // 高亮行自动滚入视口。
+        assert!(shell.contains("self.ensure-visible(ScrollBehavior.instant);"));
+        // 无结果时「打开」禁用；底部关闭按钮文案为「关闭」。
+        assert!(shell.contains("enabled: root.results.length > 0;"));
+        assert!(shell.contains("text: \"关闭\";"));
+    }
+
+    #[test]
+    fn should_render_theme_dialog_as_three_column_grid_without_footer() {
+        let shell = include_str!("../ui/pages/shell.slint").replace("\r\n", "\n");
+        assert!(shell.contains("text: \"选择主题\";"));
+        // 简化模型只有浅/深 + 5 强调色 + 缩放，不再恢复源主题库。
+        assert!(!shell.contains("Army Dark"));
+        // 主题弹窗内容不含文字「关闭」footer，只保留右上关闭图标。
+        let start = shell
+            .find("component ThemeDialog")
+            .expect("主题弹窗组件缺失");
+        let end = start
+            + shell[start..]
+                .find("component InfoRow")
+                .expect("诊断行组件缺失");
+        let theme = &shell[start..end];
+        assert!(
+            !theme.contains("text: \"关闭\""),
+            "主题弹窗不应再有 footer 关闭按钮"
+        );
+        assert!(theme.contains("label: \"关闭\""));
+        // 3 列视觉网格：两行各 3 格，最后一行强调色 + 跨 2 列的缩放控件。
+        assert!(theme.contains("GridLayout {"));
+        assert_eq!(theme.matches("GridLayout {").count(), 1);
+        assert!(theme.contains("colspan: 2;"));
+        // 浅/深与色块均可聚焦、方向键移动、Enter/Space 应用；色块按编号区分无障碍名称。
+        assert!(shell.contains("accessible-role: radio-button;"));
+        assert!(shell.contains("accessible-label: \"强调色 \" + root.index;"));
+        assert!(shell.contains("public function take-focus()"));
+        assert!(shell.contains("root.move-tile(-1, 0);"));
+        assert!(shell.contains("root.move-tile(1, 0);"));
+        assert!(shell.contains("root.move-tile(0, -1);"));
+        assert!(shell.contains("root.move-tile(0, 1);"));
+    }
+
+    #[test]
+    fn should_render_diagnostics_info_with_copy_action() {
+        let shell = include_str!("../ui/pages/shell.slint");
+        assert!(shell.contains("text: \"诊断信息\";"));
+        for label in ["版本", "日志目录", "API 端口", "数据库"] {
+            assert!(
+                shell.contains(&format!("label: \"{label}\";")),
+                "诊断信息缺少字段：{label}"
+            );
+        }
+        assert!(shell.contains("text: \"复制信息\";"));
+        assert!(shell.contains("copy-info"));
+        // Shell 把复制回调转发到根窗口，由 Rust 拼装文本并写入剪贴板。
+        let app = include_str!("../ui/app.slint");
+        assert!(app.contains("callback shell-diagnostics-copy();"));
+        assert!(app.contains("diagnostics-copy => {"));
+    }
+
+    #[test]
+    fn should_align_user_popover_logout_and_focus_exit() {
+        let header = include_str!("../ui/layout/header_bar.slint");
+        // 弹层非交互区吞掉点击，避免穿透到 Shell 的关闭层。
+        assert!(header.contains("// 吞掉弹层内非交互区域的点击"));
+        // 焦点移出弹层（窗口按钮等）时收起弹层。
+        assert!(header.contains("callback focus-lost();"));
+        assert!(header.contains("changed focus-inside =>"));
+        assert!(header.contains("if (!root.focus-inside) {"));
+        // 拖动区按下即先收起弹层。
+        assert!(header.contains("// 点击/拖动标题栏空白区即离开用户弹层：先收起弹层再开始拖动。"));
+        // 退出登录为源要求的整宽危险填充按钮（danger-emphasis 底 + 白字）。
+        assert!(header.contains("background: Theme.danger-emphasis;"));
+        assert!(header.contains("color: Theme.on-primary;"));
+    }
+
+    #[test]
+    fn should_trap_close_dialogs_tab_focus() {
+        let app = include_str!("../ui/app.slint");
+        // 关闭行为选择弹窗：三个按钮均有 id，捕获 Tab/Backtab，初始焦点取消。
+        assert!(app.contains("tray-button := Button"));
+        assert!(app.contains("exit-button := Button"));
+        assert!(app.contains("cancel-button := Button"));
+        assert!(app.contains("// Tab/Backtab 在三个按钮间循环，焦点不逃逸到标题栏/页面（I3）。"));
+        assert!(app.contains("// 取消按钮为默认按钮：弹窗出现时获得初始焦点，Enter 触发取消。"));
+        // 退出确认弹窗：Tab 圈闭，危险按钮在左、取消在右，Enter/Esc 仍为取消。
+        assert!(app.contains(
+            "// 捕获阶段拦截 Tab/Backtab：在「退出」「取消」之间循环，焦点不逃逸（I3）；"
+        ));
+        let start = app
+            .find("component ConfirmExitDialog")
+            .expect("退出确认弹窗缺失");
+        let dialog = &app[start..];
+        let exit = dialog.find("exit-button := Button").expect("危险按钮缺失");
+        let cancel = dialog
+            .find("cancel-button := Button")
+            .expect("取消按钮缺失");
+        assert!(exit < cancel, "危险按钮必须在取消按钮左侧");
     }
 }

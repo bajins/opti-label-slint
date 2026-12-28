@@ -425,6 +425,9 @@ fn apply_close_decision(window: &AppWindow, decision: CloseDecision) -> CloseReq
 /// - `window`：主窗口组件实例；
 /// - `state`：运行期状态，记录用户选择的关闭行为并读取托盘可用性。
 fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
+    // I13：选择后先写配置再执行。托盘不可用时本次选择仍需持久化——随后回退的退出确认
+    // 不改变用户已表达的选择，下次关闭仍按「最小化到托盘」判定。
+    state.persist_close_action(CloseAction::HideToTray);
     let decision = decide_close_with_tray(
         CloseInput::MainWindow,
         Some(CloseAction::HideToTray),
@@ -435,8 +438,7 @@ fn choose_hide_to_tray(window: &AppWindow, state: &AppState) {
         let _ = apply_close_decision(window, decision);
         return;
     }
-    // 记录并持久化关闭行为，然后立即隐藏窗口。
-    state.persist_close_action(CloseAction::HideToTray);
+    // 选择已持久化，这里直接隐藏窗口；失败时按统一判定回退退出确认。
     if let Err(error) = window.hide() {
         warn!("隐藏到托盘失败，转为退出确认：{error}");
         let fallback = decide_close(CloseInput::HideFailed, state.close_action.get());

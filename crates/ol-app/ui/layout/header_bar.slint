@@ -8,7 +8,8 @@ import { MaterialIcon } from "../widgets/icon.slint";
 import { MaterialIcons } from "../icons/material.slint";
 
 // 用户信息弹层：用户名（account_circle + 标题字号）+ 创建/修改/登录时间 + 退出登录。
-// 源 Popover 内边距 12、间距 10、圆角 6；点击「退出登录」或 Esc 关闭。
+// 源 Popover 内边距 12、间距 10、圆角 6；点击「退出登录」或 Esc 关闭；
+// 焦点移出弹层（点击顶栏窗口按钮等）同样关闭，弹层内非交互区吞掉点击不穿透。
 component UserPopover inherits Rectangle {
     // 登录用户名。
     in property <string> username;
@@ -22,6 +23,8 @@ component UserPopover inherits Rectangle {
     callback logout();
     // 关闭弹层（Esc）。
     callback close();
+    // 焦点移出弹层（点击顶栏窗口按钮等）：关闭但不由弹层归还焦点。
+    callback focus-lost();
 
     width: 280px;
     height: popover-layout.preferred-height + 24px;
@@ -29,6 +32,16 @@ component UserPopover inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
     border-radius: Theme.radius-card;
+    // 弹层三级阴影（源 Popover 带阴影）。
+    drop-shadow-blur: Theme.shadow-blur-3;
+    drop-shadow-offset-y: Theme.shadow-offset-y;
+    drop-shadow-color: Theme.shadow.with-alpha(0.5);
+
+    // 吞掉弹层内非交互区域的点击，避免穿透到 Shell 的「点击空白关闭」层而误关弹层。
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
 
     popover-scope := FocusScope {
         width: 100%;
@@ -106,13 +119,12 @@ component UserPopover inherits Rectangle {
                 font-size: Theme.font-small;
             }
 
-            // 退出登录：危险色文本，悬停显示浅红背景。
+            // 退出登录：整宽危险填充按钮（danger-emphasis 底 + 白字），对齐源 Popover 的
+            // Styles.DANGER + 整宽（logout-button）。悬停/按下叠加黑色遮罩，不改变白字对比度。
             Rectangle {
                 height: 32px;
                 border-radius: Theme.radius-control;
-                background: logout-touch.has-hover ? Theme.danger.with-alpha(0.1) : transparent;
-                border-width: logout-focus.has-focus ? Theme.focus-ring-width : 0px;
-                border-color: Theme.accent-emphasis;
+                background: Theme.danger-emphasis;
                 forward-focus: logout-focus;
 
                 accessible-role: button;
@@ -121,13 +133,33 @@ component UserPopover inherits Rectangle {
                     root.logout();
                 }
 
+                // 悬停/按下反馈层：位于文字之下，轻微压暗底色。
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    border-radius: parent.border-radius;
+                    background: Theme.scrim;
+                    opacity: logout-touch.pressed ? 0.16 : (logout-touch.has-hover ? 0.06 : 0);
+                }
+
                 Text {
                     text: "退出登录";
-                    color: Theme.danger-fg;
+                    color: Theme.on-primary;
                     font-size: Theme.font-size-md;
+                    font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     accessible-role: none;
+                }
+
+                // 焦点环：危险填充底上用白色内描边保证对比度。
+                if logout-focus.has-focus : Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    border-radius: parent.border-radius;
+                    background: transparent;
+                    border-width: Theme.focus-ring-width;
+                    border-color: Theme.on-primary;
                 }
 
                 logout-touch := TouchArea {
@@ -148,6 +180,16 @@ component UserPopover inherits Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // 焦点镜像：焦点域（含子元素）是否持有焦点。
+    property <bool> focus-inside: popover-scope.has-focus;
+
+    // 焦点离开弹层（点击顶栏窗口按钮等）时关闭；HeaderBar 据此不再把焦点抢回用户按钮。
+    changed focus-inside => {
+        if (!root.focus-inside) {
+            root.focus-lost();
         }
     }
 
@@ -215,6 +257,8 @@ export component HeaderBar inherits Rectangle {
 
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                // 点击/拖动标题栏空白区即离开用户弹层：先收起弹层再开始拖动。
+                root.user-popover-visible = false;
                 self.press-x = self.mouse-x;
                 self.press-y = self.mouse-y;
                 self.armed = true;
@@ -356,6 +400,7 @@ export component HeaderBar inherits Rectangle {
             icon-size: 18px;
             active: root.pinned;
             clicked => {
+                root.user-popover-visible = false;
                 root.toggled-pin();
             }
         }
@@ -364,6 +409,7 @@ export component HeaderBar inherits Rectangle {
             label: "最小化";
             icon: @image-url("../assets/icons/window-minimize.svg");
             clicked => {
+                root.user-popover-visible = false;
                 root.minimize();
             }
         }
@@ -374,6 +420,7 @@ export component HeaderBar inherits Rectangle {
                 ? @image-url("../assets/icons/window-restore.svg")
                 : @image-url("../assets/icons/window-maximize.svg");
             clicked => {
+                root.user-popover-visible = false;
                 root.maximize();
             }
         }
@@ -383,6 +430,7 @@ export component HeaderBar inherits Rectangle {
             icon: @image-url("../assets/icons/window-close.svg");
             danger: true;
             clicked => {
+                root.user-popover-visible = false;
                 root.close();
             }
         }
@@ -409,6 +457,10 @@ export component HeaderBar inherits Rectangle {
             root.logout();
         }
         close => {
+            root.user-popover-visible = false;
+        }
+        // 焦点移出弹层（点击顶栏窗口按钮等）时收起弹层。
+        focus-lost => {
             root.user-popover-visible = false;
         }
     }

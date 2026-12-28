@@ -40,6 +40,7 @@ import { Button } from "widgets/button.slint";
 import { Card } from "widgets/card.slint";
 // 根组件引用图标控件，确保图标组件始终参与编译；页面按需导入具体控件。
 import { FeatherIcon, MaterialIcon, IconButton } from "widgets/icon.slint";
+import { FeatherIcons } from "icons/feather.slint";
 // 通用布局/表单控件同样经根组件引入以始终参与编译；页面任务按需实例化。
 import { PageContainer } from "widgets/page_container.slint";
 import { ListToolbar } from "widgets/list_toolbar.slint";
@@ -137,9 +138,37 @@ component CloseActionDialog inherits Rectangle {
         height: 100%;
     }
 
-    FocusScope {
+    dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
+        accessible-role: region;
+        accessible-label: "关闭窗口";
+
+        // Tab/Backtab 在三个按钮间循环，焦点不逃逸到标题栏/页面（I3）。
+        capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if (!backwards) {
+                    if (tray-button.has-focus) {
+                        exit-button.take-focus();
+                    } else if (exit-button.has-focus) {
+                        cancel-button.take-focus();
+                    } else {
+                        tray-button.take-focus();
+                    }
+                } else {
+                    if (tray-button.has-focus) {
+                        cancel-button.take-focus();
+                    } else if (exit-button.has-focus) {
+                        tray-button.take-focus();
+                    } else {
+                        exit-button.take-focus();
+                    }
+                }
+                return accept;
+            }
+            return reject;
+        }
 
         // 取消按钮为默认按钮，Esc 等价于点击取消。
         key-pressed(event) => {
@@ -175,8 +204,9 @@ component CloseActionDialog inherits Rectangle {
                 }
 
                 // 说明文案与源三段一致：引导句、两种行为说明、默认行为提示。
+                // 标题栏关闭图形沿用源 ✕ 的语义，改用 Inter 覆盖的乘号字形避免缺字方框。
                 Text {
-                    text: "点击标题栏 ✕ 时，希望窗口如何关闭？\n\n· 最小化到托盘：窗口隐藏、程序驻留后台，可从系统托盘恢复；\n· 退出程序：结束并退出整个应用。\n\n选择后将作为默认行为，可在「系统配置」中修改。";
+                    text: "点击标题栏 × 时，希望窗口如何关闭？\n\n· 最小化到托盘：窗口隐藏、程序驻留后台，可从系统托盘恢复；\n· 退出程序：结束并退出整个应用。\n\n选择后将作为默认行为，可在「系统配置」中修改。";
                     color: Theme.muted;
                     font-size: Theme.font-size-md;
                     wrap: word-wrap;
@@ -186,14 +216,14 @@ component CloseActionDialog inherits Rectangle {
                     alignment: end;
                     spacing: Theme.spacing-8;
 
-                    Button {
+                    tray-button := Button {
                         text: "最小化到托盘";
                         clicked => {
                             root.hide-to-tray();
                         }
                     }
 
-                    Button {
+                    exit-button := Button {
                         text: "退出程序";
                         variant: 3;
                         clicked => {
@@ -217,6 +247,17 @@ component CloseActionDialog inherits Rectangle {
     init => {
         cancel-button.take-focus();
     }
+
+    // 初始焦点兜底：延后一拍再聚焦「取消」。若本弹窗与另一个弹窗同帧切换，直接 init
+    // 聚焦会被被销毁弹窗的焦点清理覆盖，焦点可能落到标题栏窗口按钮上。
+    focus-timer := Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            cancel-button.take-focus();
+        }
+    }
 }
 
 // 退出确认弹窗：危险确认，取消为默认且初始焦点，带警示横幅。
@@ -238,13 +279,24 @@ component ConfirmExitDialog inherits Rectangle {
         height: 100%;
     }
 
-    FocusScope {
+    dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
+        accessible-role: region;
+        accessible-label: "退出程序";
 
-        // 捕获阶段拦截 Enter：无论焦点在「退出」还是「取消」，Enter 都等价于取消，
+        // 捕获阶段拦截 Tab/Backtab：在「退出」「取消」之间循环，焦点不逃逸（I3）；
+        // 同时拦截 Enter：无论焦点在「退出」还是「取消」，Enter 都等价于取消，
         // 避免焦点移到危险按钮后回车误退出。
         capture-key-pressed(event) => {
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                if (cancel-button.has-focus) {
+                    exit-button.take-focus();
+                } else {
+                    cancel-button.take-focus();
+                }
+                return accept;
+            }
             if (event.text == Key.Return) {
                 root.cancelled();
                 return accept;
@@ -301,11 +353,19 @@ component ConfirmExitDialog inherits Rectangle {
                         padding-right: Theme.spacing-10;
                         spacing: Theme.spacing-6;
 
-                        Text {
-                            text: "⚠";
-                            color: Theme.warning;
-                            font-size: Theme.font-size-md;
-                            vertical-alignment: center;
+                        // 警示图标：Feather alert-triangle（14px），替代源文本中的 ⚠ 字形，
+                        // 避免 Inter 缺字与非图标符号残留。
+                        Rectangle {
+                            width: Theme.icon-size-sm;
+                            height: 100%;
+
+                            FeatherIcon {
+                                x: 0;
+                                y: (parent.height - self.height) / 2;
+                                glyph: FeatherIcons.alert_triangle;
+                                icon-size: Theme.icon-size-sm;
+                                icon-color: Theme.warning;
+                            }
                         }
 
                         Text {
@@ -322,7 +382,7 @@ component ConfirmExitDialog inherits Rectangle {
                     spacing: Theme.spacing-8;
 
                     // 危险按钮在左、取消在右，与源危险确认弹窗一致。
-                    Button {
+                    exit-button := Button {
                         text: "退出";
                         variant: 3;
                         clicked => {
@@ -345,6 +405,17 @@ component ConfirmExitDialog inherits Rectangle {
     // 取消按钮为默认按钮：弹窗出现时获得初始焦点，Enter 在任意焦点下触发取消。
     init => {
         cancel-button.take-focus();
+    }
+
+    // 初始焦点兜底：从关闭行为选择弹窗同帧切换到本弹窗时，延后一拍再聚焦「取消」，
+    // 避免被被销毁弹窗的焦点清理覆盖到标题栏窗口按钮。
+    focus-timer := Timer {
+        interval: 1ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            cancel-button.take-focus();
+        }
     }
 }
 
@@ -490,6 +561,9 @@ export component AppWindow inherits Window {
     in property <int> shell-countdown-level: 0;
     in property <string> shell-log-path;
     in property <string> shell-api-status: "未启动";
+    // 诊断信息页展示的 API 端口与数据库文件路径（登录成功后由 Rust 注入）。
+    in property <string> shell-api-port;
+    in property <string> shell-db-path;
     in property <bool> shell-theme-dark: false;
     in property <int> shell-theme-accent: 0;
     // 主界面主题缩放档位下标（0 50% … 4 100% … 9 200%）。
@@ -560,6 +634,8 @@ export component AppWindow inherits Window {
     callback shell-expiry-check();
     // 主界面：当前页面截图另存。
     callback shell-screenshot();
+    // 主界面：复制诊断信息到剪贴板。
+    callback shell-diagnostics-copy();
     // 主界面：切换原生窗口全屏。
     callback shell-fullscreen(bool);
     // 主界面：双击侧边栏品牌区（打开关于弹窗）。
@@ -761,6 +837,8 @@ export component AppWindow inherits Window {
                 maximized: root.maximized;
                 log-path: root.shell-log-path;
                 api-status: root.shell-api-status;
+                api-port: root.shell-api-port;
+                db-path: root.shell-db-path;
                 search-results: root.shell-search-results;
                 pref-dark: root.shell-theme-dark;
                 pref-accent: root.shell-theme-accent;
@@ -796,6 +874,9 @@ export component AppWindow inherits Window {
                 }
                 screenshot => {
                     root.shell-screenshot();
+                }
+                diagnostics-copy => {
+                    root.shell-diagnostics-copy();
                 }
                 fullscreen-toggle(fullscreen) => {
                     root.shell-fullscreen(fullscreen);
