@@ -1083,6 +1083,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_loading(false);
     page.set_keyword("".into());
     page.set_can_delete(false);
+    page.set_importing(false);
     reset_form_state(window);
 }
 
@@ -1603,6 +1604,7 @@ fn start_import(controller: &Rc<StartupController>, path: PathBuf) {
     {
         return;
     }
+    set_importing(controller, true);
     let actor = current_actor(controller);
     controller.spawn_task(
         move || -> Result<ImportTaskResult<SupMtrlImportSummary>, AppError> {
@@ -1616,33 +1618,46 @@ fn start_import(controller: &Rc<StartupController>, path: PathBuf) {
             );
             Ok(result)
         },
-        |controller, result| match result {
-            Ok(ImportTaskResult::Summary(summary)) => {
-                controller.toast(
-                    ToastKind::Success,
-                    import_success_text(summary.inserted, summary.skipped),
-                );
-                let _ = with_current_page(controller, |page: &SupMtrlPage| {
-                    page.importing.set(false);
-                    page.reload(controller);
-                });
-            }
-            Ok(other) => {
-                let _ = with_current_page(controller, |page: &SupMtrlPage| {
-                    page.importing.set(false);
-                });
-                if let Some(spec) = import_result_dialog(&other) {
-                    open_message(controller, spec, None);
+        |controller, result| {
+            set_importing(controller, false);
+            match result {
+                Ok(ImportTaskResult::Summary(summary)) => {
+                    controller.toast(
+                        ToastKind::Success,
+                        import_success_text(summary.inserted, summary.skipped),
+                    );
+                    let _ = with_current_page(controller, |page: &SupMtrlPage| {
+                        page.importing.set(false);
+                        page.reload(controller);
+                    });
                 }
-            }
-            Err(error) => {
-                let _ = with_current_page(controller, |page: &SupMtrlPage| {
-                    page.importing.set(false);
-                });
-                controller.toast(ToastKind::Error, error.to_string());
+                Ok(other) => {
+                    let _ = with_current_page(controller, |page: &SupMtrlPage| {
+                        page.importing.set(false);
+                    });
+                    if let Some(spec) = import_result_dialog(&other) {
+                        open_message(controller, spec, None);
+                    }
+                }
+                Err(error) => {
+                    let _ = with_current_page(controller, |page: &SupMtrlPage| {
+                        page.importing.set(false);
+                    });
+                    controller.toast(ToastKind::Error, error.to_string());
+                }
             }
         },
     );
+}
+
+/// 同步导入中状态到页面全局，驱动「导入」按钮禁用/恢复。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `importing`：是否正在导入。
+fn set_importing(controller: &StartupController, importing: bool) {
+    if let Some(window) = controller.window.upgrade() {
+        window.global::<SupMtrlPageState>().set_importing(importing);
+    }
 }
 
 /// 选择保存路径并在后台生成空白导入模板；成功提示，失败记录日志并弹窗。

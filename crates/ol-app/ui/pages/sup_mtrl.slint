@@ -36,6 +36,8 @@ export global SupMtrlPageState {
     in-out property <string> keyword;
     // 删除按钮是否可用（存在勾选行时可用）。
     in-out property <bool> can-delete: false;
+    // 导入进行中：禁用「导入」，避免重复选择文件/覆盖提示。
+    in-out property <bool> importing: false;
 
     // 工具栏：新增。
     callback add-clicked();
@@ -152,6 +154,7 @@ export component SupMtrlPage inherits Rectangle {
             Button {
                 text: "导入";
                 small: true;
+                enabled: !SupMtrlPageState.importing;
                 clicked => {
                     SupMtrlPageState.import-clicked();
                 }
