@@ -445,6 +445,7 @@ git commit -m "feat(ui): align sidebar and navigation"
 - Modify: `crates/ol-app/ui/layout/header_bar.slint`
 - Modify: `crates/ol-app/ui/widgets/title_bar.slint`
 - Modify: `crates/ol-app/ui/app.slint`
+- Modify: `crates/ol-app/ui/pages/shell.slint`（页面淡入时长 200ms → 500ms，Task 5 已修复白屏）
 - Modify: `crates/ol-app/src/app.rs`
 - Modify: `crates/ol-app/src/main.rs`
 - Modify: `crates/ol-app/Cargo.toml`（windows crate 增加 `Win32_Graphics_Dwm`）
@@ -486,7 +487,7 @@ fn should_size_window_to_source_ratio() {
 与 `ocr_match.png` 顶栏并排核对；运行 `cargo test -p ol-app`、clippy。
 
 ```bash
-git add crates/ol-app/ui/layout/header_bar.slint crates/ol-app/ui/widgets/title_bar.slint crates/ol-app/ui/app.slint crates/ol-app/src/app.rs crates/ol-app/src/main.rs crates/ol-app/src/native_window.rs crates/ol-app/src/tray.rs
+git add crates/ol-app/ui/layout/header_bar.slint crates/ol-app/ui/widgets/title_bar.slint crates/ol-app/ui/app.slint crates/ol-app/ui/pages/shell.slint crates/ol-app/src/app.rs crates/ol-app/src/main.rs crates/ol-app/src/native_window.rs crates/ol-app/src/tray.rs crates/ol-app/Cargo.toml
 git commit -m "feat(ui): align header window shell and tray"
 ```
 
