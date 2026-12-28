@@ -13,7 +13,8 @@ export struct MenuItem {
     label: string,
     // 是否可用；禁用项不可点击且键盘导航会跳过。
     enabled: bool,
-    // Feather 图标字形（取 FeatherIcons 常量）；空字符串不显示图标。
+    // 稳定菜单图标 id（如 add/edit/delete/copy/refresh/export/open/print/help）；
+    // 由 context_menu 在 Slint 侧映射为 Feather 字形，Rust 不写字体码点；空字符串不显示图标。
     icon: string = "",
 }
 
@@ -29,6 +30,8 @@ export struct ToolbarAction {
     family: int = 0,
     // 是否可用。
     enabled: bool = true,
+    // 按钮样式，映射 Button.variant：0 主按钮、1 次按钮、2 描边、3 危险、4 幽灵。
+    variant: int = 0,
 }
 
 export struct ToastItem {

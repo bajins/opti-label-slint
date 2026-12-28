@@ -106,9 +106,9 @@ export component ComboBox inherits Rectangle {
         root.highlight = root.selected-index;
     }
 
-    height: 32px;
+    height: Theme.control-height;
     background: Theme.bg;
-    border-radius: Theme.radius-md;
+    border-radius: Theme.radius-control;
     border-width: focus-scope.has-focus || popup.is-open ? 2px : 1px;
     border-color: focus-scope.has-focus || popup.is-open ? Theme.primary : Theme.border;
     opacity: root.enabled ? 1 : 0.55;

@@ -1,6 +1,7 @@
 // 列表页顶部工具栏：40px 高、底部 8px 留白、8px 间距，控件 26px、图标 14px、小字号 11.2px。
 // 结构：左侧按钮组 → 搜索框 → 弹性空白 → 右侧操作组，组间以 20px 高竖直分割线分隔。
-// 按钮由 Rust 模型（ToolbarAction）驱动，图标字体由 family 选择。
+// 按钮由 Rust 模型（ToolbarAction）驱动，图标字体由 family 选择、样式由 variant 映射
+// Button.variant（主/次/描边/危险/幽灵）。
 
 import { Theme } from "../theme.slint";
 import { Button } from "button.slint";
@@ -50,6 +51,7 @@ export component ListToolbar inherits Rectangle {
             min-width: 0px;
             icon-glyph: action.glyph;
             icon-family: action.family;
+            variant: action.variant;
             enabled: action.enabled;
             clicked => {
                 root.action-clicked(action.id);
@@ -91,6 +93,7 @@ export component ListToolbar inherits Rectangle {
             min-width: 0px;
             icon-glyph: action.glyph;
             icon-family: action.family;
+            variant: action.variant;
             enabled: action.enabled;
             clicked => {
                 root.action-clicked(action.id);

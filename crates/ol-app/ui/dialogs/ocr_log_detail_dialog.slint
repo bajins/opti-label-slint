@@ -51,10 +51,16 @@ export component OcrLogDetailDialog inherits Rectangle {
         accessible-role: region;
         accessible-label: OcrLogDetailState.title;
 
-        // 捕获阶段统一处理焦点与关闭：Tab 始终回到关闭按钮，Esc/Enter 关闭弹窗。
+        // 捕获阶段统一处理焦点与关闭：Tab 在底部关闭按钮与右上关闭 X 间交替，
+        // Esc/Enter 关闭弹窗。
         capture-key-pressed(event) => {
             if (event.text == Key.Tab || event.text == Key.Backtab) {
-                frame.focus-item(0);
+                // 焦点从底部按钮移到关闭 X，反之回到底部按钮，二者均可用 Tab 到达。
+                if frame.close-has-focus {
+                    frame.focus-item(0);
+                } else {
+                    frame.focus-close();
+                }
                 return accept;
             }
             if (event.text == Key.Escape || event.text == Key.Return) {

@@ -1112,10 +1112,56 @@ mod tests {
             "input.slint",
             "tabs.slint",
             "form_row.slint",
+            "combo_box.slint",
+            "searchable_combo.slint",
         ] {
             let source = std::fs::read_to_string(widgets.join(file)).unwrap();
             assert!(!source.contains("height: 32px;"), "{file} still uses 32px");
         }
+        // 下拉控件与输入框同高同圆角，必须显式引用令牌而不只是删除旧字面量。
+        for file in ["combo_box.slint", "searchable_combo.slint"] {
+            let source = std::fs::read_to_string(widgets.join(file)).unwrap();
+            assert!(
+                source.contains("height: Theme.control-height;"),
+                "{file} must use control-height"
+            );
+            assert!(
+                source.contains("border-radius: Theme.radius-control;"),
+                "{file} must use radius-control"
+            );
+        }
+    }
+
+    /// 所有使用 FormDialogFrame 的业务弹窗必须把右上关闭 X 纳入 Tab 循环，
+    /// 保证关闭按钮键盘可达（Tab 进入边界、Shift+Tab 反向进入）。
+    #[test]
+    fn should_include_close_button_in_form_dialog_focus_cycles() {
+        let dialogs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/dialogs");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dialogs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("slint") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            if !source.contains("form_dialog_frame.slint") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(
+                source.contains("frame.close-has-focus"),
+                "{name} missing close-has-focus"
+            );
+            assert!(
+                source.contains("frame.focus-close"),
+                "{name} missing focus-close"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 16,
+            "expected at least 16 FormDialogFrame dialogs, found {checked}"
+        );
     }
 
     #[test]

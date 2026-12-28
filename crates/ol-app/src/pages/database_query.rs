@@ -477,7 +477,7 @@ fn sync_popup(window: &AppWindow, page: &DatabaseQueryPage) {
         .map(|item| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
-            // 数据库查询页右键菜单图标由页面任务按源语义填充。
+            // 菜单图标为稳定 id，由 Slint 侧映射为字形（Task 13 填充）；Rust 不写字体码点。
             icon: "".into(),
         })
         .collect();

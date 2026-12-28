@@ -130,9 +130,9 @@ export component SearchableComboBox inherits Rectangle {
         }
     }
 
-    height: 32px;
+    height: Theme.control-height;
     background: Theme.bg;
-    border-radius: Theme.radius-md;
+    border-radius: Theme.radius-control;
     border-width: input.has-focus || root.popup-open ? 2px : 1px;
     border-color: input.has-focus || root.popup-open ? Theme.primary : Theme.border;
     opacity: root.enabled ? 1 : 0.55;

@@ -133,7 +133,17 @@ export component UserFormDialog inherits Rectangle {
     // Tab 前进 / Shift+Tab 后退并首尾循环；以实际焦点控件为基准，兼容鼠标点击聚焦后的 Tab。
     function cycle-focus(backwards: bool) {
         let count = root.focus-count();
+        // 关闭 X 位于循环边界：末项 Tab / 首项 Shift+Tab 进入，离开时回到首/末项。
+        if frame.close-has-focus {
+            root.focus-index = backwards ? count - 1 : 0;
+            root.focus-item(root.focus-index);
+            return;
+        }
         let current = root.current-index();
+        if (backwards && current == 0) || (!backwards && current == count - 1) {
+            frame.focus-close();
+            return;
+        }
         if backwards {
             root.focus-index = Math.mod(current + count - 1, count);
         } else {

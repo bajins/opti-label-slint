@@ -7,6 +7,7 @@
 
 import { Theme } from "../theme.slint";
 import { FeatherIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { MenuItem } from "types.slint";
 
 export component PopupMenu inherits Rectangle {
@@ -19,6 +20,51 @@ export component PopupMenu inherits Rectangle {
 
     // 内部高亮下标：由 selected 同步，并支持键盘在菜单内移动。
     property <int> highlight: -1;
+
+    // 把稳定菜单图标 id 映射为 Feather 字形；未知 id 返回空串（不显示图标）。
+    // Rust 模型只写稳定 id，Task 4 按表格菜单语义扩充此映射。
+    function menu-icon(id: string) -> string {
+        if id == "add" {
+            return FeatherIcons.plus;
+        }
+        if id == "edit" {
+            return FeatherIcons.edit;
+        }
+        if id == "delete" {
+            return FeatherIcons.trash;
+        }
+        if id == "copy" {
+            return FeatherIcons.copy;
+        }
+        if id == "copy-table" {
+            return FeatherIcons.copy;
+        }
+        if id == "refresh" {
+            return FeatherIcons.refresh_cw;
+        }
+        if id == "export" {
+            return FeatherIcons.download;
+        }
+        if id == "open" {
+            return FeatherIcons.folder;
+        }
+        if id == "print" {
+            return FeatherIcons.printer;
+        }
+        if id == "view" {
+            return FeatherIcons.eye;
+        }
+        if id == "save" {
+            return FeatherIcons.save;
+        }
+        if id == "search" {
+            return FeatherIcons.search;
+        }
+        if id == "help" {
+            return FeatherIcons.help_circle;
+        }
+        return "";
+    }
 
     // 把键盘焦点移动到菜单键盘处理层。
     public function take-focus() {
@@ -183,6 +229,9 @@ export component PopupMenu inherits Rectangle {
                 border-radius: Theme.radius-control;
                 background: item.enabled && (index == root.highlight || item-touch.has-hover) ? Theme.accent-subtle : transparent;
 
+                // 稳定 id 在 Slint 侧解析为字形；未知 id 不显示图标。
+                property <string> item-glyph: root.menu-icon(item.icon);
+
                 accessible-role: button;
                 accessible-label: item.label;
                 accessible-enabled: item.enabled;
@@ -194,16 +243,16 @@ export component PopupMenu inherits Rectangle {
                 }
 
                 // 可选 Feather 图标：有图标时文案让出图标列（10 + 14 + 8）。
-                if item.icon != "" : FeatherIcon {
+                if item-glyph != "" : FeatherIcon {
                     x: Theme.spacing-10;
                     y: (parent.height - self.height) / 2;
-                    glyph: item.icon;
+                    glyph: item-glyph;
                     icon-size: Theme.icon-size-sm;
                     icon-color: Theme.muted;
                 }
 
                 Text {
-                    x: item.icon != "" ? Theme.spacing-10 + Theme.icon-size-sm + Theme.spacing-8 : Theme.spacing-10;
+                    x: item-glyph != "" ? Theme.spacing-10 + Theme.icon-size-sm + Theme.spacing-8 : Theme.spacing-10;
                     y: 0;
                     width: parent.width - self.x - Theme.spacing-10;
                     height: parent.height;

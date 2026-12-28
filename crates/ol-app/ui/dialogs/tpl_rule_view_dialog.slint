@@ -109,7 +109,7 @@ export component TplRuleViewDialog inherits Rectangle {
     property <bool> show-help-output: false;
     property <bool> show-help-escape: false;
     property <bool> show-help-qrcode: false;
-    // Tab 焦点循环当前下标（帮助开关 0..2，关闭按钮 3）。
+    // Tab 焦点循环当前下标（帮助开关 0..2，底部关闭按钮 3；右上关闭 X 位于循环边界）。
     property <int> focus-index: 3;
 
     // 把焦点移到焦点循环中的第 index 个控件。
@@ -129,8 +129,18 @@ export component TplRuleViewDialog inherits Rectangle {
         frame.focus-item(0);
     }
 
-    // Tab 前进 / Shift+Tab 后退并在帮助开关与关闭按钮间首尾循环。
+    // Tab 前进 / Shift+Tab 后退并在帮助开关、底部关闭按钮与右上关闭 X 间循环。
     function cycle-focus(backwards: bool) {
+        // 关闭 X 位于循环边界：末项 Tab / 首项 Shift+Tab 进入，离开时回到首/末项。
+        if frame.close-has-focus {
+            root.focus-index = backwards ? 3 : 0;
+            root.focus-item(root.focus-index);
+            return;
+        }
+        if (backwards && root.focus-index == 0) || (!backwards && root.focus-index == 3) {
+            frame.focus-close();
+            return;
+        }
         if backwards {
             root.focus-index = Math.mod(root.focus-index + 3, 4);
         } else {

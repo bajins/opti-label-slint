@@ -624,7 +624,7 @@ fn sync_menu_state(window: &AppWindow, snapshot: &RowMenuSnapshot) {
         .map(|item| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
-            // 表格右键菜单图标由后续页面任务按源语义填充。
+            // 菜单图标为稳定 id，由 Slint 侧映射为字形（Task 4 填充）；Rust 不写字体码点。
             icon: "".into(),
         })
         .collect();

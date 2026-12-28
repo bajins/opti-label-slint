@@ -7,7 +7,9 @@
 //   frame := FormDialogFrame { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; ... }
 // 具体弹窗约定：
 // - 根 FocusScope 用 capture-key-pressed 实现 Tab 焦点循环，按声明顺序调用各输入控件
-//   take-focus()，最后通过 frame.focus-item(0) / frame.focus-item(1) 聚焦本框架主/次按钮；
+//   take-focus()，通过 frame.focus-item(0) / focus-item(1) 聚焦本框架主/次按钮；
+// - 右上关闭 X 位于循环边界：末项 Tab 或首项 Shift+Tab 时调用 frame.focus-close()，
+//   关闭 X 聚焦时 Tab/Shift+Tab 回到首/末项；也可用 frame.focus-item(2) 直接聚焦；
 // - Tab 循环必须同时判断 Key.Tab 与 Key.Backtab：Windows 上 Shift+Tab 以
 //   Key.Tab + event.modifiers.shift 到达，反向条件为
 //   `event.text == Key.Backtab || event.modifiers.shift`（不要只判断 Key.Backtab）；
@@ -34,6 +36,8 @@ export component FormDialogFrame inherits Rectangle {
     out property <bool> primary-has-focus: primary-button.has-focus;
     // 次操作按钮当前是否持有键盘焦点（供具体弹窗焦点循环识别）。
     out property <bool> secondary-has-focus: secondary-button.has-focus;
+    // 右上关闭 X 是否持有键盘焦点（供具体弹窗焦点循环识别）。
+    out property <bool> close-has-focus: close-button.has-focus;
 
     // 编辑态提交确认。
     callback confirm();
@@ -70,14 +74,21 @@ export component FormDialogFrame inherits Rectangle {
         primary-button.take-focus();
     }
 
-    // 把键盘焦点移到本框架内第 index 个按钮：0 主操作按钮、1 次级按钮。
+    // 把键盘焦点移到本框架内第 index 个按钮：0 主操作按钮、1 次级按钮、2 右上关闭 X。
     // 供具体弹窗焦点循环在输入控件之后调用。
     public function focus-item(index: int) {
         if index == 0 {
             primary-button.take-focus();
         } else if index == 1 && root.secondary-visible {
             secondary-button.take-focus();
+        } else if index == 2 {
+            close-button.take-focus();
         }
+    }
+
+    // 把键盘焦点移到右上关闭 X；供具体弹窗在 Tab 循环边界调用。
+    public function focus-close() {
+        close-button.take-focus();
     }
 
     width: 480px;

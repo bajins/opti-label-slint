@@ -87,9 +87,9 @@ export component Tabs inherits Rectangle {
 
             // 选中态下划线：2px 强调色，铺满标签宽度并压在分割线上方。
             if index == root.current : Rectangle {
-                y: parent.height - Theme.focus-ring-width;
+                y: parent.height - Theme.spacing-2;
                 width: parent.width;
-                height: Theme.focus-ring-width;
+                height: Theme.spacing-2;
                 background: Theme.accent-emphasis;
             }
 

@@ -2,6 +2,8 @@
 // 占位符用叠加文字实现，避免依赖 TextInput 之外的控件样式。
 // 密码模式下默认掩码显示，右侧眼睛图标切换明文，供登录与数据库配置页复用。
 // error-text 非空时在输入框下方就地显示红色错误提示，并进入礼貌级实时区域。
+// 默认高度下错误行只增加组件总高度，输入区保持 control-height；显式压缩高度的紧凑输入
+//（如设计器 26/30px）不应同时设置 error-text（带错误文案时输入区仍不低于 control-height）。
 
 import { Theme } from "../theme.slint";
 import { IconButton } from "icon.slint";
@@ -61,8 +63,11 @@ export component Input inherits Rectangle {
     property <bool> toggle-visible: root.password && root.enabled && !root.read-only;
     // 错误文案占用高度（含与输入框的间距）；无错误时为 0。
     property <length> error-extent: root.error-text != "" ? error-label.preferred-height + Theme.spacing-2 : Theme.spacing-0;
-    // 输入区高度（不含错误文案），保持调用方设置的高度语义。
-    property <length> field-height: root.height - root.error-extent;
+    // 输入区高度：无错误文案时沿用调用方高度（兼容紧凑输入）；带错误文案时
+    // 输入区不低于 control-height，错误行使组件总高度向下扩展。
+    property <length> field-height: root.error-text != ""
+        ? max(Theme.control-height, root.height - root.error-extent)
+        : root.height;
 
     height: Theme.control-height + root.error-extent;
     background: transparent;

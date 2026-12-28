@@ -97,8 +97,18 @@ export component DesignerQueryParamDialog inherits Rectangle {
     // Tab/Shift+Tab 首尾循环。
     function cycle-focus(backwards: bool) {
         let count = root.focus-count();
+        // 关闭 X 位于循环边界：末项 Tab / 首项 Shift+Tab 进入，离开时回到首/末项。
+        if frame.close-has-focus {
+            root.focus-index = backwards ? count - 1 : 0;
+            root.focus-item(root.focus-index);
+            return;
+        }
         let detected = root.focused-item();
         let current = detected >= 0 ? detected : Math.min(Math.max(root.focus-index, 0), count - 1);
+        if (backwards && current == 0) || (!backwards && current == count - 1) {
+            frame.focus-close();
+            return;
+        }
         if (backwards) {
             root.focus-index = Math.mod(current + count - 1, count);
         } else {

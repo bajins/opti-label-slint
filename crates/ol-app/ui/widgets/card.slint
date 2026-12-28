@@ -1,9 +1,10 @@
 // 基础卡片容器：次级表面色、6px 圆角、边框与可选阴影，内容由使用方通过子元素填充。
 // 可选标题栏（title 非空时显示）与折叠（collapsible + expanded）：折叠标题可点击/键盘切换。
+// 标题栏可带帮助图标（show-help + help-clicked），Task 10 的标签模板详情卡使用。
 // 折叠卡片高度由调用方按 header-height 自行绑定（如 expanded ? 内容高 + header-height : header-height）。
 
 import { Theme } from "../theme.slint";
-import { FeatherIcon } from "icon.slint";
+import { FeatherIcon, IconButton } from "icon.slint";
 import { FeatherIcons } from "../icons/feather.slint";
 
 export component Card inherits Rectangle {
@@ -15,13 +16,19 @@ export component Card inherits Rectangle {
     in-out property <bool> expanded: true;
     // 标题栏文案；非空时显示标题栏（不折叠时仅作标题）。
     in property <string> title;
+    // 是否在标题栏右侧显示帮助图标（仅标题栏存在时生效）。
+    in property <bool> show-help: false;
     // 折叠状态变化后的回调（新状态）。
     callback toggled(bool);
+    // 帮助图标点击；由调用方弹出说明或打开帮助入口。
+    callback help-clicked();
     // 标题栏高度；折叠时卡片高度可按此收缩。
     out property <length> header-height: Theme.toolbar-height;
 
     // 是否有标题栏：可折叠或提供了标题。
     property <bool> has-header: root.collapsible || root.title != "";
+    // 帮助图标占用宽度（含右侧 8px 内边距）。
+    property <length> help-width: root.show-help ? Theme.control-height-sm + Theme.spacing-8 : Theme.spacing-0;
 
     // 切换折叠状态并通知外部。
     function toggle() {
@@ -55,7 +62,7 @@ export component Card inherits Rectangle {
 
         Text {
             x: Theme.spacing-20;
-            width: parent.width - Theme.spacing-20 - Theme.control-height-sm - Theme.spacing-8;
+            width: parent.width - root.help-width - Theme.spacing-20 - Theme.control-height-sm - Theme.spacing-8;
             height: parent.height;
             text: root.title;
             color: Theme.text;
@@ -66,7 +73,7 @@ export component Card inherits Rectangle {
         }
 
         FeatherIcon {
-            x: parent.width - Theme.control-height-sm - Theme.spacing-8;
+            x: parent.width - root.help-width - Theme.control-height-sm - Theme.spacing-8;
             y: (parent.height - self.height) / 2;
             glyph: root.expanded ? FeatherIcons.chevron_down : FeatherIcons.chevron_right;
             icon-size: Theme.icon-size-sm;
@@ -104,9 +111,21 @@ export component Card inherits Rectangle {
                 return reject;
             }
         }
+
+        // 帮助图标：位于 chevron 右侧，独立可聚焦按钮（读取完整标题作为无障碍名称）。
+        if root.show-help : IconButton {
+            x: parent.width - Theme.control-height-sm - Theme.spacing-8;
+            y: (parent.height - self.height) / 2;
+            glyph: FeatherIcons.help_circle;
+            label: root.title != "" ? "帮助：" + root.title : "帮助";
+            size: 0;
+            clicked => {
+                root.help-clicked();
+            }
+        }
     }
 
-    // 静态标题栏：仅展示标题，不参与键盘导航。
+    // 静态标题栏：仅展示标题，不参与键盘导航；可带帮助图标。
     if !root.collapsible && root.title != "" : Rectangle {
         width: 100%;
         height: root.header-height;
@@ -114,7 +133,7 @@ export component Card inherits Rectangle {
 
         Text {
             x: Theme.spacing-20;
-            width: parent.width - Theme.spacing-20 * 2;
+            width: parent.width - root.help-width - Theme.spacing-20 * 2;
             height: parent.height;
             text: root.title;
             color: Theme.text;
@@ -122,6 +141,17 @@ export component Card inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             accessible-role: AccessibleRole.text;
+        }
+
+        if root.show-help : IconButton {
+            x: parent.width - Theme.control-height-sm - Theme.spacing-8;
+            y: (parent.height - self.height) / 2;
+            glyph: FeatherIcons.help_circle;
+            label: root.title != "" ? "帮助：" + root.title : "帮助";
+            size: 0;
+            clicked => {
+                root.help-clicked();
+            }
         }
     }
 

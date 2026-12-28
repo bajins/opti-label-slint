@@ -1,5 +1,6 @@
 // 表单行：左侧固定 130px 标签（11.2px 弱化色、左对齐），右侧控件经 @children 注入并横向拉伸。
-// 字段错误态在控件下方就地显示危险色提示；错误行仅在有文案时占位，标签仍与控件行垂直居中。
+// 字段错误态在控件下方就地显示危险色提示；控件行高度固定为控件自身高度（标签与其垂直居中），
+// 错误行仅在有提示时占位，出现错误时 FormRow 总高度按错误行增加（表单容器可滚动）。
 
 import { Theme } from "../theme.slint";
 
@@ -11,8 +12,8 @@ export component FormRow inherits Rectangle {
     // 字段级错误提示；非空时在控件下方显示。
     in property <string> error-text;
 
-    // 错误文案显示状态。
-    property <bool> error-visible: root.error-text != "";
+    // 错误文案显示状态：显式 error 或带错误文案均触发。
+    property <bool> error-visible: root.error || root.error-text != "";
     // 错误行高度（含与控件间距）；无错误时为 0，标签仍只对齐控件行。
     property <length> error-extent: root.error-visible ? error-label.preferred-height + Theme.spacing-2 : Theme.spacing-0;
 
