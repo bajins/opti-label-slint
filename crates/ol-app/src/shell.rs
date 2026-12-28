@@ -16,7 +16,7 @@ use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{CloseAction, Role, SYSTEM_ACTOR, User};
 use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 use open::that as open_url;
-use slint::{ComponentHandle, Image, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use tracing::{error, info, warn};
 
 use crate::about::build_about_info;
@@ -190,6 +190,11 @@ pub fn bind(controller: &Rc<StartupController>) {
     {
         let controller = Rc::clone(controller);
         window.on_shell_toggle_group(move |index| toggle_group(&controller, index));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        window.on_shell_nav_key(move |key| handle_nav_key(&controller, key));
     }
 
     {
@@ -787,6 +792,7 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     window.set_shell_fullscreen_active(false);
     window.window().set_fullscreen(false);
     refresh_nav(controller, user.role);
+    focus_current_nav_page(controller);
     refresh_countdown(controller);
     window.set_page(PAGE_PLACEHOLDER);
     // 新会话从登录成功起视为活跃：此后开始的识别按当前代际登记并进入 UI 队列。
@@ -943,6 +949,128 @@ fn select_page(controller: &Rc<StartupController>, page: i32) {
         return;
     };
     let _ = activate_page(controller, page);
+    focus_current_nav_page(controller);
+}
+
+/// 把导航树键盘焦点行定位到当前页面所在行。
+///
+/// 形参 `controller`：启动流控制器。
+fn focus_current_nav_page(controller: &StartupController) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let Some(current) = controller.shell.borrow().current_page else {
+        return;
+    };
+    let rows = window.get_shell_nav_rows();
+    let page_index = current.index();
+    for index in 0..rows.row_count() {
+        if let Some(row) = rows.row_data(index)
+            && !row.group
+            && row.page == page_index
+        {
+            window.set_shell_nav_focus(i32::try_from(index).unwrap_or(0));
+            return;
+        }
+    }
+}
+
+/// 处理导航树方向键/Enter：按可见行移动焦点，落到页面行即切换页面。
+///
+/// 键值：0 上、1 下、2 左、3 右、4 Home、5 End、6 激活。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `key`：Sidebar 传入的键编码。
+fn handle_nav_key(controller: &Rc<StartupController>, key: i32) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let rows = window.get_shell_nav_rows();
+    let count = rows.row_count();
+    if count == 0 {
+        return;
+    }
+    let raw_focus = window.get_shell_nav_focus();
+    let focus = if raw_focus >= 0 && (raw_focus as usize) < count {
+        raw_focus as usize
+    } else {
+        // 尚无焦点时从当前页面行开始；找不到时落在首行。
+        let current = controller.shell.borrow().current_page.map(PageId::index);
+        (0..count)
+            .find(|&index| {
+                rows.row_data(index)
+                    .is_some_and(|row| !row.group && Some(row.page) == current)
+            })
+            .unwrap_or(0)
+    };
+    let Some(row) = rows.row_data(focus) else {
+        return;
+    };
+    let mut target = focus;
+    match key {
+        0 => {
+            target = target.saturating_sub(1);
+        }
+        1 => {
+            if target + 1 < count {
+                target += 1;
+            }
+        }
+        2 => {
+            if row.group {
+                if row.expanded {
+                    toggle_group(controller, row.group_index);
+                    window.set_shell_nav_focus(i32::try_from(focus).unwrap_or(0));
+                    return;
+                }
+            } else if let Some(parent) = (0..focus).rev().find(|&index| {
+                rows.row_data(index)
+                    .is_some_and(|item| item.group && item.group_index == row.group_index)
+            }) {
+                target = parent;
+            } else {
+                return;
+            }
+        }
+        3 => {
+            if row.group {
+                if !row.expanded {
+                    toggle_group(controller, row.group_index);
+                    window.set_shell_nav_focus(i32::try_from(focus).unwrap_or(0));
+                    return;
+                }
+                if focus + 1 < count
+                    && rows
+                        .row_data(focus + 1)
+                        .is_some_and(|next| !next.group && next.group_index == row.group_index)
+                {
+                    target = focus + 1;
+                } else {
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+        4 => target = 0,
+        5 => target = count - 1,
+        6 => {
+            if row.group {
+                toggle_group(controller, row.group_index);
+                window.set_shell_nav_focus(i32::try_from(focus).unwrap_or(0));
+            } else {
+                select_page(controller, row.page);
+            }
+            return;
+        }
+        _ => return,
+    }
+    window.set_shell_nav_focus(i32::try_from(target).unwrap_or(0));
+    if let Some(target_row) = rows.row_data(target)
+        && !target_row.group
+    {
+        select_page(controller, target_row.page);
+    }
 }
 
 /// 切换导航分组展开状态并重建导航行模型。
@@ -1154,6 +1282,7 @@ fn reset_shell_properties(window: &AppWindow) {
     window.set_shell_current_page(-1);
     window.set_shell_page_title("".into());
     window.set_shell_nav_rows(ModelRc::new(VecModel::from(Vec::new())));
+    window.set_shell_nav_focus(-1);
     window.set_shell_search_results(ModelRc::new(VecModel::from(Vec::new())));
     window.set_shell_countdown_visible(false);
 }
@@ -1173,10 +1302,18 @@ fn take_screenshot(controller: &Rc<StartupController>) {
         }
     };
     let (width, height) = (buffer.width(), buffer.height());
-    let Some(image) = RgbaImage::from_raw(width, height, buffer.as_bytes().to_vec()) else {
+    let Some(full) = RgbaImage::from_raw(width, height, buffer.as_bytes().to_vec()) else {
         error!("截图数据格式无效");
         return;
     };
+    let fullscreen = window.get_shell_fullscreen_active();
+    let scale = window.window().scale_factor();
+    let Some((x, y, crop_w, crop_h)) = page_snapshot_rect(width, height, scale, fullscreen) else {
+        error!("截图区域超出窗口范围");
+        return;
+    };
+    // 源仅截取当前页内容区（userContentArea）：裁掉侧边栏（270px）与顶栏（40px，全屏时无）。
+    let image = image::imageops::crop_imm(&full, x, y, crop_w, crop_h).to_image();
 
     let mut dialog = rfd::FileDialog::new()
         .set_file_name("snapshot.png")
@@ -1190,6 +1327,35 @@ fn take_screenshot(controller: &Rc<StartupController>) {
     if let Err(error) = image.save_with_format(&path, ImageFormat::Png) {
         error!("保存截图失败：{error}");
     }
+}
+
+/// 计算当前页内容区在窗口快照中的裁剪矩形（物理像素）。
+///
+/// 形参 `width`/`height`：窗口快照像素尺寸；
+/// 形参 `scale`：窗口缩放因子（逻辑像素 → 物理像素）；
+/// 形参 `fullscreen`：是否全屏（全屏时顶栏隐藏）。
+///
+/// 内容区 = 去掉左侧 270px 侧边栏与 40px 顶栏后的区域；超出窗口时返回 `None`。
+fn page_snapshot_rect(
+    width: u32,
+    height: u32,
+    scale: f32,
+    fullscreen: bool,
+) -> Option<(u32, u32, u32, u32)> {
+    const SIDEBAR_WIDTH: f32 = 270.0;
+    const HEADER_HEIGHT: f32 = 40.0;
+    if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let left = ((SIDEBAR_WIDTH * scale).round() as i64).clamp(0, i64::from(width)) as u32;
+    let top = ((if fullscreen { 0.0 } else { HEADER_HEIGHT } * scale).round() as i64)
+        .clamp(0, i64::from(height)) as u32;
+    let crop_w = width.checked_sub(left)?;
+    let crop_h = height.checked_sub(top)?;
+    if crop_w == 0 || crop_h == 0 {
+        return None;
+    }
+    Some((left, top, crop_w, crop_h))
 }
 
 /// 返回当前用户主目录，供截图对话框作为初始目录。
@@ -1217,9 +1383,29 @@ mod tests {
     use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 
     use super::{
-        ShellState, WATCH_AUTO_START_FAILED_TITLE, cached_page, plan_auto_start,
-        reset_dialog_state, reset_session, with_page,
+        ShellState, WATCH_AUTO_START_FAILED_TITLE, cached_page, page_snapshot_rect,
+        plan_auto_start, reset_dialog_state, reset_session, with_page,
     };
+
+    #[test]
+    fn should_crop_screenshot_to_page_content_area() {
+        assert_eq!(
+            page_snapshot_rect(1920, 1080, 1.0, false),
+            Some((270, 40, 1650, 1040))
+        );
+        assert_eq!(
+            page_snapshot_rect(1920, 1080, 1.0, true),
+            Some((270, 0, 1650, 1080))
+        );
+        assert_eq!(
+            page_snapshot_rect(2880, 1620, 1.5, false),
+            Some((405, 60, 2475, 1560))
+        );
+        // 窗口小于侧边栏/顶栏时没有可截内容区。
+        assert_eq!(page_snapshot_rect(200, 100, 1.0, false), None);
+        assert_eq!(page_snapshot_rect(1920, 1080, 0.0, false), None);
+        assert_eq!(page_snapshot_rect(0, 1080, 1.0, false), None);
+    }
     use crate::dialog::{DialogLayer, DialogUiState};
     use crate::image_preview::PreviewState;
     use crate::nav::PageId;

@@ -129,6 +129,36 @@ component SearchDialog inherits Rectangle {
                 root.move-selection(-1);
                 return accept;
             }
+            // 焦点陷阱：搜索框、打开、关闭之间循环，Tab 不逃逸到遮罩后。
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if (root.results.length > 0) {
+                    if (backwards) {
+                        if (search-input.has-focus) {
+                            cancel-button.take-focus();
+                        } else if (open-button.has-focus) {
+                            search-input.take-focus();
+                        } else {
+                            open-button.take-focus();
+                        }
+                    } else {
+                        if (search-input.has-focus) {
+                            open-button.take-focus();
+                        } else if (open-button.has-focus) {
+                            cancel-button.take-focus();
+                        } else {
+                            search-input.take-focus();
+                        }
+                    }
+                } else {
+                    if (search-input.has-focus && !backwards) {
+                        cancel-button.take-focus();
+                    } else {
+                        search-input.take-focus();
+                    }
+                }
+                return accept;
+            }
             return reject;
         }
 
@@ -255,7 +285,7 @@ component SearchDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    Button {
+                    open-button := Button {
                         text: "打开";
                         enabled: root.results.length > 0;
                         clicked => {
@@ -383,6 +413,11 @@ component ThemeDialog inherits Rectangle {
                 root.close();
                 return accept;
             }
+            // 焦点陷阱：主题弹窗只有关闭按钮可聚焦，Tab 不逃逸到遮罩后。
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                close-button.take-focus();
+                return accept;
+            }
             return reject;
         }
 
@@ -430,6 +465,7 @@ component ThemeDialog inherits Rectangle {
                         horizontal-stretch: 1;
                         clicked => {
                             root.dark = false;
+                            root.apply(root.dark, root.accent);
                         }
                     }
 
@@ -439,6 +475,7 @@ component ThemeDialog inherits Rectangle {
                         horizontal-stretch: 1;
                         clicked => {
                             root.dark = true;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                 }
@@ -457,6 +494,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 0;
                         clicked => {
                             root.accent = 0;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                     AccentSwatch {
@@ -464,6 +502,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 1;
                         clicked => {
                             root.accent = 1;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                     AccentSwatch {
@@ -471,6 +510,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 2;
                         clicked => {
                             root.accent = 2;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                     AccentSwatch {
@@ -478,6 +518,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 3;
                         clicked => {
                             root.accent = 3;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                     AccentSwatch {
@@ -485,6 +526,7 @@ component ThemeDialog inherits Rectangle {
                         active: root.accent == 4;
                         clicked => {
                             root.accent = 4;
+                            root.apply(root.dark, root.accent);
                         }
                     }
                 }
@@ -493,18 +535,11 @@ component ThemeDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
 
-                    Button {
-                        text: "取消";
+                    close-button := Button {
+                        text: "关闭";
                         variant: 2;
                         clicked => {
                             root.close();
-                        }
-                    }
-
-                    Button {
-                        text: "应用";
-                        clicked => {
-                            root.apply(root.dark, root.accent);
                         }
                     }
                 }
@@ -514,7 +549,7 @@ component ThemeDialog inherits Rectangle {
 
     // 弹窗出现时把键盘焦点移入对话框，保证 Esc 能关闭弹窗。
     init => {
-        dialog-scope.focus();
+        close-button.take-focus();
     }
 }
 
@@ -578,6 +613,10 @@ component DiagnosticsDialog inherits Rectangle {
                 root.close();
                 return accept;
             }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                close-button.take-focus();
+                return accept;
+            }
             return reject;
         }
 
@@ -628,7 +667,7 @@ component DiagnosticsDialog inherits Rectangle {
                 HorizontalLayout {
                     alignment: end;
 
-                    Button {
+                    close-button := Button {
                         text: "关闭";
                         clicked => {
                             root.close();
@@ -639,9 +678,9 @@ component DiagnosticsDialog inherits Rectangle {
         }
     }
 
-    // 弹窗出现时把键盘焦点移入对话框，保证 Esc 能关闭弹窗。
+    // 弹窗出现时把键盘焦点移入「关闭」，保证 Esc/Tab 焦点圈闭。
     init => {
-        dialog-scope.focus();
+        close-button.take-focus();
     }
 }
 
@@ -666,6 +705,8 @@ export component Shell inherits Rectangle {
     in property <string> login-time;
     // 导航行模型。
     in property <[NavRow]> nav-rows;
+    // 导航树键盘焦点行下标（-1 无焦点）。
+    in-out property <int> nav-focus: -1;
     // 当前页面编号。
     in property <int> current-page: -1;
     // 当前页面标题。
@@ -695,6 +736,8 @@ export component Shell inherits Rectangle {
     callback nav-select(int);
     // 折叠/展开分组。
     callback toggle-group(int);
+    // 导航树键盘导航（0 上 1 下 2 左 3 右 4 Home 5 End 6 激活）。
+    callback nav-key(int);
     // 退出登录。
     callback logout();
     // 搜索关键字变化。
@@ -867,12 +910,13 @@ export component Shell inherits Rectangle {
             background: Theme.bg;
 
             HorizontalLayout {
-                Sidebar {
+                sidebar := Sidebar {
                     app-name: root.app-name;
                     version: root.version;
                     homepage: root.homepage;
                     admin: root.admin;
                     nav-rows: root.nav-rows;
+                    nav-focus: root.nav-focus;
                     current-page: root.current-page;
 
                     theme-clicked => {
@@ -893,6 +937,9 @@ export component Shell inherits Rectangle {
                     }
                     toggle-group(index) => {
                         root.toggle-group(index);
+                    }
+                    nav-key(key) => {
+                        root.nav-key(key);
                     }
                     homepage-clicked => {
                         root.homepage-open();
@@ -1061,7 +1108,7 @@ export component Shell inherits Rectangle {
             accent <=> root.theme-accent;
 
             apply(dark, accent) => {
-                root.theme-visible = false;
+                // 源点击主题缩略图立即应用并持久化，弹窗保持打开；关闭/Esc 后保持选择。
                 root.theme-apply(dark, accent);
             }
             close => {
@@ -1180,6 +1227,7 @@ export component Shell inherits Rectangle {
     }
 
     init => {
-        shortcut-scope.focus();
+        // 源登录后聚焦导航树；侧边栏不在时退回快捷键作用域。
+        sidebar.focus-nav();
     }
 }

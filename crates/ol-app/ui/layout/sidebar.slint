@@ -59,12 +59,16 @@ component NavRowItem inherits Rectangle {
     in property <NavRow> data;
     // 是否为当前页面。
     in property <bool> selected: false;
+    // 是否为导航树键盘焦点行。
+    in property <bool> focused: false;
     // 行被点击。
     callback activated();
 
     height: 32px;
     border-radius: Theme.radius-md;
-    background: root.selected ? Theme.primary.with-alpha(0.14) : (touch.has-hover ? Theme.bg : transparent);
+    border-width: root.focused ? 1px : 0px;
+    border-color: Theme.primary;
+    background: root.selected ? Theme.primary.with-alpha(0.14) : (root.focused ? Theme.primary.with-alpha(0.08) : (touch.has-hover ? Theme.bg : transparent));
 
     accessible-role: button;
     accessible-label: root.data.title;
@@ -115,6 +119,8 @@ export component Sidebar inherits Rectangle {
     in property <bool> admin: false;
     // 扁平导航行模型。
     in property <[NavRow]> nav-rows;
+    // 导航树键盘焦点行下标（-1 表示无焦点）。
+    in-out property <int> nav-focus: -1;
     // 当前页面编号；-1 表示未选择。
     in property <int> current-page: -1;
 
@@ -128,10 +134,17 @@ export component Sidebar inherits Rectangle {
     callback page-selected(int);
     // 折叠/展开分组。
     callback toggle-group(int);
+    // 导航树键盘导航（0 上 1 下 2 左 3 右 4 Home 5 End 6 激活）。
+    callback nav-key(int);
     // 打开应用主页。
     callback homepage-clicked();
     // 双击品牌区（Logo + 应用名）打开关于弹窗。
     callback brand-double-clicked();
+
+    // 把键盘焦点移入导航树（登录/返回主界面时由 Shell 调用）。
+    public function focus-nav() {
+        nav-scope.focus();
+    }
 
     width: 270px;
     height: 100%;
@@ -282,25 +295,66 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        // 导航树：内容高度取布局首选高度，超出时滚动。
-        Flickable {
+        // 导航树：内容高度取布局首选高度，超出时滚动；根 FocusScope 承接方向键导航。
+        nav-scope := FocusScope {
             vertical-stretch: 1;
-            interactive: true;
-            content-width: 246px;
-            content-height: nav-list.preferred-height;
+            width: 100%;
 
-            nav-list := VerticalLayout {
-                width: 246px;
-                spacing: 2px;
+            key-pressed(event) => {
+                if event.text == Key.UpArrow {
+                    root.nav-key(0);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.nav-key(1);
+                    return accept;
+                }
+                if event.text == Key.LeftArrow {
+                    root.nav-key(2);
+                    return accept;
+                }
+                if event.text == Key.RightArrow {
+                    root.nav-key(3);
+                    return accept;
+                }
+                if event.text == Key.Home {
+                    root.nav-key(4);
+                    return accept;
+                }
+                if event.text == Key.End {
+                    root.nav-key(5);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Space {
+                    root.nav-key(6);
+                    return accept;
+                }
+                return reject;
+            }
 
-                for row in root.nav-rows : NavRowItem {
-                    data: row;
-                    selected: !row.group && row.page == root.current-page;
-                    activated => {
-                        if row.group {
-                            root.toggle-group(row.group-index);
-                        } else {
-                            root.page-selected(row.page);
+            Flickable {
+                width: 100%;
+                height: 100%;
+                interactive: true;
+                content-width: 246px;
+                content-height: nav-list.preferred-height;
+
+                nav-list := VerticalLayout {
+                    width: 246px;
+                    spacing: 2px;
+
+                    for row[index] in root.nav-rows : NavRowItem {
+                        data: row;
+                        selected: !row.group && row.page == root.current-page;
+                        focused: index == root.nav-focus;
+                        activated => {
+                            root.nav-focus = index;
+                            root.focus-nav();
+                            if row.group {
+                                root.toggle-group(row.group-index);
+                            } else {
+                                root.page-selected(row.page);
+                            }
                         }
                     }
                 }
@@ -334,5 +388,10 @@ export component Sidebar inherits Rectangle {
                 }
             }
         }
+    }
+
+    // 侧边栏创建后默认将焦点交给导航树（源登录后导航树聚焦）。
+    init => {
+        nav-scope.focus();
     }
 }

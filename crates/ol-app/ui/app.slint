@@ -380,6 +380,8 @@ export component AppWindow inherits Window {
     in-out property <int> shell-current-page: -1;
     in property <string> shell-page-title;
     in property <[NavRow]> shell-nav-rows;
+    // 导航树键盘焦点行下标（-1 无焦点）。
+    in-out property <int> shell-nav-focus: -1;
     in property <[SearchResult]> shell-search-results;
     in property <string> shell-app-name;
     in property <string> shell-version;
@@ -449,6 +451,8 @@ export component AppWindow inherits Window {
     callback shell-nav-select(int);
     // 主界面导航：折叠/展开分组。
     callback shell-toggle-group(int);
+    // 主界面导航：键盘导航（0 上 1 下 2 左 3 右 4 Home 5 End 6 激活）。
+    callback shell-nav-key(int);
     // 主界面：退出登录。
     callback shell-logout();
     // 主界面：搜索关键字变化。
@@ -686,6 +690,7 @@ export component AppWindow inherits Window {
                 updated-at: root.shell-updated-at;
                 login-time: root.shell-login-time;
                 nav-rows: root.shell-nav-rows;
+                nav-focus: root.shell-nav-focus;
                 current-page: root.shell-current-page;
                 page-title: root.shell-page-title;
                 countdown-text: root.shell-countdown-text;
@@ -705,6 +710,9 @@ export component AppWindow inherits Window {
                 }
                 toggle-group(index) => {
                     root.shell-toggle-group(index);
+                }
+                nav-key(key) => {
+                    root.shell-nav-key(key);
                 }
                 logout => {
                     root.shell-logout();
