@@ -33,6 +33,7 @@ import { LicensePage } from "pages/license.slint";
 import { DbSetupPage } from "pages/db_setup.slint";
 import { LoginPage } from "pages/login.slint";
 import { DeveloperPage } from "pages/developer.slint";
+import { StartupErrorPage } from "pages/startup_error.slint";
 import { Shell, SearchResult } from "pages/shell.slint";
 import { NavRow } from "layout/sidebar.slint";
 import { TitleBar } from "widgets/title_bar.slint";
@@ -417,64 +418,6 @@ component ConfirmExitDialog inherits Rectangle {
     }
 }
 
-// 启动错误页：无输入控件，Tab 焦点保持在页面内，不进入标题栏窗口按钮。
-component StartupErrorPage inherits Rectangle {
-    in property <string> title;
-    in property <string> text;
-
-    background: Theme.bg;
-
-    error-scope := FocusScope {
-        width: 100%;
-        height: 100%;
-
-        capture-key-pressed(event) => {
-            if event.text == Key.Tab || event.text == Key.Backtab {
-                return accept;
-            }
-            return reject;
-        }
-
-        VerticalLayout {
-            alignment: center;
-            padding: Theme.spacing-24;
-
-            Card {
-                width: 480px;
-                height: startup-error-layout.preferred-height + 40px;
-
-                startup-error-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
-
-                    Text {
-                        text: root.title;
-                        color: Theme.text;
-                        font-size: 18px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-
-                    Text {
-                        text: root.text;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-md;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                    }
-                }
-            }
-        }
-    }
-
-    init => {
-        error-scope.focus();
-    }
-}
-
 export component AppWindow inherits Window {
     // 应用默认字体；中文等 Inter 未覆盖字形由系统字体回退。
     default-font-family: "Inter";
@@ -492,9 +435,11 @@ export component AppWindow inherits Window {
     in-out property <bool> trial-mode: false;
     // 系统托盘是否可用；关闭流程与登录后自动恢复监控据此回退（弹窗始终显示三项）。
     in-out property <bool> tray-available: false;
-    // 启动错误页标题与内容。
+    // 启动错误页标题、内容、日志目录与重试可用性。
     in-out property <string> startup-error-title: "启动失败";
     in-out property <string> startup-error-text;
+    in-out property <string> startup-error-log-path;
+    in-out property <bool> startup-error-retry-enabled: false;
 
     // 启动期标题栏倒计时文本、可见性与级别（0 无、1 预警、2 危险）。
     in property <string> startup-countdown-text;
@@ -522,6 +467,9 @@ export component AppWindow inherits Window {
     in-out property <string> db-setup-error-text;
     in-out property <bool> db-setup-success: false;
     in-out property <bool> db-setup-busy: false;
+    // 数据库修复模式与原因说明（无启用管理员时由 Rust 设置）。
+    in-out property <bool> db-setup-repair-mode: false;
+    in-out property <string> db-setup-repair-notice;
 
     // 登录页状态。
     in-out property <string> login-username;
@@ -613,6 +561,12 @@ export component AppWindow inherits Window {
     callback submit-developer();
     // 从开发者验证页返回登录页。
     callback back-to-login();
+    // 启动错误页：释放单实例锁与已打开资源后重启应用。
+    callback startup-error-retry();
+    // 启动错误页：打开日志目录。
+    callback startup-error-open-log();
+    // 启动错误页：退出应用。
+    callback startup-error-exit();
 
     // 主界面导航：选择页面。
     callback shell-nav-select(int);
@@ -713,6 +667,7 @@ export component AppWindow inherits Window {
             if page == 0 : LoadingPage {
                 width: parent.width;
                 height: parent.height;
+                app-name: root.app-name;
             }
 
             // 许可证激活页。
@@ -755,6 +710,8 @@ export component AppWindow inherits Window {
                 error-text: root.db-setup-error-text;
                 success: root.db-setup-success;
                 busy: root.db-setup-busy;
+                repair-mode: root.db-setup-repair-mode;
+                repair-notice: root.db-setup-repair-notice;
 
                 submit => {
                     root.submit-db-setup();
@@ -765,6 +722,7 @@ export component AppWindow inherits Window {
             if page == 3 : LoginPage {
                 width: parent.width;
                 height: parent.height;
+                app-name: root.app-name;
 
                 username <=> root.login-username;
                 password <=> root.login-password;
@@ -804,12 +762,24 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 启动错误页（单实例冲突、启动异常等）：关闭窗口即退出程序。
+            // 启动错误页（单实例冲突、启动异常等）：提供重试、打开日志目录与退出。
             if page == 9 : StartupErrorPage {
                 width: parent.width;
                 height: parent.height;
                 title: root.startup-error-title;
                 text: root.startup-error-text;
+                log-path: root.startup-error-log-path;
+                retry-enabled: root.startup-error-retry-enabled;
+
+                retry => {
+                    root.startup-error-retry();
+                }
+                open-log-dir => {
+                    root.startup-error-open-log();
+                }
+                exit => {
+                    root.startup-error-exit();
+                }
             }
 
             // 主界面壳：登录成功后进入，顶栏 + 侧栏 + 内容占位。

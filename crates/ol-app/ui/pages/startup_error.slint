@@ -1,0 +1,145 @@
+// 启动错误页：展示错误标题、正文与日志目录，提供重试、打开日志目录与退出。
+// 「重试」由 Rust 释放单实例锁与已打开资源后以当前工作目录启动新进程；单实例冲突时
+// 没有可释放的守卫，页面隐藏重试并只保留日志与退出。
+
+import { Theme } from "../theme.slint";
+import { Button } from "../widgets/button.slint";
+import { Card } from "../widgets/card.slint";
+
+export component StartupErrorPage inherits Rectangle {
+    // 错误标题。
+    in property <string> title;
+    // 错误正文。
+    in property <string> text;
+    // 日志目录绝对路径。
+    in property <string> log-path;
+    // 是否显示「重试」（已在运行冲突时没有可释放的实例守卫）。
+    in property <bool> retry-enabled: false;
+
+    // 重启应用。
+    callback retry();
+    // 打开日志目录。
+    callback open-log-dir();
+    // 退出应用。
+    callback exit();
+
+    background: Theme.bg;
+
+    // 启动页焦点陷阱：动作按钮首尾回绕，焦点不逃逸到标题栏窗口按钮。
+    error-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if !backwards {
+                    if exit-button.has-focus {
+                        if root.retry-enabled {
+                            retry-button.take-focus();
+                        } else {
+                            open-log-button.take-focus();
+                        }
+                        return accept;
+                    }
+                } else {
+                    if root.retry-enabled && retry-button.has-focus {
+                        exit-button.take-focus();
+                        return accept;
+                    }
+                    if !root.retry-enabled && open-log-button.has-focus {
+                        exit-button.take-focus();
+                        return accept;
+                    }
+                }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            cross-axis-alignment: center;
+            padding: Theme.spacing-24;
+
+            Card {
+                width: 520px;
+                height: error-layout.preferred-height + 60px;
+                background: Theme.bg;
+                border-radius: Theme.radius-login;
+                drop-shadow-blur: Theme.shadow-blur-3;
+                drop-shadow-offset-y: Theme.shadow-offset-y-lg;
+                drop-shadow-color: Theme.shadow.with-alpha(0.25);
+
+                error-layout := VerticalLayout {
+                    x: 36px;
+                    y: 30px;
+                    width: parent.width - 72px;
+                    height: parent.height - 60px;
+                    spacing: Theme.spacing-14;
+
+                    Text {
+                        text: root.title;
+                        color: Theme.text;
+                        font-size: Theme.font-title-2;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.text;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-md;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "日志目录：" + root.log-path;
+                        color: Theme.muted;
+                        font-size: Theme.font-size-sm;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.spacing-8;
+
+                        // 重试保持实例存在、仅在无守卫时隐藏，便于焦点陷阱引用。
+                        retry-button := Button {
+                            text: "重试";
+                            visible: root.retry-enabled;
+                            clicked => {
+                                root.retry();
+                            }
+                        }
+
+                        open-log-button := Button {
+                            text: "打开日志目录";
+                            variant: 2;
+                            clicked => {
+                                root.open-log-dir();
+                            }
+                        }
+
+                        exit-button := Button {
+                            text: "退出";
+                            variant: 2;
+                            clicked => {
+                                root.exit();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        if root.retry-enabled {
+            retry-button.take-focus();
+        } else {
+            open-log-button.take-focus();
+        }
+    }
+}

@@ -5,7 +5,7 @@
 //! 数据库可用后，由 [`ensure_services`] 一次性填充连接池、系统配置与认证服务。
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use ol_core::config::Config;
 use ol_core::db::{DbName, DbPool, has_enabled_admin, open_pool, run_migrations, validate_db_open};
@@ -22,6 +22,7 @@ use ol_core::service::ocr_label_tpl::OcrLabelTplService;
 use ol_core::service::printer_tpl::PrinterTplService;
 use ol_core::service::system_config::SystemConfigService;
 use ol_core::service::user::UserService;
+use ol_core::single_instance::InstanceGuard;
 use ol_ocr::engine::{OneOcrPool, PaddlePool};
 use ol_print::discovery::DiscoveryService;
 use ol_server::DiscoveryApiState;
@@ -103,6 +104,32 @@ pub struct AppContext {
     pub tasks: Arc<TaskRunner>,
     /// 会话代际号；登出或授权到期时推进，用于丢弃旧会话在途结果。
     pub session_epoch: SessionEpoch,
+    /// 单实例守卫：启动时获取，应用运行期间保持文件锁；重试路径取出并丢弃后启动新进程。
+    pub instance_guard: Mutex<Option<InstanceGuard>>,
+}
+
+/// 获取互斥锁；锁中毒时取回内部值，启动流程不因单次中毒而失败。
+///
+/// 形参 `mutex`：目标互斥锁。
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl AppContext {
+    /// 存入单实例守卫；应用运行期间由上下文持有文件锁。
+    ///
+    /// 形参 `guard`：启动时获取的单实例守卫。
+    pub fn store_instance_guard(&self, guard: InstanceGuard) {
+        *lock_or_recover(&self.instance_guard) = Some(guard);
+    }
+
+    /// 取出并释放单实例守卫，返回此前是否实际持有。
+    ///
+    /// 启动错误页的重试路径在启动新进程前调用：守卫在函数返回时丢弃，文件锁随之释放。
+    /// `AlreadyRunning` 启动分支没有上下文，因此不会执行到这里。
+    pub fn release_instance_guard(&self) -> bool {
+        lock_or_recover(&self.instance_guard).take().is_some()
+    }
 }
 
 /// 延迟绑定的试用期记录存储：服务未就绪时读取返回空、写入静默忽略。
@@ -244,6 +271,7 @@ fn build_context_inner(
         ocr_actor: Arc::new(RwLock::new(SYSTEM_ACTOR.to_owned())),
         tasks,
         session_epoch: SessionEpoch::new(),
+        instance_guard: Mutex::new(None),
     }))
 }
 
@@ -452,6 +480,7 @@ mod tests {
     use ol_core::dbpass::DbPassConfig;
     use ol_core::model::Role;
     use ol_core::service::auth::AuthService;
+    use ol_core::single_instance::try_acquire;
     use ol_print::discovery::DiscoveryService;
 
     use super::{
@@ -483,6 +512,29 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_release_instance_guard_so_restart_can_reacquire_lock() {
+        let dir = temp_dir();
+        let lock_path = dir.join("optilabel.lock");
+        let context = build_context(config::defaults(), dir.clone(), "test-fp".to_owned()).unwrap();
+        // 上下文初始没有守卫：重启路径可安全跳过解锁。
+        assert!(!context.release_instance_guard());
+
+        let guard = try_acquire(&lock_path, 0).expect("首次获取单实例守卫");
+        // 持锁期间第二次获取失败：确认锁真实生效，后续断言才有意义。
+        assert!(try_acquire(&lock_path, 0).is_err());
+        context.store_instance_guard(guard);
+        assert!(context.release_instance_guard());
+        // 守卫已丢弃：重启后的新进程可立即重新获取同一把锁。
+        let reacquired = try_acquire(&lock_path, 0).expect("释放后应可重新获取");
+        // 重复释放为空操作，不得 panic。
+        assert!(!context.release_instance_guard());
+
+        drop(reacquired);
+        drop(context);
+        remove_temp_dir(&dir);
     }
 
     #[test]

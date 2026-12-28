@@ -1,5 +1,6 @@
 // 许可证激活页：展示机器指纹与试用状态，支持复制指纹、导入授权文件或进入试用。
-// 状态文案三分支（时间回拨 / 授权已到期 / 试用期已过期）由 Rust 侧计算后通过属性传入。
+// 状态文案三分支（时间回拨 / 授权已到期 / 试用期已过期）由 Rust 侧计算后通过属性传入；
+// 页面可见期间每秒刷新状态与试用按钮，到期立即禁用。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
@@ -60,23 +61,29 @@ export component LicensePage inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
+            cross-axis-alignment: center;
             padding: Theme.spacing-24;
 
             Card {
                 width: 560px;
-                height: content.preferred-height + 40px;
+                height: content.preferred-height + 60px;
+                background: Theme.bg;
+                border-radius: Theme.radius-login;
+                drop-shadow-blur: Theme.shadow-blur-3;
+                drop-shadow-offset-y: Theme.shadow-offset-y-lg;
+                drop-shadow-color: Theme.shadow.with-alpha(0.25);
 
                 content := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
+                    x: 36px;
+                    y: 30px;
+                    width: parent.width - 72px;
+                    height: parent.height - 60px;
+                    spacing: Theme.spacing-16;
 
                     Text {
                         text: "许可证激活";
                         color: Theme.text;
-                        font-size: 20px;
+                        font-size: Theme.font-title-2;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }
@@ -88,7 +95,7 @@ export component LicensePage inherits Rectangle {
                         Text {
                             text: "机器指纹：";
                             color: Theme.muted;
-                            font-size: Theme.font-size-md;
+                            font-size: Theme.font-size-sm;
                             vertical-alignment: center;
                         }
 

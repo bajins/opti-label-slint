@@ -32,17 +32,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::{DateTime, NaiveDateTime, Utc};
 use ol_core::audit;
 use ol_core::error::AppError;
-use ol_core::license_service::{Clock, SystemClock};
+use ol_core::license_service::{Clock, LicenseValidator, SystemClock};
 use ol_core::model::{Role, User};
 use ol_ocr::events::OcrDoneEvent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
-use crate::app::{AppState, AppWindow, AppWindowUi, ToastItem, ToastState};
+use crate::app::{AppState, AppWindow, AppWindowUi, ToastItem, ToastState, show_startup_error};
 use crate::context::{self, AppContext};
-use crate::countdown::{self, CountdownLevel};
-use crate::dialog::{DialogUiState, MessageSpec};
+use crate::countdown::{self, CountdownLevel, CountdownText};
+use crate::dialog::DialogUiState;
 use crate::image_preview::PreviewState;
 use crate::nav::PageId;
 use crate::session::Session;
@@ -242,8 +243,8 @@ impl StartupController {
     ///
     /// 形参 `result`：后台启动任务返回的目标状态或错误。
     ///
-    /// 失败时弹出错误消息并回到许可证激活页：启动错误页没有任何恢复入口，
-    /// 用户会滞留在无法操作的页面；回许可证页仍可重新导入授权或重试。
+    /// 失败时进入启动错误页：页面提供「重试」「打开日志目录」「退出」，重试由进程重启
+    /// 完成，避免在同一进程内二次装配服务。
     pub fn apply_startup_state(self: &Rc<Self>, result: Result<StartupState, AppError>) {
         // 先释放闸门：随后的页面回调（重试/导入授权）必须能再次发起启动任务。
         self.end_startup();
@@ -259,8 +260,9 @@ impl StartupController {
                 login::show(self);
             }
             Err(error) => {
-                shell::open_message(self, startup_failure_spec(&error), None);
-                license::show(self);
+                if let Some(window) = self.window.upgrade() {
+                    show_startup_error(&window, "启动失败", &startup_failure_text(&error), true);
+                }
             }
         }
     }
@@ -455,29 +457,106 @@ impl StartupController {
     }
 }
 
-/// 刷新启动期标题栏倒计时文案、颜色级别与可见性。
+/// 启动期倒计时刷新结果：标题栏倒计时与到期守卫动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartupCountdownView {
+    /// 是否执行到期守卫（仅登录页且授权/试用已到期）。
+    pub enforce_expiry: bool,
+    /// 标题栏倒计时；`None` 表示隐藏。
+    pub countdown: Option<CountdownText>,
+}
+
+/// 计算启动期倒计时展示与到期守卫动作。
 ///
-/// 由许可证页与登录页在写入自身状态文案后调用，避免 `header_countdown` 内部的
-/// 试用状态判定早于页面文案计算执行。
+/// 形参 `now_local`：当前本地时间；
+/// 形参 `now_utc`：当前 UTC 时间；
+/// 形参 `page`：当前页面编号；
+/// 形参 `license`：授权校验器。
+///
+/// 登录页是启动流末页：到期时触发守卫回到许可证页；许可证页本身是守卫落点，不重复
+/// 触发（`license::show` 末尾的倒计时刷新会再次调用本函数，必须避免递归）。
+pub(crate) fn startup_countdown_view(
+    now_local: NaiveDateTime,
+    now_utc: DateTime<Utc>,
+    page: i32,
+    license: &LicenseValidator,
+) -> StartupCountdownView {
+    if page == PAGE_LOGIN && countdown::is_expired(now_local, now_utc, license) {
+        return StartupCountdownView {
+            enforce_expiry: true,
+            countdown: None,
+        };
+    }
+    // 源仅在试用有效或正式授权临近过期时显示标题栏倒计时；试用已过期/无授权时
+    // 不显示「试用已过期」倒计时（许可证页状态文案由页面自身展示）。
+    if !license.is_valid() && !license.is_trial_active() {
+        return StartupCountdownView {
+            enforce_expiry: false,
+            countdown: None,
+        };
+    }
+    StartupCountdownView {
+        enforce_expiry: false,
+        countdown: countdown::header_countdown(now_local, now_utc, license),
+    }
+}
+
+/// 启动期到期守卫：失效授权缓存、停止已启动的文件夹监控并回到许可证激活页。
+///
+/// 形参 `controller`：启动流控制器。
+pub(crate) fn enforce_startup_expiry(controller: &Rc<StartupController>) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let view = startup_countdown_view(
+        SystemClock.now_local(),
+        SystemClock.now_utc(),
+        window.get_page(),
+        &controller.context.license,
+    );
+    if !view.enforce_expiry {
+        return;
+    }
+    expire_license(&controller.context);
+    license::show(controller);
+}
+
+/// 失效授权缓存并停止启动期已启动的文件夹监控；守卫可能每秒触发，操作保持幂等。
+///
+/// 形参 `context`：应用运行期上下文。
+fn expire_license(context: &AppContext) {
+    context.license.invalidate_cache();
+    if context.watch_port.is_watching() {
+        context.watch_port.stop_async();
+    }
+}
+
+/// 刷新启动期标题栏倒计时文案、颜色级别与可见性，并在登录页到期时执行守卫。
+///
+/// 由启动期每秒定时器、许可证页与登录页在写入自身状态文案后调用，避免
+/// `header_countdown` 内部的试用状态判定早于页面文案计算执行。许可证页可见期间
+/// 同时刷新状态文案与试用按钮（F2：到期后按钮立即禁用）。
 ///
 /// 形参 `controller`：启动流控制器，提供窗口弱引用与授权校验器。
 pub(crate) fn refresh_startup_countdown(controller: &Rc<StartupController>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    // 源仅在试用有效或正式授权临近过期时显示标题栏倒计时；试用已过期/无授权时
-    // 不显示「试用已过期」倒计时（许可证页状态文案由页面自身展示）。
-    let license = &controller.context.license;
-    if !license.is_valid() && !license.is_trial_active() {
-        window.set_startup_countdown_level(CountdownLevel::None.index());
-        window.set_startup_countdown_visible(false);
-        return;
+    let page = window.get_page();
+    if page == PAGE_LICENSE {
+        license::refresh_state(controller);
     }
-    match countdown::header_countdown(
+    let view = startup_countdown_view(
         SystemClock.now_local(),
         SystemClock.now_utc(),
+        page,
         &controller.context.license,
-    ) {
+    );
+    if view.enforce_expiry {
+        enforce_startup_expiry(controller);
+        return;
+    }
+    match view.countdown {
         Some(countdown) => {
             window.set_startup_countdown_text(countdown.text.into());
             window.set_startup_countdown_level(countdown.level.index());
@@ -490,14 +569,11 @@ pub(crate) fn refresh_startup_countdown(controller: &Rc<StartupController>) {
     }
 }
 
-/// 构造启动失败的错误弹窗规格；标题与正文文案与规格逐字一致。
+/// 构造启动失败的错误正文；标题与正文文案与规格逐字一致。
 ///
 /// 形参 `error`：后台启动任务返回的错误。
-fn startup_failure_spec(error: &AppError) -> MessageSpec {
-    MessageSpec::error(
-        "启动失败",
-        format!("启动过程中发生异常，请重试或联系技术支持。\n{error}"),
-    )
+fn startup_failure_text(error: &AppError) -> String {
+    format!("启动过程中发生异常，请重试或联系技术支持。\n{error}")
 }
 
 /// 后台启动判定：冷启动时重新校验授权，再依次检查数据库、启用管理员与服务装配。
@@ -556,21 +632,27 @@ pub fn prepare_services(context: &AppContext) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
+    use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
     use ol_core::config;
+    use ol_core::dbpass::DbPassStore;
     use ol_core::error::AppError;
+    use ol_core::license_service::{Clock, LicenseValidator, TrialStore};
 
     use super::db_setup::{DbSetupForm, initialize_database};
     use super::{
-        prepare_services, prepare_startup, prepare_startup_after_license, reconcile_toast_model,
-        startup_failure_spec,
+        PAGE_LICENSE, PAGE_LOGIN, expire_license, prepare_services, prepare_startup,
+        prepare_startup_after_license, reconcile_toast_model, startup_countdown_view,
+        startup_failure_text,
     };
-    use crate::context::build_context;
-    use crate::dialog::MessageVariant;
-    use crate::ports::FolderWatchPort;
+    use crate::context::{build_context, build_context_with_ports};
+    use crate::countdown::CountdownLevel;
+    use crate::ports::{EmptyPrinterLister, FolderWatchPort};
     use crate::startup::StartupState;
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -689,12 +771,9 @@ mod tests {
     }
 
     #[test]
-    fn should_build_startup_failure_spec_with_spec_wording() {
-        let spec = startup_failure_spec(&AppError::internal("迁移失败"));
-        assert_eq!(spec.variant, MessageVariant::Error);
-        assert_eq!(spec.title, "启动失败");
+    fn should_build_startup_failure_text_with_spec_wording() {
         assert_eq!(
-            spec.message,
+            startup_failure_text(&AppError::internal("迁移失败")),
             "启动过程中发生异常，请重试或联系技术支持。\n迁移失败"
         );
     }
@@ -747,5 +826,157 @@ mod tests {
                 .map(|item| (item.id, item.message.to_string())),
             Some((9, "九".to_owned()))
         );
+    }
+
+    /// 构造本地日期时间。
+    fn dt(year: i32, month: u32, day: u32, hour: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(year, month, day)
+            .and_then(|date| date.and_hms_opt(hour, 0, 0))
+            .expect("测试日期字面量应合法")
+    }
+
+    /// 固定时钟：本地与 UTC 使用同一时刻。
+    struct FakeClock {
+        /// 当前时间。
+        now: NaiveDateTime,
+    }
+
+    impl Clock for FakeClock {
+        /// 返回固定本地时间。
+        fn now_local(&self) -> NaiveDateTime {
+            self.now
+        }
+
+        /// 返回把固定时间视为 UTC 的时刻。
+        fn now_utc(&self) -> DateTime<Utc> {
+            Utc.from_utc_datetime(&self.now)
+        }
+    }
+
+    /// 内存版试用记录存储。
+    #[derive(Default)]
+    struct MemoryTrialStore {
+        /// 键值集合。
+        values: Mutex<HashMap<String, String>>,
+    }
+
+    impl TrialStore for MemoryTrialStore {
+        /// 读取指定键。
+        fn get(&self, key: &str) -> Option<String> {
+            self.values.lock().unwrap().get(key).cloned()
+        }
+
+        /// 写入指定键。
+        fn set(&self, key: &str, value: &str) {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+        }
+    }
+
+    /// 构造首装时间为 `age_days` 天前的校验器。
+    ///
+    /// 形参 `dir`：测试目录；
+    /// 形参 `now`：当前时间；
+    /// 形参 `age_days`：首装距今天数。
+    fn trial_validator(dir: &Path, now: NaiveDateTime, age_days: i64) -> LicenseValidator {
+        let store = Arc::new(MemoryTrialStore::default());
+        store.set(
+            "first_install_date",
+            &(now - Duration::days(age_days))
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string(),
+        );
+        LicenseValidator::new_with_pubkey(
+            dir.join("license.lic"),
+            DbPassStore::new(dir.join(".dbpass")),
+            store,
+            Arc::new(FakeClock { now }),
+            "unused-test-pubkey".to_owned(),
+        )
+    }
+
+    #[test]
+    fn should_enforce_startup_expiry_only_on_login_page() {
+        let now = dt(2026, 12, 21, 10);
+        let now_utc = Utc.from_utc_datetime(&now);
+
+        let expired_dir = temp_dir();
+        let expired = trial_validator(&expired_dir, now, 31);
+        let login = startup_countdown_view(now, now_utc, PAGE_LOGIN, &expired);
+        assert!(login.enforce_expiry, "登录页试用到期必须触发守卫");
+        assert_eq!(login.countdown, None);
+
+        // 许可证页是守卫落点：不重复触发，避免 show 内刷新递归；到期试用不显示标题栏倒计时。
+        let license_page = startup_countdown_view(now, now_utc, PAGE_LICENSE, &expired);
+        assert!(!license_page.enforce_expiry);
+        assert_eq!(license_page.countdown, None);
+
+        let active_dir = temp_dir();
+        let active = trial_validator(&active_dir, now, 1);
+        let active_view = startup_countdown_view(now, now_utc, PAGE_LOGIN, &active);
+        assert!(!active_view.enforce_expiry);
+        assert_eq!(
+            active_view.countdown.map(|countdown| countdown.level),
+            Some(CountdownLevel::Warning)
+        );
+
+        remove_temp_dir(&expired_dir);
+        remove_temp_dir(&active_dir);
+    }
+
+    /// 记录启动/停止调用的文件夹监控端口。
+    #[derive(Default)]
+    struct RecordingWatch {
+        /// 当前是否处于监控状态。
+        watching: AtomicBool,
+        /// 停止调用次数。
+        stops: AtomicUsize,
+    }
+
+    impl FolderWatchPort for RecordingWatch {
+        /// 返回当前监控状态。
+        fn is_watching(&self) -> bool {
+            self.watching.load(Ordering::SeqCst)
+        }
+
+        /// 标记进入监控状态。
+        fn start(&self, _dir: &Path) -> Result<(), AppError> {
+            self.watching.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+
+        /// 标记停止并计数。
+        fn stop(&self) {
+            self.watching.store(false, Ordering::SeqCst);
+            self.stops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn should_stop_watch_only_when_started_when_license_expires() {
+        let dir = temp_dir();
+        let watch = Arc::new(RecordingWatch::default());
+        let context = build_context_with_ports(
+            config::defaults(),
+            dir.clone(),
+            "test-fp".to_owned(),
+            watch.clone(),
+            Arc::new(EmptyPrinterLister),
+        )
+        .unwrap();
+
+        // 未启动监控：到期守卫不得无谓调用停止。
+        expire_license(&context);
+        assert_eq!(watch.stops.load(Ordering::SeqCst), 0);
+
+        watch.start(Path::new("unused")).unwrap();
+        expire_license(&context);
+        assert_eq!(watch.stops.load(Ordering::SeqCst), 1);
+        assert!(!watch.is_watching(), "到期守卫后监控必须停止");
+
+        drop(context);
+        remove_temp_dir(&dir);
     }
 }

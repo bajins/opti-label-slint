@@ -20,6 +20,8 @@ use ol_core::service::auth::AuthService;
 use slint::{ComponentHandle, Timer};
 
 use super::{PAGE_DB_SETUP, StartupController, login, prepare_services};
+use crate::app::AppWindow;
+use crate::context;
 
 /// 删除半成品数据库文件的最大尝试次数；Windows 上连接池后台线程可能短暂持有句柄。
 const REMOVE_ATTEMPTS: u32 = 50;
@@ -249,6 +251,42 @@ fn sidecar_paths(db_path: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// 数据库修复页的预填值：目标库名与 `.dbpass` 中的连接凭据。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepairPrefill {
+    /// 目标数据库名称。
+    pub db_name: String,
+    /// 数据库账户。
+    pub db_user: String,
+    /// 数据库密码。
+    pub db_password: String,
+    /// SQLCipher 文件加密密码。
+    pub file_password: String,
+}
+
+/// 由 `.dbpass` 配置生成修复页预填值。
+///
+/// 形参 `db_name`：启动状态给出的目标库名（`.dbpass` 无法解密时的兜底）；
+/// 形参 `config`：已解密的 `.dbpass` 配置；`None` 时仅保留目标库名。
+///
+/// 修复既有库必须沿用原文件密码才能打开数据库，因此连接凭据全部取自 `.dbpass`，
+/// 而不是让用户重新输入。
+pub fn repair_prefill(db_name: &str, config: Option<&DbPassConfig>) -> RepairPrefill {
+    match config {
+        Some(config) => RepairPrefill {
+            db_name: config.db_name.clone(),
+            db_user: config.db_user.clone(),
+            db_password: config.db_password.clone(),
+            file_password: config.file_password.clone(),
+        },
+        // `.dbpass` 不可解密时仍给出启动状态中的目标库名，其余字段交给用户填写。
+        None => RepairPrefill {
+            db_name: db_name.to_owned(),
+            ..RepairPrefill::default()
+        },
+    }
+}
+
 /// 绑定数据库初始化页的提交回调。
 ///
 /// 形参 `controller`：启动流控制器，提供数据目录与服务状态。
@@ -264,36 +302,52 @@ pub fn bind(controller: &Rc<StartupController>) {
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn show(controller: &Rc<StartupController>) {
-    show_with_notice(controller, "", None);
-}
-
-/// 进入数据库修复页：显示修复原因并预填既有数据库名，表单用于补建管理员。
-///
-/// 形参 `controller`：启动流控制器；
-/// 形参 `notice`：修复原因提示；
-/// 形参 `db_name`：既有 `.dbpass` 指向的数据库名，预填后默认修复原库而不是新建默认库。
-pub fn show_repair(controller: &Rc<StartupController>, notice: &str, db_name: &str) {
-    show_with_notice(controller, notice, Some(db_name));
-}
-
-/// 进入数据库配置页并设置提示文本与可选的预填数据库名。
-///
-/// 形参 `controller`：启动流控制器；
-/// 形参 `notice`：页面顶部的提示文本，空串表示无提示；
-/// 形参 `db_name`：修复场景下要预填的既有数据库名；`None` 表示保留当前输入。
-fn show_with_notice(controller: &Rc<StartupController>, notice: &str, db_name: Option<&str>) {
     let Some(window) = controller.window.upgrade() else {
         return;
     };
-    if let Some(db_name) = db_name.filter(|name| !name.is_empty()) {
-        window.set_db_name(db_name.into());
-    } else if window.get_db_name().is_empty() {
+    if window.get_db_name().is_empty() {
         window.set_db_name("optilabel".into());
     }
-    window.set_db_setup_error_text(notice.into());
+    window.set_db_setup_repair_mode(false);
+    window.set_db_setup_repair_notice("".into());
+    reset_feedback(&window);
+    window.set_page(PAGE_DB_SETUP);
+}
+
+/// 进入数据库修复页：显示独立标题与修复原因，预填 `.dbpass` 的目标库与连接凭据。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `notice`：修复原因提示；
+/// 形参 `db_name`：既有 `.dbpass` 指向的数据库名，`.dbpass` 不可解密时作为兜底预填。
+pub fn show_repair(controller: &Rc<StartupController>, notice: &str, db_name: &str) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let config = context::db_pass_config(&controller.context);
+    let prefill = repair_prefill(db_name, config.as_ref());
+    window.set_db_name(prefill.db_name.into());
+    window.set_db_user(prefill.db_user.into());
+    window.set_db_password(prefill.db_password.clone().into());
+    window.set_confirm_db_password(prefill.db_password.into());
+    window.set_file_password(prefill.file_password.clone().into());
+    window.set_confirm_file_password(prefill.file_password.into());
+    // 修复必须显式输入新的管理员账户，避免沿用上次残留的密码。
+    window.set_admin_username("".into());
+    window.set_admin_password("".into());
+    window.set_confirm_admin_password("".into());
+    window.set_db_setup_repair_mode(true);
+    window.set_db_setup_repair_notice(notice.into());
+    reset_feedback(&window);
+    window.set_page(PAGE_DB_SETUP);
+}
+
+/// 复位成功与错误提示、忙碌标记。
+///
+/// 形参 `window`：主窗口组件实例。
+fn reset_feedback(window: &AppWindow) {
+    window.set_db_setup_error_text("".into());
     window.set_db_setup_success(false);
     window.set_db_setup_busy(false);
-    window.set_page(PAGE_DB_SETUP);
 }
 
 /// 收集表单并在后台线程执行原子初始化与服务准备，成功后 1 秒进入登录页。
@@ -378,6 +432,7 @@ mod tests {
     use ol_core::model::Role;
     use ol_core::service::auth::AuthService;
 
+    use super::repair_prefill;
     use super::{DbSetupForm, initialize_database, initialize_database_with_admin, validate};
 
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -722,5 +777,53 @@ mod tests {
         );
 
         remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_prefill_repair_form_from_dbpass_target_and_credentials() {
+        let config = DbPassConfig {
+            db_name: "custom-db".to_owned(),
+            db_user: "custom-sa".to_owned(),
+            db_password: "custom-db-pass".to_owned(),
+            file_password: "custom-file-pass".to_owned(),
+            first_install_date: None,
+            last_boot_time: None,
+        };
+
+        // 修复页必须沿用 `.dbpass` 的目标库与文件密码，否则打不开既有库。
+        let prefill = repair_prefill("optilabel", Some(&config));
+        assert_eq!(
+            prefill,
+            super::RepairPrefill {
+                db_name: "custom-db".to_owned(),
+                db_user: "custom-sa".to_owned(),
+                db_password: "custom-db-pass".to_owned(),
+                file_password: "custom-file-pass".to_owned(),
+            }
+        );
+
+        // 配置不可用时只保留启动状态给出的目标库名，其余字段交给用户填写。
+        let fallback = repair_prefill("optilabel", None);
+        assert_eq!(fallback.db_name, "optilabel");
+        assert!(fallback.db_user.is_empty());
+        assert!(fallback.db_password.is_empty());
+        assert!(fallback.file_password.is_empty());
+    }
+
+    #[test]
+    fn should_render_repair_mode_with_distinct_title_and_notice() {
+        let source = include_str!("../../ui/pages/db_setup.slint");
+        assert!(
+            source.contains("root.repair-mode ? \"数据库修复\" : \"数据库初始化配置\""),
+            "修复页必须显示独立标题"
+        );
+        assert!(
+            source.contains("root.repair-notice"),
+            "修复页必须显示原因说明"
+        );
+        assert!(
+            source.contains("root.repair-mode ? \"修复数据库\" : \"初始化数据库\""),
+            "修复页提交按钮文案应区分修复与初始化"
+        );
     }
 }

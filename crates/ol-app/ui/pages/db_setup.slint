@@ -1,4 +1,5 @@
 // 数据库初始化页：九项表单（数据库、文件加密、管理员三组），密码带显示切换。
+// 修复模式（无启用管理员）显示独立标题与原因说明，目标库与 `.dbpass` 凭据由 Rust 预填；
 // 标题固定在卡片顶部，表单区域可滚动；校验与初始化结果由 Rust 侧通过属性传入。
 
 import { Theme } from "../theme.slint";
@@ -22,8 +23,12 @@ export component DbSetupPage inherits Rectangle {
     in property <bool> success: false;
     // 初始化进行中：禁用表单，避免重复提交。
     in property <bool> busy: false;
+    // 是否处于数据库修复模式（既有库缺少启用管理员）。
+    in property <bool> repair-mode: false;
+    // 修复原因说明；仅在修复模式展示。
+    in property <string> repair-notice;
 
-    // 提交初始化。
+    // 提交初始化或修复。
     callback submit();
 
     background: Theme.bg;
@@ -51,31 +56,56 @@ export component DbSetupPage inherits Rectangle {
 
         Card {
             width: 560px;
-            height: parent.height - 48px;
+            height: parent.height - 60px;
             x: (parent.width - self.width) / 2;
-            y: 24px;
+            y: 30px;
+            background: Theme.bg;
+            border-radius: Theme.radius-login;
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y-lg;
+            drop-shadow-color: Theme.shadow.with-alpha(0.25);
 
             VerticalLayout {
-                padding: Theme.spacing-20;
-                spacing: Theme.spacing-12;
+                x: 36px;
+                y: 30px;
+                width: parent.width - 72px;
+                height: parent.height - 60px;
+                spacing: Theme.spacing-14;
 
                 Text {
-                    text: "数据库初始化配置";
+                    text: root.repair-mode ? "数据库修复" : "数据库初始化配置";
                     color: Theme.text;
-                    font-size: 20px;
+                    font-size: Theme.font-title-2;
                     font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                // 修复模式：显示触发修复的原因与预填目标库来源。
+                if root.repair-mode && root.repair-notice != "" : Text {
+                    text: root.repair-notice;
+                    color: Theme.warning-fg;
+                    font-size: Theme.font-size-md;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+
+                if root.repair-mode : Text {
+                    text: "目标数据库：" + root.db-name + "（凭据来自 .dbpass）";
+                    color: Theme.muted;
+                    font-size: Theme.font-size-sm;
+                    wrap: word-wrap;
                     horizontal-alignment: center;
                 }
 
                 Flickable {
                     vertical-stretch: 1;
                     interactive: true;
-                    // 内容宽度固定为卡片内宽，避免与布局收缩相互依赖形成绑定循环。
-                    content-width: 520px;
+                    // 内容宽度固定为卡片内宽（560 - 36×2），避免与布局收缩相互依赖形成绑定循环。
+                    content-width: 488px;
                     content-height: form.preferred-height;
 
                     form := VerticalLayout {
-                        width: 520px;
+                        width: 488px;
                         spacing: Theme.spacing-8;
 
                         Text {
@@ -245,13 +275,13 @@ export component DbSetupPage inherits Rectangle {
                         }
 
                         if root.success : Text {
-                            text: "数据库初始化成功！";
+                            text: root.repair-mode ? "数据库修复成功！" : "数据库初始化成功！";
                             color: Theme.success;
                             font-size: Theme.font-size-md;
                         }
 
                         submit-button := Button {
-                            text: root.busy ? "初始化中..." : "初始化数据库";
+                            text: root.busy ? (root.repair-mode ? "修复中..." : "初始化中...") : (root.repair-mode ? "修复数据库" : "初始化数据库");
                             enabled: !root.busy;
                             clicked => {
                                 root.submit();

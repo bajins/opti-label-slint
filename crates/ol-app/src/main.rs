@@ -47,15 +47,12 @@ use ol_core::single_instance::{InstanceError, try_acquire};
 use slint::ComponentHandle;
 use tracing::warn;
 
-use app::{AppWindowUi, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PAGE_LOADING, PAGE_STARTUP_ERROR};
+use app::{AppWindowUi, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PAGE_LOADING};
 use context::build_context;
 use pages::StartupController;
 
 /// 应用数据目录，与源项目保持一致。
 const DATA_DIR: &str = "data";
-
-/// 日志目录，与源项目保持一致。
-const LOG_DIR: &str = "logs";
 
 fn main() -> ExitCode {
     match run() {
@@ -74,7 +71,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let data_dir = PathBuf::from(DATA_DIR);
     // 日志初始化失败不阻断启动：界面仍可运行，错误输出到标准错误流。
-    if let Err(error) = init_logging(&PathBuf::from(LOG_DIR), false) {
+    if let Err(error) = init_logging(&app::log_directory(), false) {
         // 日志初始化失败时订阅者未就绪，只能用标准错误报告原因。
         eprintln!("初始化日志失败：{error}");
     }
@@ -97,15 +94,17 @@ fn run() -> Result<(), String> {
     table::bind_menu(ui.window().as_weak());
     ui.install_close_handler();
 
-    // 单实例守卫必须存活到事件循环结束；失败时展示信息页，关闭窗口即退出。
+    // 单实例守卫由运行期上下文持有（重试路径取出并释放后启动新进程）。
     let guard = match try_acquire(&data_dir.join("optilabel.lock"), config.server.port) {
         Ok(guard) => guard,
         Err(InstanceError::AlreadyRunning) => {
-            ui.window().set_startup_error_title("应用已在运行".into());
-            ui.window().set_startup_error_text(
-                "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。".into(),
+            // 没有可释放的守卫：重试无意义，隐藏重试并仅提供日志目录与退出。
+            app::show_startup_error(
+                ui.window(),
+                "应用已在运行",
+                "Opti-Label 已在运行，请从系统托盘打开或关闭后重试。",
+                false,
             );
-            ui.window().set_page(PAGE_STARTUP_ERROR);
             // 初始尺寸与居中在显示前设置，避免先以默认尺寸显示再跳变。
             app::apply_initial_window_geometry(ui.window().window());
             ui.show().map_err(|error| error.to_string())?;
@@ -118,8 +117,12 @@ fn run() -> Result<(), String> {
     let fingerprint = collect_hardware_fingerprint();
     let context =
         build_context(config, data_dir, fingerprint).map_err(|error| error.to_string())?;
+    // 守卫移入上下文：启动错误页的重试回调取出并释放文件锁后启动新进程。
+    context.store_instance_guard(guard);
     // 停机上下文随装配成功一次性安装：此后所有退出路径统一停止监控与 HTTP 服务并合并 WAL。
     shutdown::install(Arc::clone(&context));
+    // 启动错误页重试需要上下文以取出单实例守卫；页面的其他动作已在 bind_callbacks 绑定。
+    ui.bind_startup_error_retry(Arc::clone(&context));
     // 系统配置服务稍后才就绪，这里先挂接单元格，服务就绪时由控制器刷新关闭行为。
     ui.attach_system_config(Arc::clone(&context.system_config));
     let controller = StartupController::new(&ui, context, preferences);
@@ -144,9 +147,8 @@ fn run() -> Result<(), String> {
     // 托盘不可用时界面隐藏「最小化到托盘」，关闭流程回退为退出确认。
     ui.set_tray_available(tray.is_some());
     let _tray = tray;
-    // 控制器持有界面回调；主引用与单实例守卫保持到事件循环结束。
+    // 控制器持有界面回调；单实例守卫由上下文持有直到进程结束。
     let _controller = controller;
-    let _guard = guard;
     // 隐藏到托盘后没有可见窗口，必须使用「直到显式退出」的事件循环，否则程序会自行结束。
     slint::run_event_loop_until_quit().map_err(|error| error.to_string())
 }

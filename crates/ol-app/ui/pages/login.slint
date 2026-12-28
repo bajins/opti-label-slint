@@ -1,13 +1,17 @@
 // 登录页：应用名、副标题、用户名/密码与错误提示；Enter 提交。
 // 隐藏入口：Ctrl+F1 或 3 秒内鼠标「右右左右」打开开发者验证页；
-// 试用模式右上角显示返回许可证激活页的箭头。
+// 试用模式右上角显示返回许可证激活页的图标按钮，进入 Tab 焦点环。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { Card } from "../widgets/card.slint";
 import { Input } from "../widgets/input.slint";
+import { IconButton } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 export component LoginPage inherits Rectangle {
+    // 应用名称（来自配置 app.name）。
+    in property <string> app-name;
     in-out property <string> username;
     in-out property <string> password;
     // 校验或认证失败提示。
@@ -28,7 +32,7 @@ export component LoginPage inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        // Ctrl+F1 打开开发者验证页；Tab/Shift+Tab 在用户名与登录按钮间首尾回绕，
+        // Ctrl+F1 打开开发者验证页；Tab/Shift+Tab 在页面首末控件间首尾回绕，
         // 防止启动页焦点逃逸到标题栏窗口按钮。
         capture-key-pressed(event) => {
             if (event.modifiers.control && event.text == Key.F1) {
@@ -38,64 +42,62 @@ export component LoginPage inherits Rectangle {
             if event.text == Key.Tab || event.text == Key.Backtab {
                 let backwards = event.text == Key.Backtab || event.modifiers.shift;
                 if !backwards && login-button.has-focus {
-                    username-input.take-focus();
+                    if root.trial-mode {
+                        back-button.take-focus();
+                    } else {
+                        username-input.take-focus();
+                    }
                     return accept;
                 }
-                if backwards && username-input.has-focus {
-                    login-button.take-focus();
-                    return accept;
+                if backwards {
+                    if root.trial-mode && back-button.has-focus {
+                        login-button.take-focus();
+                        return accept;
+                    }
+                    if !root.trial-mode && username-input.has-focus {
+                        login-button.take-focus();
+                        return accept;
+                    }
                 }
             }
             return reject;
         }
 
-        // 试用模式右上角返回箭头。
-        if root.trial-mode : Rectangle {
-            x: parent.width - 56px;
-            y: 16px;
-            width: 40px;
-            height: 32px;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.border;
-            border-radius: Theme.radius-md;
-
-            Text {
-                text: "←";
-                color: back-touch.has-hover ? Theme.accent-fg : Theme.text;
-                font-size: 18px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-
-            back-touch := TouchArea {
-                accessible-role: button;
-                accessible-label: "返回许可证激活";
-                mouse-cursor: pointer;
-                clicked => {
-                    root.back-to-license();
-                }
+        // 试用模式右上角返回许可证页：可聚焦图标按钮（F3）。
+        back-button := IconButton {
+            x: parent.width - 40px;
+            y: 8px;
+            glyph: FeatherIcons.arrow_left;
+            label: "返回许可证激活";
+            size: 1;
+            visible: root.trial-mode;
+            clicked => {
+                root.back-to-license();
             }
         }
 
         Card {
             width: 380px;
-            height: card-layout.preferred-height + 48px;
+            height: card-layout.preferred-height + 60px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
+            background: Theme.bg;
+            border-radius: Theme.radius-login;
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y-lg;
+            drop-shadow-color: Theme.shadow.with-alpha(0.25);
 
             card-layout := VerticalLayout {
-                x: 24px;
-                y: 24px;
-                width: parent.width - 48px;
-                height: parent.height - 48px;
+                x: 36px;
+                y: 30px;
+                width: parent.width - 72px;
+                height: parent.height - 60px;
                 spacing: Theme.spacing-14;
 
                 Text {
-                    text: "图码通";
+                    text: root.app-name;
                     color: Theme.text;
-                    font-size: 24px;
+                    font-size: Theme.font-title-2;
                     font-weight: 600;
                     horizontal-alignment: center;
                 }

@@ -4,7 +4,9 @@
 //! 用户在关闭行为弹窗中的选择会写回系统配置，服务不可用时仅保留在内存中。
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ol_core::model::CloseAction;
@@ -12,13 +14,16 @@ use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Weak};
 use tracing::{error, warn};
 
 use crate::close_handler::{CloseDecision, CloseInput, decide_close, decide_close_with_tray};
-use crate::context::SystemConfigCell;
+use crate::context::{AppContext, SystemConfigCell};
 use crate::native_window;
 
 slint::include_modules!();
 
 /// 加载页在 `AppWindow.page` 中的编号。
 pub const PAGE_LOADING: i32 = 0;
+
+/// 日志目录名（相对当前工作目录），与日志初始化路径一致。
+pub const LOG_DIR: &str = "logs";
 
 /// 启动错误页编号；启动期页面的最后一个编号。
 pub const PAGE_STARTUP_ERROR: i32 = 9;
@@ -245,6 +250,23 @@ impl AppWindowUi {
                 }
             });
         }
+
+        // 启动错误页的「打开日志目录」与「退出」不依赖运行期上下文，始终可用。
+        self.window.on_startup_error_open_log(open_log_directory);
+        self.window.on_startup_error_exit(move || exit_now());
+    }
+
+    /// 绑定启动错误页的重试动作：由重试回调执行进程重启。
+    ///
+    /// 形参 `context`：应用运行期上下文；守卫由上下文持有，重启前取出并释放。
+    pub fn bind_startup_error_retry(&self, context: Arc<AppContext>) {
+        let weak = self.window.as_weak();
+        self.window.on_startup_error_retry(move || {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            restart_application(&context, &window);
+        });
     }
 
     /// 注册系统关闭请求的处理：标题栏 ✕、Alt+F4 与任务栏关闭都会进入统一关闭流程。
@@ -347,6 +369,71 @@ pub fn show_main_window(window: &AppWindow) {
 /// 统一的进程退出入口：执行统一停机（停止目录监控与 OCR HTTP、合并 WAL）后结束进程。
 pub fn exit_now() -> ! {
     crate::shutdown::exit_process()
+}
+
+/// 返回日志目录：当前工作目录下的 [`LOG_DIR`]，与日志初始化使用同一相对路径。
+pub fn log_directory() -> PathBuf {
+    std::env::current_dir()
+        .map(|dir| dir.join(LOG_DIR))
+        .unwrap_or_else(|_| PathBuf::from(LOG_DIR))
+}
+
+/// 显示启动错误页并同步页面动作所依赖的状态。
+///
+/// 形参 `window`：主窗口组件实例；
+/// 形参 `title`：错误标题；
+/// 形参 `text`：错误正文；
+/// 形参 `retry_enabled`：是否显示「重试」；单实例冲突时没有可释放的守卫，重试无意义。
+pub fn show_startup_error(window: &AppWindow, title: &str, text: &str, retry_enabled: bool) {
+    window.set_startup_error_title(title.into());
+    window.set_startup_error_text(text.into());
+    window.set_startup_error_log_path(log_directory().display().to_string().into());
+    window.set_startup_error_retry_enabled(retry_enabled);
+    window.set_page(PAGE_STARTUP_ERROR);
+}
+
+/// 打开日志目录；目录不存在时先创建，失败只记录告警。
+fn open_log_directory() {
+    let directory = log_directory();
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        warn!("创建日志目录失败：{error}");
+    }
+    if let Err(error) = open::that(&directory) {
+        warn!("打开日志目录失败：{error}");
+    }
+}
+
+/// 重启应用：释放已打开资源与单实例锁后，以当前工作目录启动新进程并退出当前进程。
+///
+/// 形参 `context`：应用运行期上下文；
+/// 形参 `window`：主窗口组件实例，启动失败时用于在页面内提示日志路径。
+///
+/// 顺序不可交换：新进程启动时会立即探测同一锁文件与服务器端口，若当前进程仍持有资源，
+/// 会被误判为「应用已在运行」而再次进入启动错误页。停机在界面线程执行（最多数秒），
+/// 成功启动新进程后直接结束当前进程；启动失败时保留错误页供用户重试或打开日志目录。
+fn restart_application(context: &AppContext, window: &AppWindow) {
+    crate::shutdown::shutdown(context);
+    if !context.release_instance_guard() {
+        warn!("重启前未持有单实例守卫（可能已释放），继续启动新进程");
+    }
+    let spawn_result = std::env::current_exe().and_then(|exe| {
+        let mut command = std::process::Command::new(exe);
+        if let Ok(working_directory) = std::env::current_dir() {
+            command.current_dir(working_directory);
+        }
+        command.spawn().map(|_| ())
+    });
+    match spawn_result {
+        Ok(()) => std::process::exit(0),
+        Err(error) => {
+            error!("重启应用失败：{error}");
+            let log_path = log_directory().display().to_string();
+            window.set_startup_error_text(
+                format!("重启失败：{error}\n请查看日志目录：{log_path}").into(),
+            );
+            window.set_startup_error_log_path(log_path.into());
+        }
+    }
 }
 
 /// 切换窗口置顶状态，并同步界面与原生窗口。
@@ -498,11 +585,48 @@ mod tests {
     }
 
     #[test]
-    fn should_bind_app_name_to_window_and_title_bar() {
+    fn should_bind_app_name_to_window_and_startup_pages() {
         let app = include_str!("../ui/app.slint");
         // 应用名由 Rust 从配置 app.name 注入，窗口标题、启动期标题栏与退出确认均读取该属性。
         assert!(app.contains("in property <string> app-name: \"图码通\";"));
         assert_eq!(app.matches("title: root.app-name;").count(), 2);
         assert!(app.contains("app-name: root.app-name;"));
+        // 加载页与登录页标题同样来自 app-name，不再硬编码应用名（P-290）。
+        for (name, source) in [
+            ("loading", include_str!("../ui/pages/loading.slint")),
+            ("login", include_str!("../ui/pages/login.slint")),
+        ] {
+            assert!(
+                source.contains("in property <string> app-name;"),
+                "{name} 页应接收 app-name"
+            );
+            assert!(
+                source.contains("text: root.app-name;"),
+                "{name} 页标题应读取 app-name"
+            );
+            assert!(!source.contains("\"图码通\""), "{name} 页不得硬编码应用名");
+        }
+        // 退出确认、加载页与登录页均由根应用名注入。
+        assert!(app.matches("app-name: root.app-name;").count() >= 3);
+    }
+
+    #[test]
+    fn should_expose_startup_error_actions_in_ui() {
+        let page = include_str!("../ui/pages/startup_error.slint");
+        for expected in [
+            "callback retry();",
+            "callback open-log-dir();",
+            "callback exit();",
+            "text: \"重试\"",
+            "text: \"打开日志目录\"",
+            "text: \"退出\"",
+        ] {
+            assert!(page.contains(expected), "启动错误页缺少：{expected}");
+        }
+        let app = include_str!("../ui/app.slint");
+        assert!(app.contains("root.startup-error-retry();"));
+        assert!(app.contains("root.startup-error-open-log();"));
+        assert!(app.contains("root.startup-error-exit();"));
+        assert!(app.contains("retry-enabled: root.startup-error-retry-enabled"));
     }
 }

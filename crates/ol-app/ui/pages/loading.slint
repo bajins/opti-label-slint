@@ -1,9 +1,13 @@
-// 启动加载页：居中展示应用标识、旋转加载指示器与应用名称。
+// 启动加载页：居中展示应用 Logo、旋转加载指示器与应用名称。
+// Logo 使用源项目 256px 圆角图标缩放至 96px；应用名由 Rust 从配置 app.name 注入（P-290）。
 
 import { Theme } from "../theme.slint";
 import { Spinner } from "../widgets/spinner.slint";
 
 export component LoadingPage inherits Rectangle {
+    // 应用名称（来自配置 app.name）。
+    in property <string> app-name;
+
     background: Theme.bg;
 
     // 启动页焦点陷阱：加载页无输入控件，Tab 不得移到标题栏窗口按钮。
@@ -22,23 +26,14 @@ export component LoadingPage inherits Rectangle {
             alignment: center;
             spacing: Theme.spacing-20;
 
-            // 应用标识占位：主色圆角方块 + 首字。
+            // 应用 Logo：源 icon-rounded-256 以 96px 等比显示。
             HorizontalLayout {
                 alignment: center;
 
-                Rectangle {
+                Image {
+                    source: @image-url("../assets/logo/icon-rounded-256.png");
                     width: 96px;
                     height: 96px;
-                    border-radius: 24px;
-                    background: Theme.primary;
-
-                    Text {
-                        text: "图";
-                        color: Theme.on-primary;
-                        font-size: 40px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
                 }
             }
 
@@ -51,9 +46,9 @@ export component LoadingPage inherits Rectangle {
             }
 
             Text {
-                text: "图码通";
+                text: root.app-name;
                 color: Theme.text;
-                font-size: 24px;
+                font-size: Theme.font-title-3;
                 horizontal-alignment: center;
             }
         }

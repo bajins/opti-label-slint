@@ -82,15 +82,20 @@ export component DeveloperPage inherits Rectangle {
 
     Card {
         width: 380px;
-        height: card-layout.preferred-height + 48px;
+        height: card-layout.preferred-height + 60px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        background: Theme.bg;
+        border-radius: Theme.radius-login;
+        drop-shadow-blur: Theme.shadow-blur-3;
+        drop-shadow-offset-y: Theme.shadow-offset-y-lg;
+        drop-shadow-color: Theme.shadow.with-alpha(0.25);
 
         card-layout := VerticalLayout {
-            x: 24px;
-            y: 24px;
-            width: parent.width - 48px;
-            height: parent.height - 48px;
+            x: 36px;
+            y: 30px;
+            width: parent.width - 72px;
+            height: parent.height - 60px;
             spacing: Theme.spacing-12;
 
             // 已通过态：只有返回按钮可聚焦，Tab/Shift+Tab 保持在按钮上。
@@ -100,6 +105,10 @@ export component DeveloperPage inherits Rectangle {
                 capture-key-pressed(event) => {
                     if event.text == Key.Tab || event.text == Key.Backtab {
                         return-button.take-focus();
+                        return accept;
+                    }
+                    if event.text == Key.Escape {
+                        root.back();
                         return accept;
                     }
                     return reject;
@@ -115,7 +124,7 @@ export component DeveloperPage inherits Rectangle {
                     Text {
                         text: "数据库连接信息（已解密）";
                         color: Theme.text;
-                        font-size: 18px;
+                        font-size: Theme.font-title-4;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }
@@ -167,6 +176,10 @@ export component DeveloperPage inherits Rectangle {
                             return accept;
                         }
                     }
+                    if event.text == Key.Escape {
+                        root.back();
+                        return accept;
+                    }
                     return reject;
                 }
 
@@ -181,7 +194,7 @@ export component DeveloperPage inherits Rectangle {
                     Text {
                         text: "开发人员验证";
                         color: Theme.text;
-                        font-size: 20px;
+                        font-size: Theme.font-title-2;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }

@@ -285,6 +285,20 @@ mod tests {
 
     use super::{LoginForm, MouseButton, is_dev_gesture, normalize_username, validate_login_form};
 
+    #[test]
+    fn should_expose_back_to_license_as_focusable_icon_button() {
+        let source = include_str!("../../ui/pages/login.slint");
+        // F3：试用模式返回许可证入口必须是可聚焦图标按钮并进入 Tab 焦点环。
+        assert!(source.contains("back-button := IconButton"));
+        assert!(source.contains("label: \"返回许可证激活\""));
+        assert!(source.contains("back-button.take-focus()"));
+        assert!(source.contains("if root.trial-mode && back-button.has-focus"));
+        assert!(
+            !source.contains("back-touch"),
+            "返回入口不得再使用不可聚焦的 TouchArea"
+        );
+    }
+
     /// 构造右右左右手势，各事件间隔由 `step` 决定。
     fn gesture(step: Duration) -> Vec<(MouseButton, Instant)> {
         let start = Instant::now();
