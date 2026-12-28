@@ -126,6 +126,28 @@ pub struct DiscoveryConfig {
     pub gossip: GossipDiscoveryConfig,
 }
 
+/// 授权策略配置（对应外部 yml 的 `app.license` 分组）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LicenseConfig {
+    /// 未激活状态下允许的试用天数。
+    pub trial_days: i64,
+    /// 授权剩余天数小于等于该值时显示临近到期倒计时。
+    pub expiry_warning_days: i64,
+    /// 授权剩余天数小于等于该值时倒计时转为危险色。
+    pub expiry_danger_days: i64,
+}
+
+impl Default for LicenseConfig {
+    /// 源项目 `app.license.*` 的默认值：试用 30 天、预警 30 天、危险 7 天。
+    fn default() -> Self {
+        Self {
+            trial_days: 30,
+            expiry_warning_days: 30,
+            expiry_danger_days: 7,
+        }
+    }
+}
+
 /// 应用信息配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
@@ -135,6 +157,8 @@ pub struct AppConfig {
     pub version: String,
     /// 应用主页（空表示不展示链接）。
     pub homepage: String,
+    /// 授权策略。
+    pub license: LicenseConfig,
 }
 
 /// 应用完整配置。
@@ -154,7 +178,8 @@ pub struct Config {
 ///
 /// 内容与 [`defaults`] 完全一致，覆盖 `server.port`、全部 `print.*` 与 `discovery.*`
 /// （含嵌套的 `udp`/`mdns`/`gossip`）键；键名使用 kebab-case，并附带中文注释。
-/// 应用信息分组不写入模板，避免用户误改应用名称与版本。
+/// 应用信息分组不写入模板，避免用户误改应用名称与版本；仅把外部可配的授权策略
+/// `app.license` 纳入模板，键名与源项目一致。
 pub const EXTERNAL_YML_TEMPLATE: &str = r#"# Opti-Label 外部配置文件。
 # 首次启动时若本文件缺失会自动生成；已存在时不会覆盖，可放心手工修改。
 # 未填写的键使用内置默认值，无法识别的键与类型不符的值会被忽略。
@@ -242,6 +267,16 @@ discovery:
     indirect-probes: 3
     # 可疑节点超时（秒）
     suspect-timeout: 5
+
+# ==================== 应用授权配置 ====================
+app:
+  license:
+    # 未激活试用天数（源 app.license.trial-days）
+    trial-days: 30
+    # 授权剩余天数小于等于该值显示临近到期倒计时
+    expiry-warning-days: 30
+    # 授权剩余天数小于等于该值倒计时转危险色
+    expiry-danger-days: 7
 "#;
 
 /// 返回内置于程序中的规格默认配置。
@@ -301,6 +336,7 @@ pub fn defaults() -> Config {
             name: String::from("图码通"),
             version: String::from("1.0.0"),
             homepage: String::new(),
+            license: LicenseConfig::default(),
         },
     }
 }
@@ -392,6 +428,22 @@ fn merge_from_yaml(root: &Value, config: &mut Config) {
             print,
             "default-embed-subset",
             &mut config.print.default_embed_subset,
+        );
+    }
+
+    if let Some(app) = child(root, "app")
+        && let Some(license) = child(app, "license")
+    {
+        apply_i64(license, "trial-days", &mut config.app.license.trial_days);
+        apply_i64(
+            license,
+            "expiry-warning-days",
+            &mut config.app.license.expiry_warning_days,
+        );
+        apply_i64(
+            license,
+            "expiry-danger-days",
+            &mut config.app.license.expiry_danger_days,
         );
     }
 
@@ -532,6 +584,17 @@ where
     }
 }
 
+/// 当 YAML 键存在且为 64 位整数时覆盖目标字段。
+///
+/// 形参 `value`：当前层级的 YAML 映射；
+/// 形参 `key`：kebab-case 键名；
+/// 形参 `target`：待覆盖的有符号整数字段。
+fn apply_i64(value: &Value, key: &str, target: &mut i64) {
+    if let Some(number) = value.get(key).and_then(Value::as_i64) {
+        *target = number;
+    }
+}
+
 /// 当 YAML 键存在且为可换算为 `u16` 的非负整数时覆盖可选端口字段。
 ///
 /// 键缺失、值为 `null`、类型不符或超出端口范围时保持原值（默认 `None`）。
@@ -650,6 +713,9 @@ mod tests {
         assert_eq!(config.app.name, "图码通");
         assert_eq!(config.app.version, "1.0.0");
         assert_eq!(config.app.homepage, "");
+        assert_eq!(config.app.license.trial_days, 30);
+        assert_eq!(config.app.license.expiry_warning_days, 30);
+        assert_eq!(config.app.license.expiry_danger_days, 7);
     }
 
     #[test]
@@ -685,8 +751,17 @@ mod tests {
         ] {
             assert!(template.contains(key), "模板缺少键: {key}");
         }
-        // 模板不包含 app 分组（应用信息不通过外部文件覆盖）。
-        assert!(!template.contains("app:"));
+        // 模板不包含应用名称/版本分组，但包含外部可配的 app.license 授权策略。
+        assert!(!template.contains("name: 图码通"));
+        for key in [
+            "app:",
+            "license:",
+            "trial-days: 30",
+            "expiry-warning-days: 30",
+            "expiry-danger-days: 7",
+        ] {
+            assert!(template.contains(key), "模板缺少授权键: {key}");
+        }
 
         // 改写端口后再加载：读取到新端口，且已存在文件不被覆盖。
         let edited = template.replace("port: 8080", "port: 9999");
@@ -771,6 +846,26 @@ discovery:
             fs::read_to_string(data_dir.join("optilabel.yml")).unwrap(),
             content
         );
+
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_apply_license_policy_from_yml() {
+        let dir = temp_dir();
+        let data_dir = dir.join("data");
+        write_yml(
+            &data_dir,
+            "app:\n  license:\n    trial-days: 7\n    expiry-warning-days: 12\n    expiry-danger-days: 3\n",
+        );
+
+        let config = load_config(&data_dir, None, None);
+        assert_eq!(config.app.license.trial_days, 7);
+        assert_eq!(config.app.license.expiry_warning_days, 12);
+        assert_eq!(config.app.license.expiry_danger_days, 3);
+        // 应用名称/版本不通过外部文件覆盖。
+        assert_eq!(config.app.name, "图码通");
+        assert_eq!(config.app.version, "1.0.0");
 
         remove_temp_dir(&dir);
     }

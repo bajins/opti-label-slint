@@ -220,7 +220,8 @@ fn build_context_inner(
         store,
         Arc::new(SystemClock),
     )
-    .with_fingerprint(fingerprint.clone());
+    .with_fingerprint(fingerprint.clone())
+    .with_policy(config.app.license);
 
     Ok(Arc::new(AppContext {
         config,

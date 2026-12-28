@@ -5,8 +5,7 @@
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ol_core::license_service::{
-    EXPIRY_DANGER_DAYS, EXPIRY_WARNING_DAYS, LicenseValidator, format_license_remaining,
-    format_trial_remaining,
+    LicenseValidator, format_license_remaining, format_trial_remaining,
 };
 
 /// 倒计时颜色级别。
@@ -46,8 +45,9 @@ pub struct CountdownText {
 /// 形参 `now_utc`：当前 UTC 时间；
 /// 形参 `license`：授权校验器。
 ///
-/// 试用有效时显示剩余时间（黄色）；授权有效且剩余不超过 30 天时显示授权倒计时，
-/// 剩余不超过 7 天转红；试用或授权已过期时显示过期文案；其余情况返回 `None`。
+/// 试用有效时显示剩余时间（黄色）；授权有效且剩余不超过配置的预警天数（默认 30）时
+/// 显示授权倒计时，剩余不超过危险天数（默认 7）转红；试用或授权已过期时显示过期文案；
+/// 其余情况返回 `None`。
 pub fn header_countdown(
     now_local: NaiveDateTime,
     now_utc: DateTime<Utc>,
@@ -62,14 +62,14 @@ pub fn header_countdown(
         });
     }
 
-    // 正式授权：仅剩余不超过 30 天时显示，剩余不超过 7 天转红。
+    // 正式授权：仅剩余不超过预警天数时显示，剩余不超过危险天数转红。
     if license.is_valid() {
         let expiry = license.get_license_expiry()?;
         let remaining_days = (expiry - now_utc).num_days().max(0);
-        if remaining_days > EXPIRY_WARNING_DAYS {
+        if remaining_days > license.expiry_warning_days() {
             return None;
         }
-        let level = if remaining_days <= EXPIRY_DANGER_DAYS {
+        let level = if remaining_days <= license.expiry_danger_days() {
             CountdownLevel::Danger
         } else {
             CountdownLevel::Warning
@@ -127,6 +127,7 @@ mod tests {
     use std::sync::{Arc, Mutex, OnceLock};
 
     use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+    use ol_core::config::LicenseConfig;
     use ol_core::crypto::b64_encode;
     use ol_core::dbpass::DbPassStore;
     use ol_core::license::generate_license;
@@ -272,6 +273,36 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("license.lic"), content).unwrap();
+    }
+
+    #[test]
+    fn should_apply_configured_trial_days() {
+        let dir = temp_dir();
+        let now = dt(2026, 12, 21, 10);
+        let store = Arc::new(MemoryTrialStore::default());
+        store.set(
+            "first_install_date",
+            &(now - Duration::days(8))
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string(),
+        );
+        let (validator, clock) = validator(&dir, now, store);
+        // 默认 30 天试用仍有效。
+        assert!(validator.is_trial_active());
+        assert_eq!(
+            header_countdown(clock.now_local(), clock.now_utc(), &validator).map(|text| text.level),
+            Some(CountdownLevel::Warning)
+        );
+
+        let custom = validator.with_policy(LicenseConfig {
+            trial_days: 7,
+            expiry_warning_days: 30,
+            expiry_danger_days: 7,
+        });
+        assert!(!custom.is_trial_active(), "8 天前首装应超出 7 天试用");
+        assert_eq!(custom.get_trial_remaining_days(), 0);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

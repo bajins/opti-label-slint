@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde_json::Value;
 
+use crate::config::LicenseConfig;
 use crate::crypto::{aes_gcm_decrypt, b64_decode_java, derive_aes_key};
 use crate::dbpass::{DbPassConfig, DbPassStore};
 use crate::fingerprint::collect_hardware_fingerprint;
@@ -95,6 +96,8 @@ pub struct LicenseValidator {
     cached_expiry: Mutex<Option<DateTime<Utc>>>,
     /// 是否检测到系统时间回拨（粘性）。
     clock_rollback_detected: AtomicBool,
+    /// 授权策略（试用天数与到期预警阈值）。
+    policy: LicenseConfig,
 }
 
 impl LicenseValidator {
@@ -143,7 +146,31 @@ impl LicenseValidator {
             cached_valid: Mutex::new(None),
             cached_expiry: Mutex::new(None),
             clock_rollback_detected: AtomicBool::new(false),
+            policy: LicenseConfig::default(),
         }
+    }
+
+    /// 注入外部配置的授权策略（试用天数与到期预警阈值）。
+    ///
+    /// 形参 `policy`：`app.license.*` 合并后的策略；缺省保持源默认 30/30/7。
+    pub fn with_policy(mut self, policy: LicenseConfig) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// 返回当前试用天数（供启动页/诊断复用）。
+    pub fn trial_days(&self) -> i64 {
+        self.policy.trial_days
+    }
+
+    /// 返回临近到期倒计时阈值（天）。
+    pub fn expiry_warning_days(&self) -> i64 {
+        self.policy.expiry_warning_days
+    }
+
+    /// 返回危险色倒计时阈值（天）。
+    pub fn expiry_danger_days(&self) -> i64 {
+        self.policy.expiry_danger_days
     }
 
     /// 注入当前机器指纹，避免调用方或测试触发真实硬件采集。
@@ -217,7 +244,7 @@ impl LicenseValidator {
 
     /// 判断授权是否临近过期（有效且剩余天数不超过预警阈值）。
     pub fn is_license_expiring_soon(&self) -> bool {
-        self.is_valid() && self.get_license_remaining_days() <= EXPIRY_WARNING_DAYS
+        self.is_valid() && self.get_license_remaining_days() <= self.policy.expiry_warning_days
     }
 
     /// 校验并激活授权内容：校验通过后原样写入授权文件并更新缓存。
@@ -271,7 +298,7 @@ impl LicenseValidator {
         }
 
         first_install
-            .checked_add_signed(Duration::days(TRIAL_DAYS))
+            .checked_add_signed(Duration::days(self.policy.trial_days))
             .is_some_and(|expiry| now < expiry)
     }
 
@@ -281,9 +308,10 @@ impl LicenseValidator {
             return 0;
         }
         let Some(first_install) = self.earliest_first_install() else {
-            return TRIAL_DAYS;
+            return self.policy.trial_days;
         };
-        let Some(expiry) = first_install.checked_add_signed(Duration::days(TRIAL_DAYS)) else {
+        let Some(expiry) = first_install.checked_add_signed(Duration::days(self.policy.trial_days))
+        else {
             return 0;
         };
         expiry
@@ -300,7 +328,7 @@ impl LicenseValidator {
         let first_install = self
             .earliest_first_install()
             .unwrap_or_else(|| self.clock.now_local());
-        first_install.checked_add_signed(Duration::days(TRIAL_DAYS))
+        first_install.checked_add_signed(Duration::days(self.policy.trial_days))
     }
 
     /// 返回当前实例是否检测到过系统时间回拨（粘性标记）。
