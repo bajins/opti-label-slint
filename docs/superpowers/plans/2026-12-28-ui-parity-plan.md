@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-28-ui-parity-design.md`
 
-> **收口状态（2026-12-31，Task 15）：** Tasks 0–14 完成；Task 15 除 Step 2（全量新截图/50%/150% 未执行，保持未勾选）外完成。质量门全绿：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（2225 passed / 0 failed / 11 ignored）。截图证据、代表性并排核对、键盘/暗色/缩放走查与已知限制见 `docs/build-notes.md` §6；有意/未解差异登记 `docs/parity/README.md` P-296～P-320（含订正：源与 Rust 表格排序同为服务端）。
+> **收口状态（2026-12-31，Task 15）：** Tasks 1–14 完成；Task 0 除 Step 4（基线采图缺口，见 P-310）外完成；Task 15 除 Step 2（全量新截图/50%/150% 未执行，保持未勾选）外完成。质量门全绿：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（2225 passed / 0 failed / 11 ignored）。截图证据、代表性并排核对、键盘/暗色/缩放走查与已知限制见 `docs/build-notes.md` §6；有意/未解差异登记 `docs/parity/README.md` P-296～P-320（含订正：源与 Rust 表格排序同为服务端）。
 
 **参考审计（本会话可用）：** `%TEMP%/optilabel-ui-audit/{designer,pm,experience,ux,architect}.md`。页面任务先读对应页面的审计条目，再读源页面与 Rust 页面；审计与源码冲突时以源项目实测为准。
 

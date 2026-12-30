@@ -707,7 +707,7 @@ cargo fmt --all -- --check      # exit 0
 ... cargo test --workspace      # exit 0
 ```
 
-- 测试汇总：**2225 passed / 0 failed / 11 ignored**（工作区全部单元、集成与文档测试；11 ignored 为既有 `#[ignore]` 组成：MySQL/PostgreSQL 本地实例 2 项、实体打印机 RAW 1 项、Windows 指纹 1 项、真实 OneOCR/Paddle 引擎与整管线 6 项、`ol-server::state` 文档测试 1 项）。
+- 测试汇总：**2225 passed / 0 failed / 11 ignored**（工作区全部单元、集成与文档测试；11 ignored = 10 项 `#[ignore]` 属性 + 1 项 `ignore` 文档测试：MySQL/PostgreSQL 本地实例 2 项、实体打印机 RAW 1 项、Windows 指纹 1 项、真实 OneOCR/Paddle 引擎与整管线 6 项，以及 `ol-server::state` 文档测试 1 项）。
 - 日志：`%TEMP%/ol-task15-fmt.log`、`ol-task15-clippy.log`、`ol-task15-test.log`、`ol-task15-gate-summary.txt`。
 
 **截图证据清点（未在 Task 15 重新采集全量页面；以各任务最终目录为准）**
