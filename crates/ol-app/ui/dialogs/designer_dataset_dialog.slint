@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { Button } from "../widgets/button.slint";
@@ -225,14 +226,8 @@ export component DesignerDatasetDialog inherits Rectangle {
                 width: 100%;
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "名称";
 
                     name-input := Input {
                         width: 100%;
@@ -245,14 +240,8 @@ export component DesignerDatasetDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: DesignerDatasetDialogState.query-label;
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: DesignerDatasetDialogState.query-label;
 
                     query-input := TextArea {
                         width: 100%;

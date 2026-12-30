@@ -4,6 +4,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
@@ -185,14 +186,8 @@ export component DesignerFieldDialog inherits Rectangle {
                 width: 100%;
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "标识";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "标识";
 
                     id-input := Input {
                         width: 100%;
@@ -205,14 +200,8 @@ export component DesignerFieldDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "名称";
 
                     name-input := Input {
                         width: 100%;
@@ -226,16 +215,9 @@ export component DesignerFieldDialog inherits Rectangle {
                 }
 
                 // 计算字段：公式（多行，Enter 换行；始终实例化以支持焦点循环）。
-                VerticalLayout {
+                FormRow {
                     visible: DesignerFieldDialogState.calc;
-                    width: 100%;
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "计算公式";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                    label: "计算公式";
 
                     formula-input := TextArea {
                         width: 100%;
@@ -252,14 +234,8 @@ export component DesignerFieldDialog inherits Rectangle {
                     width: 100%;
                     spacing: Theme.spacing-8;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "类型";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "类型";
 
                         type-combo := ComboBox {
                             width: 100%;
@@ -270,14 +246,8 @@ export component DesignerFieldDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
-
-                        Text {
-                            text: "显示格式";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
+                    FormRow {
+                        label: "显示格式";
 
                         format-input := Input {
                             width: 100%;

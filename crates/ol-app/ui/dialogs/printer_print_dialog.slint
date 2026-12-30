@@ -7,6 +7,7 @@ import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { Input } from "../widgets/input.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Spinner } from "../widgets/spinner.slint";
 import { IconButton, FeatherIcon } from "../widgets/icon.slint";
 import { FeatherIcons } from "../icons/feather.slint";
@@ -81,7 +82,7 @@ export global PrinterPrintDialogState {
     callback cancel();
 }
 
-// 打印设置行：定宽标签 + 输入框。
+// 打印设置行：130px 标签 + 输入框（源 UiUtils.formRow）。
 component PrintSettingRow inherits Rectangle {
     // 标签文案。
     in property <string> label;
@@ -101,30 +102,23 @@ component PrintSettingRow inherits Rectangle {
         row-input.take-focus();
     }
 
-    height: 32px;
+    width: 100%;
+    height: setting-form.preferred-height;
 
-    Text {
-        x: 0;
-        width: 100px;
-        height: parent.height;
-        text: root.label;
-        color: Theme.muted;
-        font-size: Theme.font-size-sm;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
-
-    row-input := Input {
-        x: 106px;
-        width: parent.width - 106px;
-        text <=> root.text;
+    setting-form := FormRow {
+        width: 100%;
         label: root.label;
-        edited(value) => {
-            root.changed(root.field, value);
-        }
-        accepted => {
-            root.submitted();
+
+        row-input := Input {
+            width: 100%;
+            text <=> root.text;
+            label: root.label;
+            edited(value) => {
+                root.changed(root.field, value);
+            }
+            accepted => {
+                root.submitted();
+            }
         }
     }
 }
@@ -165,33 +159,26 @@ component PrintValueRow inherits Rectangle {
         }
     }
 
-    height: 32px;
+    width: 100%;
+    height: value-form.preferred-height;
 
-    Text {
-        x: 0;
-        width: 100px;
-        height: parent.height;
-        text: root.label;
-        color: Theme.muted;
-        font-size: Theme.font-size-sm;
-        vertical-alignment: center;
-        overflow: elide;
-        accessible-role: none;
-    }
-
-    value-input := Input {
-        x: 106px;
-        width: parent.width - 106px;
-        text: root.value;
+    value-form := FormRow {
+        width: 100%;
         label: root.label;
-        edited(text) => {
-            root.edited(root.row-index, text);
-        }
-        accepted => {
-            root.submitted();
-        }
-        focus-changed(focused) => {
-            root.focus-changed(root.row-index, focused);
+
+        value-input := Input {
+            width: 100%;
+            text: root.value;
+            label: root.label;
+            edited(text) => {
+                root.edited(root.row-index, text);
+            }
+            accepted => {
+                root.submitted();
+            }
+            focus-changed(focused) => {
+                root.focus-changed(root.row-index, focused);
+            }
         }
     }
 }
@@ -486,22 +473,11 @@ export component PrinterPrintDialog inherits Rectangle {
                                 width: 100%;
                                 spacing: Theme.spacing-8;
 
-                                HorizontalLayout {
-                                    height: 32px;
-                                    spacing: Theme.spacing-6;
-                                    cross-axis-alignment: center;
-
-                                    Text {
-                                        width: 100px;
-                                        text: "打印机";
-                                        color: Theme.muted;
-                                        font-size: Theme.font-size-sm;
-                                        vertical-alignment: center;
-                                        accessible-role: none;
-                                    }
+                                FormRow {
+                                    label: "打印机";
 
                                     printer-combo := ComboBox {
-                                        horizontal-stretch: 1;
+                                        width: 100%;
                                         items: PrinterPrintDialogState.printer-items;
                                         selected-index <=> PrinterPrintDialogState.printer-index;
                                         placeholder: "选择打印机";
@@ -652,22 +628,11 @@ export component PrinterPrintDialog inherits Rectangle {
                                     }
                                 }
 
-                                HorizontalLayout {
-                                    height: 32px;
-                                    spacing: Theme.spacing-6;
-                                    cross-axis-alignment: center;
-
-                                    Text {
-                                        width: 100px;
-                                        text: "打印方向";
-                                        color: Theme.muted;
-                                        font-size: Theme.font-size-sm;
-                                        vertical-alignment: center;
-                                        accessible-role: none;
-                                    }
+                                FormRow {
+                                    label: "打印方向";
 
                                     orientation-combo := ComboBox {
-                                        horizontal-stretch: 1;
+                                        width: 100%;
                                         items: root.orientation-items;
                                         selected-index <=> PrinterPrintDialogState.orientation-index;
                                         placeholder: "打印方向";
@@ -761,7 +726,6 @@ export component PrinterPrintDialog inherits Rectangle {
                     print-button := Button {
                         text: "打印";
                         small: true;
-                        icon-glyph: FeatherIcons.printer;
                         enabled: !PrinterPrintDialogState.print-busy;
                         clicked => {
                             root.default-action();

@@ -4,6 +4,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { Button } from "../widgets/button.slint";
@@ -173,14 +174,8 @@ export component PrinterTplFileDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "引擎类型";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "引擎类型";
 
                     engine-input := Input {
                         text: PrinterTplFileState.engine-text;
@@ -192,14 +187,8 @@ export component PrinterTplFileDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "模板名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "模板名称";
 
                     name-input := Input {
                         text <=> PrinterTplFileState.name;
@@ -211,14 +200,8 @@ export component PrinterTplFileDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "纸张宽度";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "纸张宽度";
 
                     width-input := Input {
                         text <=> PrinterTplFileState.paper-width;
@@ -230,14 +213,8 @@ export component PrinterTplFileDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "纸张高度";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "纸张高度";
 
                     height-input := Input {
                         text <=> PrinterTplFileState.paper-height;
@@ -250,14 +227,8 @@ export component PrinterTplFileDialog inherits Rectangle {
                 }
 
                 // 模板文件行：查看态按钮禁用，仍显示当前文件名。
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "模板文件";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "模板文件";
 
                     HorizontalLayout {
                         spacing: Theme.spacing-8;
@@ -284,14 +255,8 @@ export component PrinterTplFileDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> PrinterTplFileState.remark;

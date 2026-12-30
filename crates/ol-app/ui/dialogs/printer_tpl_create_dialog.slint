@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
@@ -182,14 +183,8 @@ export component PrinterTplCreateDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "引擎类型";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "引擎类型";
 
                     engine-combo := ComboBox {
                         items: PrinterTplCreateState.engine-items;
@@ -199,14 +194,8 @@ export component PrinterTplCreateDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "模板名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "模板名称";
 
                     name-input := Input {
                         text <=> PrinterTplCreateState.name;
@@ -218,14 +207,8 @@ export component PrinterTplCreateDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "纸张宽度";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "纸张宽度";
 
                     width-input := Input {
                         text <=> PrinterTplCreateState.paper-width;
@@ -237,14 +220,8 @@ export component PrinterTplCreateDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "纸张高度";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "纸张高度";
 
                     height-input := Input {
                         text <=> PrinterTplCreateState.paper-height;
@@ -272,44 +249,36 @@ export component PrinterTplCreateDialog inherits Rectangle {
                         select-file-button.take-focus();
                     }
 
-                    Text {
-                        text: "模板文件";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                    FormRow {
+                        label: "模板文件";
 
-                    HorizontalLayout {
-                        spacing: Theme.spacing-8;
-                        cross-axis-alignment: center;
+                        HorizontalLayout {
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
 
-                        Text {
-                            text: PrinterTplCreateState.file-label;
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
+                            Text {
+                                text: PrinterTplCreateState.file-label;
+                                color: Theme.muted;
+                                font-size: Theme.font-size-sm;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
 
-                        select-file-button := Button {
-                            text: "选择文件";
-                            icon-glyph: FeatherIcons.upload;
-                            variant: 2;
-                            clicked => {
-                                PrinterTplCreateState.select-file();
+                            select-file-button := Button {
+                                text: "选择文件";
+                                icon-glyph: FeatherIcons.upload;
+                                variant: 2;
+                                clicked => {
+                                    PrinterTplCreateState.select-file();
+                                }
                             }
                         }
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> PrinterTplCreateState.remark;

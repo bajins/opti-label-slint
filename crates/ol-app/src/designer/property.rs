@@ -377,25 +377,24 @@ pub struct PropertyGroup {
 /// 属性面板排列模式（对齐源属性表分类/字母模式切换）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyMode {
-    /// 分类模式：保持 `items_for` 派生的源顺序。
+    /// 分类模式：分组展示，组内保持 `items_for` 的源顺序。
     Category,
-    /// 字母模式：同一分类内按属性显示名排序。
+    /// 字母模式：ControlsFX `PropertySheet.Mode.NAME` 的扁平列表，按条目插入顺序。
     Name,
 }
 
-/// 按面板模式调整一组属性项的展示顺序。
+/// 保留属性项的插入顺序。
 ///
-/// 分类模式原序返回；字母模式按 `label` 稳定排序（同分组内，标签相同保持源顺序），
-/// 对齐源 `PropertySheet.Mode.NAME` 的名称排序语义。
+/// 分类模式由调用方按分组逐组传入，保持源顺序；字母模式由调用方先把 `items_for`
+/// 的分组按顺序展平成扁平列表再传入。源 `PropertySheet.Mode.NAME` 仅切换为扁平列表，
+/// 不按 label/key 排序，因此两种模式都原序返回，不做任何排序。
 ///
-/// 形参 `items`：同一分组内的属性项；
+/// 形参 `items`：调用方给定的属性项（字母模式为扁平插入顺序）；
 /// 形参 `mode`：属性面板排列模式。
-pub fn arrange_items(mut items: Vec<PropertyItem>, mode: PropertyMode) -> Vec<PropertyItem> {
-    if mode == PropertyMode::Name {
-        // Java String.compareTo 与 Rust 字符串序在 BMP 中文范围内一致；稳定排序保留同标签源顺序。
-        items.sort_by(|left, right| left.label.cmp(&right.label));
+pub fn arrange_items(items: Vec<PropertyItem>, mode: PropertyMode) -> Vec<PropertyItem> {
+    match mode {
+        PropertyMode::Category | PropertyMode::Name => items,
     }
-    items
 }
 
 /// fx 浮层字段行。

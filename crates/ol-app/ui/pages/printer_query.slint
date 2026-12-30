@@ -269,6 +269,9 @@ export component PrinterQueryPage inherits Rectangle {
                                         accessible-role: list-item;
                                         accessible-label: name;
                                         accessible-item-selected: index == PrinterQueryState.local-selected;
+                                        accessible-action-default => {
+                                            PrinterQueryState.local-row-clicked(index);
+                                        }
 
                                         EllipsisText {
                                             x: Theme.table-cell-padding;
@@ -285,11 +288,6 @@ export component PrinterQueryPage inherits Rectangle {
                                             width: 100%;
                                             height: 100%;
                                             mouse-cursor: pointer;
-                                            accessible-role: list-item;
-                                            accessible-label: name;
-                                            accessible-action-default => {
-                                                PrinterQueryState.local-row-clicked(index);
-                                            }
                                             clicked => {
                                                 PrinterQueryState.local-row-clicked(index);
                                             }
@@ -442,6 +440,9 @@ export component PrinterQueryPage inherits Rectangle {
                                         accessible-label: row.client-name + "，IP 地址 " + row.ip
                                             + "，端口 " + row.port + "，打印机列表 " + row.printers;
                                         accessible-item-selected: index == PrinterQueryState.remote-selected;
+                                        accessible-action-default => {
+                                            PrinterQueryState.remote-row-clicked(index);
+                                        }
 
                                         HorizontalLayout {
                                             x: 0;
@@ -473,12 +474,6 @@ export component PrinterQueryPage inherits Rectangle {
                                             width: 100%;
                                             height: 100%;
                                             mouse-cursor: pointer;
-                                            accessible-role: list-item;
-                                            accessible-label: row.client-name + "，IP 地址 " + row.ip
-                                                + "，端口 " + row.port + "，打印机列表 " + row.printers;
-                                            accessible-action-default => {
-                                                PrinterQueryState.remote-row-clicked(index);
-                                            }
                                             clicked => {
                                                 PrinterQueryState.remote-row-clicked(index);
                                             }

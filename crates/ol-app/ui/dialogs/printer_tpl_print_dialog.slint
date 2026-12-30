@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { PrinterTplPrintState } from "../pages/printer_tpl.slint";
@@ -118,14 +119,8 @@ export component PrinterTplPrintDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "打印机";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "打印机";
 
                     printer-combo := ComboBox {
                         items: PrinterTplPrintState.printer-items;
@@ -135,14 +130,8 @@ export component PrinterTplPrintDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "打印数据";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "打印数据";
 
                     data-input := TextArea {
                         text <=> PrinterTplPrintState.data-json;

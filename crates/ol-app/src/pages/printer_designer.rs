@@ -1315,15 +1315,30 @@ impl DesignerController {
         let model = {
             let ctx = self.ctx.borrow();
             let mut groups = property::items_for(ctx.doc(), ctx.selection());
-            // 字母模式在同一分类内按显示名排序；分类顺序仍由 `items_for` 固定。
-            for group in &mut groups {
-                let items = std::mem::take(&mut group.items);
-                group.items = property::arrange_items(items, mode);
+            match mode {
+                property::PropertyMode::Category => {
+                    // 分类模式：逐组保留源顺序；展开分组与滚动位置由下方状态保持。
+                    for group in &mut groups {
+                        let items = std::mem::take(&mut group.items);
+                        group.items = property::arrange_items(items, mode);
+                    }
+                    panes::build_property_model(&groups, &keyword, expanded.as_deref())
+                }
+                property::PropertyMode::Name => {
+                    // 字母模式对齐 ControlsFX PropertySheet.Mode.NAME：按 items_for 插入
+                    // 顺序展平为无分类头的扁平列表，不排序。
+                    let flat = groups
+                        .into_iter()
+                        .flat_map(|group| group.items)
+                        .collect::<Vec<_>>();
+                    let flat = property::arrange_items(flat, mode);
+                    panes::build_flat_property_model(flat, &keyword)
+                }
             }
-            panes::build_property_model(&groups, &keyword, expanded.as_deref())
         };
         // 记录解析后的展开分类，供下次重建按名恢复；显式全部收起（空串）不被 None 覆盖。
-        {
+        // 字母模式没有分组，不得用空分组清空分类模式记住的展开项。
+        if mode == property::PropertyMode::Category {
             let mut stored = self.property_expanded.borrow_mut();
             if model.groups.is_empty() {
                 *stored = None;
@@ -5305,24 +5320,38 @@ mod tests {
     }
 
     #[test]
-    fn should_sort_property_items_by_label_in_name_mode() {
+    fn should_keep_property_items_in_insertion_order_in_name_mode() {
+        // NAME 模式对齐 ControlsFX PropertySheet：扁平列表按插入顺序，不按 label/key 排序。
+        // 输入顺序刻意取 label 字典序倒序，且 key 与 label 不同、key 序同样倒序；
+        // 若按 label 或 key 排序，下面的断言都会失败。
         let items = vec![
             PropertyItem {
+                key: "z".into(),
                 label: "边框".into(),
                 ..sample_property_item("边框")
             },
             PropertyItem {
+                key: "m".into(),
                 label: "布局".into(),
                 ..sample_property_item("布局")
+            },
+            PropertyItem {
+                key: "a".into(),
+                label: "字体".into(),
+                ..sample_property_item("字体")
             },
         ];
         let arranged = arrange_items(items, PropertyMode::Name);
         let labels: Vec<_> = arranged.iter().map(|item| item.label.as_str()).collect();
-        assert_eq!(labels, vec!["布局", "边框"]);
+        let keys: Vec<_> = arranged.iter().map(|item| item.key.as_str()).collect();
+        assert_eq!(labels, vec!["边框", "布局", "字体"]);
+        assert_eq!(keys, vec!["z", "m", "a"]);
+        assert_ne!(labels.first().copied(), Some("字体"), "不得按 label 排序");
+        assert_ne!(keys.first().copied(), Some("a"), "不得按 key 排序");
     }
 
     #[test]
-    fn should_keep_category_order_when_arranging_in_category_mode() {
+    fn should_keep_category_mode_input_order_without_groups_change() {
         let labels = ["宽", "高", "X"];
         let items = labels
             .iter()
@@ -5346,6 +5375,9 @@ mod tests {
             "in-out property <int> mode: 0",
             "content-y <=> DesignerPaneState.property-scroll-y",
             "font-size: Theme.font-small",
+            "DesignerPropertyRowList",
+            "if DesignerPropertyState.mode == 0",
+            "if DesignerPropertyState.mode != 0",
         ] {
             assert!(pane.contains(needle), "属性面板缺少视觉契约：{needle}");
         }
@@ -5353,7 +5385,11 @@ mod tests {
         let controller = include_str!("printer_designer.rs");
         assert!(
             controller.contains("property::arrange_items(items, mode)"),
-            "属性面板应按模式对同分类属性排序"
+            "分类模式应按分组逐组保留源顺序"
+        );
+        assert!(
+            controller.contains("build_flat_property_model"),
+            "字母模式应使用无分类头的扁平行模型"
         );
         assert!(
             controller.contains("TimerMode::SingleShot"),
@@ -5427,6 +5463,96 @@ mod tests {
     }
 
     #[test]
+    fn should_map_every_toolbox_icon_to_feather_glyph_with_fallback() {
+        let toolbox = include_str!("../../ui/widgets/designer_toolbox.slint");
+        for entry in crate::designer::view::TOOLBOX_ENTRIES.iter() {
+            assert!(
+                !entry.icon.is_empty(),
+                "工具箱条目 {} 缺少稳定图标标识",
+                entry.label
+            );
+            let needle = format!("if (icon == \"{}\")", entry.icon);
+            assert!(
+                toolbox.contains(&needle),
+                "工具箱映射缺少 {} → Feather 分支",
+                entry.icon
+            );
+        }
+        // 未知标识必须有回退分支，避免运行期空图标。
+        assert!(
+            toolbox.contains("return FeatherIcons.square;"),
+            "未知图标标识应回退方形图标"
+        );
+        // 19 个标识不得重复（重复会让后一个条目借用同一图标而产生歧义）。
+        let mut icons: Vec<&str> = crate::designer::view::TOOLBOX_ENTRIES
+            .iter()
+            .map(|entry| entry.icon)
+            .collect();
+        icons.sort_unstable();
+        let unique = icons.len();
+        icons.dedup();
+        assert_eq!(icons.len(), unique, "工具箱图标标识不得重复");
+    }
+
+    #[test]
+    fn should_use_form_row_in_designer_and_printer_dialogs() {
+        let dialogs = [
+            (
+                "新建模板",
+                include_str!("../../ui/dialogs/printer_tpl_create_dialog.slint"),
+            ),
+            (
+                "模板文件",
+                include_str!("../../ui/dialogs/printer_tpl_file_dialog.slint"),
+            ),
+            (
+                "测试打印",
+                include_str!("../../ui/dialogs/printer_tpl_print_dialog.slint"),
+            ),
+            (
+                "打印",
+                include_str!("../../ui/dialogs/printer_print_dialog.slint"),
+            ),
+            (
+                "数据源",
+                include_str!("../../ui/dialogs/designer_source_dialog.slint"),
+            ),
+            (
+                "数据集",
+                include_str!("../../ui/dialogs/designer_dataset_dialog.slint"),
+            ),
+            (
+                "字段",
+                include_str!("../../ui/dialogs/designer_field_dialog.slint"),
+            ),
+            (
+                "查询参数",
+                include_str!("../../ui/dialogs/designer_query_param_dialog.slint"),
+            ),
+            (
+                "变量",
+                include_str!("../../ui/dialogs/designer_variable_dialog.slint"),
+            ),
+        ];
+        for (name, source) in dialogs {
+            assert!(
+                source.contains("import { FormRow }"),
+                "{name}弹窗应导入 FormRow"
+            );
+            assert!(
+                source.matches("FormRow {").count() >= 2,
+                "{name}弹窗表单行应使用 FormRow 130px 标签"
+            );
+        }
+        // 批量导入弹窗源使用自由 TextArea（无 formRow），保持现状。
+        let import = include_str!("../../ui/dialogs/designer_import_dialog.slint");
+        assert!(
+            !import.contains("FormRow {"),
+            "批量导入弹窗源无 formRow，不应强行改造"
+        );
+    }
+
+    #[test]
     fn should_align_print_dialog_header_footer_and_icons() {
         let dialog = include_str!("../../ui/dialogs/printer_print_dialog.slint");
         for needle in [
@@ -5447,6 +5573,11 @@ mod tests {
         assert!(
             !dialog.contains("font-size: 18px"),
             "打印弹窗标题应使用 17.5px 标题令牌"
+        );
+        assert_eq!(
+            dialog.matches("FeatherIcons.printer").count(),
+            1,
+            "printer 图标仅用于标题，footer「打印」按钮为源纯文字"
         );
         let dataset = include_str!("../../ui/dialogs/designer_dataset_dialog.slint");
         for needle in [

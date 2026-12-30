@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { ComboItem } from "../widgets/types.slint";
@@ -191,10 +192,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     font-weight: 600;
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "标识"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "标识";
 
                     id-input := Input {
                         width: 100%;
@@ -205,10 +204,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "显示名称"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "显示名称";
 
                     name-input := Input {
                         width: 100%;
@@ -219,10 +216,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "默认值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "默认值";
 
                     value-input := Input {
                         width: 100%;
@@ -233,10 +228,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "预置值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "预置值";
 
                     pre-value-input := Input {
                         width: 100%;
@@ -247,10 +240,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "图标"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "图标";
 
                     icon-input := Input {
                         width: 100%;
@@ -261,10 +252,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "父级"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "父级";
 
                     parent-input := Input {
                         width: 100%;
@@ -282,10 +271,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     font-weight: 600;
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "自动递增"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "自动递增";
 
                     auto-add-combo := ComboBox {
                         width: 100%;
@@ -295,10 +282,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "步长"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "步长";
 
                     add-number-input := Input {
                         width: 100%;
@@ -309,10 +294,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "重置周期"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "重置周期";
 
                     auto-reset-combo := ComboBox {
                         width: 100%;
@@ -322,10 +305,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "重置值"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "重置值";
 
                     reset-value-input := Input {
                         width: 100%;
@@ -336,10 +317,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "重置日期"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "重置日期";
 
                     reset-date-input := Input {
                         width: 100%;
@@ -350,10 +329,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "时间格式"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "时间格式";
 
                     time-format-input := Input {
                         width: 100%;
@@ -371,10 +348,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     font-weight: 600;
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "特效"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "特效";
 
                     fx-input := Input {
                         width: 100%;
@@ -385,10 +360,8 @@ export component DesignerVariableDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text { text: "图层"; color: Theme.muted; font-size: Theme.font-size-sm; }
+                FormRow {
+                    label: "图层";
 
                     layer-input := Input {
                         width: 100%;

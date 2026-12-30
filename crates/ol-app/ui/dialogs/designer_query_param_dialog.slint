@@ -4,6 +4,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { ComboItem } from "../widgets/types.slint";
@@ -158,14 +159,8 @@ export component DesignerQueryParamDialog inherits Rectangle {
                 width: 100%;
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "标识";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "标识";
 
                     id-input := Input {
                         width: 100%;
@@ -178,14 +173,8 @@ export component DesignerQueryParamDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "显示名称";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "显示名称";
 
                     name-input := Input {
                         width: 100%;
@@ -198,14 +187,8 @@ export component DesignerQueryParamDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "类型";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "类型";
 
                     type-combo := ComboBox {
                         width: 100%;
@@ -216,14 +199,8 @@ export component DesignerQueryParamDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "默认值";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "默认值";
 
                     default-input := Input {
                         width: 100%;

@@ -682,6 +682,42 @@ component DesignerPropertyRowView inherits Rectangle {
     }
 }
 
+// 属性行列表：分类模式按 group-title 过滤渲染；字母模式 group-title 为空时渲染全部行。
+// 行模型顺序即 Rust 侧给定顺序（字母模式为 items_for 插入顺序的扁平列表）。
+component DesignerPropertyRowList inherits VerticalLayout {
+    // 分组显示名；空串表示扁平（字母）模式，渲染全部行。
+    in property <string> group-title: "";
+
+    width: 100%;
+    spacing: Theme.spacing-2;
+
+    for row[row-index] in DesignerPropertyState.rows : DesignerPropertyRowView {
+        visible: root.group-title == "" || row.group == root.group-title;
+        entry: row;
+        row-index: row-index;
+        enabled-editor: !DesignerPropertyState.view-mode && row.editable;
+
+        commit-text(key, text) => {
+            DesignerPropertyState.commit-text(key, text);
+        }
+        commit-bool(key, checked) => {
+            DesignerPropertyState.commit-bool(key, checked);
+        }
+        commit-combo(key, value) => {
+            DesignerPropertyState.commit-combo(key, value);
+        }
+        open-fx(key, caret) => {
+            DesignerPropertyState.open-fx(key, caret);
+        }
+        pick-image(key) => {
+            DesignerPropertyState.pick-image(key);
+        }
+        run-action(key) => {
+            DesignerPropertyState.run-action(key);
+        }
+    }
+}
+
 // 属性面板。
 export component DesignerPropertyPane inherits Rectangle {
     width: 100%;
@@ -780,115 +816,96 @@ export component DesignerPropertyPane inherits Rectangle {
             padding: Theme.spacing-6;
             spacing: Theme.spacing-4;
 
-            for group[index] in DesignerPropertyState.groups : VerticalLayout {
+            if DesignerPropertyState.mode == 0 : VerticalLayout {
                 width: 100%;
-                spacing: Theme.spacing-2;
+                spacing: Theme.spacing-4;
 
-                // 分类头：折叠/展开（源 Accordion 同时只展开一组）。
-                group-header := Rectangle {
-                    height: 26px;
-                    border-radius: Theme.designer-radius-sm;
-                    background: header-touch.has-hover ? Theme.surface : transparent;
-                    border-width: header-scope.has-focus ? 2px : 0px;
-                    border-color: Theme.primary;
-                    accessible-role: button;
-                    accessible-label: group.title;
-                    accessible-action-default => {
-                        DesignerPropertyState.toggle-group(group.title);
-                    }
-                    forward-focus: header-scope;
-
-                    header-scope := FocusScope {
-                        width: 0;
-                        height: 0;
-                        key-pressed(ev) => {
-                            if (ev.text == Key.Return || ev.text == Key.Space) {
-                                DesignerPropertyState.toggle-group(group.title);
-                                return accept;
-                            }
-                            return reject;
-                        }
-                    }
-
-                    Text {
-                        x: 4px;
-                        width: 14px;
-                        height: parent.height;
-                        text: group.expanded ? "▾" : "▸";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-
-                    Text {
-                        x: 20px;
-                        width: parent.width - 52px;
-                        height: parent.height;
-                        text: group.title;
-                        color: Theme.text;
-                        font-size: Theme.font-size-sm;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: none;
-                    }
-
-                    Text {
-                        x: parent.width - 30px;
-                        width: 24px;
-                        height: parent.height;
-                        text: "\{group.count}";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
-
-                    header-touch := TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            header-scope.focus();
-                            DesignerPropertyState.toggle-group(group.title);
-                        }
-                    }
-                }
-
-                // 属性行：按分类过滤（折叠分组不实例化）。
-                if group.expanded : VerticalLayout {
+                for group[index] in DesignerPropertyState.groups : VerticalLayout {
                     width: 100%;
                     spacing: Theme.spacing-2;
 
-                    for row[row-index] in DesignerPropertyState.rows : DesignerPropertyRowView {
-                        visible: row.group == group.title;
-                        entry: row;
-                        row-index: row-index;
-                        enabled-editor: !DesignerPropertyState.view-mode && row.editable;
+                    // 分类头：折叠/展开（源 Accordion 同时只展开一组）。
+                    group-header := Rectangle {
+                        height: 26px;
+                        border-radius: Theme.designer-radius-sm;
+                        background: header-touch.has-hover ? Theme.surface : transparent;
+                        border-width: header-scope.has-focus ? 2px : 0px;
+                        border-color: Theme.primary;
+                        accessible-role: button;
+                        accessible-label: group.title;
+                        accessible-action-default => {
+                            DesignerPropertyState.toggle-group(group.title);
+                        }
+                        forward-focus: header-scope;
 
-                        commit-text(key, text) => {
-                            DesignerPropertyState.commit-text(key, text);
+                        header-scope := FocusScope {
+                            width: 0;
+                            height: 0;
+                            key-pressed(ev) => {
+                                if (ev.text == Key.Return || ev.text == Key.Space) {
+                                    DesignerPropertyState.toggle-group(group.title);
+                                    return accept;
+                                }
+                                return reject;
+                            }
                         }
-                        commit-bool(key, checked) => {
-                            DesignerPropertyState.commit-bool(key, checked);
+
+                        Text {
+                            x: 4px;
+                            width: 14px;
+                            height: parent.height;
+                            text: group.expanded ? "▾" : "▸";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            vertical-alignment: center;
+                            accessible-role: none;
                         }
-                        commit-combo(key, value) => {
-                            DesignerPropertyState.commit-combo(key, value);
+
+                        Text {
+                            x: 20px;
+                            width: parent.width - 52px;
+                            height: parent.height;
+                            text: group.title;
+                            color: Theme.text;
+                            font-size: Theme.font-size-sm;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
                         }
-                        open-fx(key, caret) => {
-                            DesignerPropertyState.open-fx(key, caret);
+
+                        Text {
+                            x: parent.width - 30px;
+                            width: 24px;
+                            height: parent.height;
+                            text: "\{group.count}";
+                            color: Theme.muted;
+                            font-size: Theme.font-size-sm;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            accessible-role: none;
                         }
-                        pick-image(key) => {
-                            DesignerPropertyState.pick-image(key);
+
+                        header-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                header-scope.focus();
+                                DesignerPropertyState.toggle-group(group.title);
+                            }
                         }
-                        run-action(key) => {
-                            DesignerPropertyState.run-action(key);
-                        }
+                    }
+
+                    // 属性行：按分类过滤（折叠分组不实例化）。
+                    if group.expanded : DesignerPropertyRowList {
+                        group-title: group.title;
                     }
                 }
             }
+
+            // 字母模式：ControlsFX NAME 模式的扁平列表（无分类头，按插入顺序）。
+            if DesignerPropertyState.mode != 0 : DesignerPropertyRowList { }
         }
     }
 }

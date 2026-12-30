@@ -400,35 +400,7 @@ pub fn build_property_model(
     let mut options = Vec::new();
     for (group_index, (title, items)) in filtered.iter().enumerate() {
         for item in items {
-            let row = rows.len();
-            for option in &item.options {
-                options.push(PropertyOptionRow {
-                    row,
-                    value: option.value.clone(),
-                    label: option.label.clone(),
-                });
-            }
-            rows.push(PropertyRowView {
-                group: title.clone(),
-                group_index,
-                key: item.key.clone(),
-                label: item.label.clone(),
-                editor: editor_kind(item),
-                value: property_display_text(item),
-                checked: matches!(item.value, PropertyValue::Bool(true)),
-                editable: !item.readonly,
-                combo_editable: item.combo_editable,
-                description: item.description.clone(),
-                expression: item.expression,
-                image_file: item.image_file,
-                swatch: match item.value_type {
-                    PropertyValueType::Color => match &item.value {
-                        PropertyValue::Color(Some(value)) => Some(value.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-            });
+            push_property_row(&mut rows, &mut options, item, title, group_index);
         }
     }
     let group_views = filtered
@@ -445,6 +417,75 @@ pub fn build_property_model(
         options,
         expanded,
     }
+}
+
+/// 构造扁平属性面板模型（NAME 模式）：无分类头，行按输入顺序渲染。
+///
+/// 源 `PropertySheet.Mode.NAME` 把全部条目放入一个扁平列表并按插入顺序展示；
+/// 调用方负责先把 `items_for` 的分组按顺序展平，本函数只做关键字过滤与行模型转换。
+///
+/// 形参 `items`：扁平排列的属性项（`items_for` 插入顺序）；
+/// 形参 `keyword`：搜索关键字（空串展示全部，匹配显示名包含）。
+pub fn build_flat_property_model(items: Vec<PropertyItem>, keyword: &str) -> PropertyPaneModel {
+    let keyword = java_trim(keyword);
+    let mut rows = Vec::new();
+    let mut options = Vec::new();
+    for item in &items {
+        if keyword.is_empty() || item.label.contains(keyword) {
+            push_property_row(&mut rows, &mut options, item, item.category.label(), 0);
+        }
+    }
+    PropertyPaneModel {
+        groups: Vec::new(),
+        rows,
+        options,
+        expanded: None,
+    }
+}
+
+/// 把单个属性项追加为属性行与扁平下拉选项。
+///
+/// 形参 `rows`：属性行收集列表；
+/// 形参 `options`：扁平下拉选项收集列表；
+/// 形参 `item`：属性项；
+/// 形参 `group`：行所属分类显示名（扁平模式仅作信息保留）；
+/// 形参 `group_index`：分类下标（扁平模式为 0）。
+fn push_property_row(
+    rows: &mut Vec<PropertyRowView>,
+    options: &mut Vec<PropertyOptionRow>,
+    item: &PropertyItem,
+    group: &str,
+    group_index: usize,
+) {
+    let row = rows.len();
+    for option in &item.options {
+        options.push(PropertyOptionRow {
+            row,
+            value: option.value.clone(),
+            label: option.label.clone(),
+        });
+    }
+    rows.push(PropertyRowView {
+        group: group.to_owned(),
+        group_index,
+        key: item.key.clone(),
+        label: item.label.clone(),
+        editor: editor_kind(item),
+        value: property_display_text(item),
+        checked: matches!(item.value, PropertyValue::Bool(true)),
+        editable: !item.readonly,
+        combo_editable: item.combo_editable,
+        description: item.description.clone(),
+        expression: item.expression,
+        image_file: item.image_file,
+        swatch: match item.value_type {
+            PropertyValueType::Color => match &item.value {
+                PropertyValue::Color(Some(value)) => Some(value.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+    });
 }
 
 /// 属性行的编辑器形态。
@@ -1378,9 +1419,9 @@ mod tests {
         PropertyEditorKind, PropertyPaneModel, PropertyRowView, RENAME_FALLBACK, TextFocusCounter,
         apply_batch_action, apply_bool, apply_dataset_form, apply_field_form,
         apply_query_param_form, apply_source_form, apply_text, apply_variable_form,
-        batch_action_for, build_data_model, build_property_model, collect_field_ids,
-        delete_dataset, delete_query_param, delete_source, delete_variable, display_glyph,
-        display_name, field_add_request, fx_active_groups, fx_group_titles, fx_rows,
+        batch_action_for, build_data_model, build_flat_property_model, build_property_model,
+        collect_field_ids, delete_dataset, delete_query_param, delete_source, delete_variable,
+        display_glyph, display_name, field_add_request, fx_active_groups, fx_group_titles, fx_rows,
         insert_field_reference_action, insert_fx_into_property, is_printable, layer_items,
         move_query_param_action, paper_title, parse_swatch, rename_item, rename_title,
         reorder_components, reorder_target, toggle_print, toggled_need_print, upsert_field,
@@ -1800,6 +1841,34 @@ mod tests {
             Some("基础"),
             "失效名回退首个分类"
         );
+    }
+
+    #[test]
+    fn should_build_flat_property_model_in_insertion_order_without_groups() {
+        let mut ctx = context_with(vec![text("A", Some("<div>A</div>"))]);
+        ctx.select_model_only(0);
+        let groups = property::items_for(ctx.doc(), ctx.selection());
+        let expected: Vec<String> = groups
+            .iter()
+            .flat_map(|group| group.items.iter().map(|item| item.key.clone()))
+            .collect();
+        let flat: Vec<_> = groups
+            .clone()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .collect();
+        let model = build_flat_property_model(flat, "");
+        assert!(model.groups.is_empty(), "NAME 模式无分类头");
+        assert_eq!(model.expanded, None, "NAME 模式无展开分组");
+        let keys: Vec<String> = model.rows.iter().map(|row| row.key.clone()).collect();
+        assert_eq!(keys, expected, "扁平行按 items_for 插入顺序，不排序");
+
+        // 关键字过滤只保留匹配行，相对顺序不变。
+        let flat: Vec<_> = groups.into_iter().flat_map(|group| group.items).collect();
+        let filtered = build_flat_property_model(flat, "字号");
+        assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.rows[0].key, "fontSize");
+        assert!(filtered.groups.is_empty());
     }
 
     #[test]

@@ -700,5 +700,13 @@ mod tests {
             !source.contains("height: Theme.row-height"),
             "表格行高应改用 table-row-height（42px）"
         );
+        assert_eq!(
+            source.matches("accessible-role: list-item;").count(),
+            2,
+            "每行只保留一个可访问 list-item 节点（本地/远程各一行模板）"
+        );
+        // 行节点承载读屏动作；TouchArea 只处理鼠标点击，不重复暴露 list-item。
+        assert!(source.contains("accessible-action-default => {\n                                            PrinterQueryState.local-row-clicked(index);"));
+        assert!(source.contains("accessible-action-default => {\n                                            PrinterQueryState.remote-row-clicked(index);"));
     }
 }
