@@ -778,35 +778,41 @@ git commit -m "feat(ui): align rulegen workbench"
 - Test: `crates/ol-app/src/pages/printer_designer.rs`（属性面板模式）
 
 **Interfaces:**
-- 属性面板（F10/P-197）：`DesignerPropertyState` 增加 `mode: int`（0 分类、1 字母）；新增 `pub fn arrange_items(items: Vec<PropertyItem>, mode: PropertyMode) -> Vec<PropertyItem>`，字母模式按 `label` 排序（同分类内）；搜索 400ms 防抖在 Rust 现有搜索回调上实现。
-- 打印模板工具栏 8 个图标按钮 + 只读提示；设计器工具栏/工具箱 19 个 Feather 图标；打印机查询表头/行/滚动条/选中。
+- 属性面板（F10/P-197）：`DesignerPropertyState` 增加 `mode: int`（0 分类、1 字母）；新增 `pub fn arrange_items(groups: Vec<PropertyGroup>, mode: PropertyMode) -> ...`：分类模式保持分组；字母模式按源 ControlsFX `PropertySheet.Mode.NAME` 语义输出**扁平列表、保持 items 插入顺序、不分组不排序**；搜索 400ms 防抖在 Rust 现有搜索回调上实现。
+- 打印模板工具栏 8 个图标按钮 + 只读提示；设计器工具栏/工具箱 19 个 Feather 图标；打印机查询表头/行/滚动条/选中；设计器/打印/模板弹窗表单按 I8 使用 FormRow 130px 标签 + 字段错误态（源 `UiUtils.formRow`）。
+- 打印机查询行只保留一个读屏 list-item 节点（行容器或 TouchArea 二选一），不得重复播报。
 
 **已确认缺口（来自审计）：**
-- 打印模板：工具栏 8 个动作无图标、只读提示文字化；设计器工具箱 19 个符号字形；属性面板缺标题/分类-字母模式/搜索防抖（P-197）。
-- 打印机查询：表头/行高 32、无斑马纹/选中主色底、滚动条自绘已有但样式未对齐。
+- 打印模板：工具栏 8 个动作无图标、只读提示文字化；设计器工具箱 19 个符号字形；属性面板缺标题/分类-字母模式/搜索防抖（P-197）；设计器/打印/模板弹窗表单仍为纵向标签。
+- 打印机查询：表头/行高 32、无斑马纹/选中主色底、滚动条自绘已有但样式未对齐；行容器与 TouchArea 双重无障碍节点。
 
-- [ ] **Step 1: 写失败测试（属性模式排序）**
+- [ ] **Step 1: 写失败测试（属性模式语义）**
 
-在 `printer_designer.rs` 增加（`sample_item` 可复用现有 `items_for` 夹具或构造最小 `PropertyItem`）：
+在 `printer_designer.rs` 增加（`sample_item` 可复用现有 `items_for` 夹具或构造最小 `PropertyItem`；按源 NAME 模式验证扁平且保持输入顺序）：
 
 ```rust
 #[test]
-fn should_sort_property_items_by_label_in_name_mode() {
-    let items = vec![
-        PropertyItem { label: "边框".into(), ..sample_property_item() },
-        PropertyItem { label: "布局".into(), ..sample_property_item() },
+fn should_flatten_property_items_in_input_order_in_name_mode() {
+    let groups = vec![
+        PropertyGroup { category: PropertyCategory::Basic, items: vec![
+            PropertyItem { key: "z".into(), label: "边框".into(), ..sample_property_item() },
+            PropertyItem { key: "a".into(), label: "布局".into(), ..sample_property_item() },
+        ]},
+        PropertyGroup { category: PropertyCategory::Text, items: vec![
+            PropertyItem { key: "m".into(), label: "字体".into(), ..sample_property_item() },
+        ]},
     ];
-    let arranged = arrange_items(items, PropertyMode::Name);
-    let labels: Vec<_> = arranged.iter().map(|item| item.label.as_str()).collect();
-    assert_eq!(labels, vec!["布局", "边框"]);
+    let items = arrange_items(groups, PropertyMode::Name);
+    let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels, vec!["边框", "布局", "字体"]); // 保持输入顺序，非字母排序
 }
 ```
 
 - [ ] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现页面/设计器视觉**
+- [ ] **Step 3: 实现页面/设计器视觉与表单**
 
-按源截图替换工具栏/工具箱/属性面板图标与尺寸；恢复「属性」标题与分类/字母按钮；属性搜索防抖 400ms；设计器画布/标尺/状态栏保留现有逻辑，仅换令牌/图标。
+按源截图替换工具栏/工具箱/属性面板图标与尺寸；恢复「属性」标题与分类/字母按钮；字母模式扁平渲染（不显示分类标题、不排序）；属性搜索防抖 400ms；设计器画布/标尺/状态栏保留现有逻辑，仅换令牌/图标。设计器/打印/模板弹窗表单改用 FormRow 130px 标签与字段错误态；打印机查询合并重复无障碍节点。
 
 - [ ] **Step 4: 截图对照**
 
