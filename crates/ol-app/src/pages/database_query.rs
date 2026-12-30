@@ -45,7 +45,7 @@ pub const FIELD_COLUMN_COUNT: usize = 6;
 
 /// 单元格左右内边距与边框余量（源 `CELL_PADDING`）。
 const FIELD_CELL_PADDING: i32 = 30;
-/// 表头额外余量：单元格左右内边距 14px + 排序图标 20px，保证排序列标题不被省略。
+/// 表头额外余量：按 Slint 表头布局调整（左右内边距 14px + 排序图标 20px），保证排序列标题不被省略。
 const FIELD_HEADER_EXTRA: i32 = 34;
 /// 14px 字号下宽字符（中日韩等）的估算像素宽。
 const WIDE_CHAR_WIDTH: i32 = 14;
@@ -1278,6 +1278,9 @@ mod tests {
             "FieldHeaderCell {",
             "FieldCell {",
             "column-widths",
+            "out property <bool> hovered: cell-touch.has-hover;",
+            "property <bool> row-hovered: c0.hovered",
+            "Theme.primary.with-alpha(0.08)",
             "sort-requested",
             "wrap: word-wrap",
             "TableScrollBar {",
@@ -1297,6 +1300,15 @@ mod tests {
         assert!(
             !source.contains("weight: 3") && !source.contains("weight: 2"),
             "字段表列宽应改用像素宽度模型"
+        );
+        // 行悬浮按单元格 OR 汇总为整行；旧的行级 TouchArea 永远收不到 hover。
+        assert!(
+            !source.contains("field-row-touch"),
+            "字段表应使用单元格 hovered OR 汇总整行悬浮，删除死代码行级 TouchArea"
+        );
+        assert!(
+            !source.contains("cell-touch.has-hover ? Theme.neutral-muted"),
+            "单元格不再单独绘制 hover 背景，统一由整行高亮"
         );
         // 表头六列均提供排序回调（含排序列与升降序指示）。
         assert_eq!(source.matches("sort-requested(column-index) =>").count(), 6);
