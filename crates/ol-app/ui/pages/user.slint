@@ -1,10 +1,13 @@
-// 用户管理页：工具栏（新增/删除）+ 分页表格。
+// 用户管理页：40px 列表工具栏（新增/删除）+ 分页表格。
 // 页面列表与表单状态由 Rust 视图模型驱动：UserPageState 承载表格数据与操作回调，
 // UserFormState 承载用户表单弹窗的草稿、模式与错误列表，由 UserFormDialog 渲染。
+// 视觉基线：全尺寸页 5px 内边距、40px 工具栏/26px 控件/14px 图标、常规 42px 表格行高。
 
 import { Theme } from "../theme.slint";
-import { Button } from "../widgets/button.slint";
+import { PageContainer } from "../widgets/page_container.slint";
+import { ListToolbar } from "../widgets/list_toolbar.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 用户分页表格全局状态：与 Rust PagedTableState 一一对应。
 export global UserPageState {
@@ -77,7 +80,11 @@ export global UserFormState {
     in-out property <bool> view-mode: false;
     // 查看模式是否允许切换到编辑。
     in-out property <bool> edit-allowed: true;
-    // 校验错误列表（逐条展示）。
+    // 用户名字段错误（就地提示与红框）。
+    in-out property <string> username-error;
+    // 密码字段错误（就地提示与红框）。
+    in-out property <string> password-error;
+    // 校验错误列表（未映射到字段的未知错误，逐条展示）。
     in-out property <[string]> errors;
     // 审计信息：创建人。
     in-out property <string> audit-created-by;
@@ -111,78 +118,87 @@ export component UserPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    PageContainer {
+        width: 100%;
+        height: 100%;
 
-        // 顶部工具栏：仅新增与批量删除。
-        HorizontalLayout {
-            height: 32px;
+        VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                clicked => {
-                    UserPageState.add-clicked();
+            // 顶部工具栏：新增（主按钮）与批量删除（危险按钮），40px 高、26px 控件、14px 图标。
+            ListToolbar {
+                search-visible: false;
+                actions: [
+                    {
+                        id: "add",
+                        label: "新增",
+                        glyph: FeatherIcons.plus,
+                        family: 0,
+                        enabled: true,
+                        variant: 0,
+                    },
+                    {
+                        id: "delete",
+                        label: "删除",
+                        glyph: FeatherIcons.trash,
+                        family: 0,
+                        enabled: UserPageState.can-delete,
+                        variant: 3,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "add" {
+                        UserPageState.add-clicked();
+                    } else if id == "delete" {
+                        UserPageState.delete-clicked();
+                    }
                 }
             }
 
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: UserPageState.can-delete;
-                clicked => {
-                    UserPageState.delete-clicked();
+            // 分页表格：固定 42px 行高、斑马纹/行悬浮/当前行、服务端分页、双击查看、右键仅编辑。
+            PaginatedTableView {
+                vertical-stretch: 1;
+                row-height: Theme.table-row-height;
+                striped: true;
+                columns: UserPageState.columns;
+                rows: UserPageState.rows;
+                total-elements: UserPageState.total-elements;
+                page-index: UserPageState.page-index;
+                page-size: UserPageState.page-size;
+                total-pages: UserPageState.total-pages;
+                selection-text: UserPageState.selection-text;
+                select-all-state: UserPageState.select-all-state;
+                sort-key: UserPageState.sort-key;
+                sort-asc: UserPageState.sort-asc;
+                loading: UserPageState.loading;
+                allow-edit: true;
+                allow-copy: false;
+                edit-label: "编辑";
+
+                select-row(id) => {
+                    UserPageState.select-row(id);
                 }
-            }
-        }
-
-        // 分页表格：固定行高、服务端分页、双击查看、右键仅编辑（不提供复制）。
-        PaginatedTableView {
-            vertical-stretch: 1;
-            row-height: Theme.table-row-height;
-            striped: true;
-            columns: UserPageState.columns;
-            rows: UserPageState.rows;
-            total-elements: UserPageState.total-elements;
-            page-index: UserPageState.page-index;
-            page-size: UserPageState.page-size;
-            total-pages: UserPageState.total-pages;
-            selection-text: UserPageState.selection-text;
-            select-all-state: UserPageState.select-all-state;
-            sort-key: UserPageState.sort-key;
-            sort-asc: UserPageState.sort-asc;
-            loading: UserPageState.loading;
-            allow-edit: true;
-            allow-copy: false;
-            edit-label: "编辑";
-
-            select-row(id) => {
-                UserPageState.select-row(id);
-            }
-            select-all => {
-                UserPageState.select-all();
-            }
-            sort-requested(key) => {
-                UserPageState.sort-requested(key);
-            }
-            page-requested(page) => {
-                UserPageState.page-requested(page);
-            }
-            page-size-changed(size) => {
-                UserPageState.page-size-changed(size);
-            }
-            jump-requested(text) => {
-                UserPageState.jump-requested(text);
-            }
-            row-view(id) => {
-                UserPageState.row-view(id);
-            }
-            row-edit(id) => {
-                UserPageState.row-edit(id);
+                select-all => {
+                    UserPageState.select-all();
+                }
+                sort-requested(key) => {
+                    UserPageState.sort-requested(key);
+                }
+                page-requested(page) => {
+                    UserPageState.page-requested(page);
+                }
+                page-size-changed(size) => {
+                    UserPageState.page-size-changed(size);
+                }
+                jump-requested(text) => {
+                    UserPageState.jump-requested(text);
+                }
+                row-view(id) => {
+                    UserPageState.row-view(id);
+                }
+                row-edit(id) => {
+                    UserPageState.row-edit(id);
+                }
             }
         }
     }

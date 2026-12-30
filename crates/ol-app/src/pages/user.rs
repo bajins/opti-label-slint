@@ -36,6 +36,10 @@ use crate::toast::ToastKind;
 
 /// 查看态密码字段固定掩码（不展示真实哈希）。
 pub const PASSWORD_MASK: &str = "********";
+/// 用户名必填校验文案。
+pub const USERNAME_REQUIRED: &str = "用户名不能为空";
+/// 新增态密码必填校验文案。
+pub const PASSWORD_REQUIRED: &str = "密码不能为空";
 
 /// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -151,16 +155,51 @@ pub fn form_for(mode: FormMode, source: Option<&User>) -> UserForm {
 pub fn validate(form: &UserForm, mode: FormMode) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     if java_is_blank(&form.username) {
-        errors.push("用户名不能为空".to_owned());
+        errors.push(USERNAME_REQUIRED.to_owned());
     }
     if mode == FormMode::Add && java_is_blank(&form.password) {
-        errors.push("密码不能为空".to_owned());
+        errors.push(PASSWORD_REQUIRED.to_owned());
     }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
     }
+}
+
+/// 用户表单字段级错误：与可校验字段一一对应，供 FormRow 就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserFieldErrors {
+    /// 用户名字段错误。
+    pub username: String,
+    /// 密码字段错误。
+    pub password: String,
+}
+
+/// 把校验错误列表映射为字段级错误（未知错误仅保留在汇总列表中）。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn field_errors(errors: &[String]) -> UserFieldErrors {
+    let mut fields = UserFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            USERNAME_REQUIRED => fields.username = error.clone(),
+            PASSWORD_REQUIRED => fields.password = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| field_errors(std::slice::from_ref(*error)) == UserFieldErrors::default())
+        .cloned()
+        .collect()
 }
 
 /// 把表单草稿转换为提交数据。
@@ -295,7 +334,8 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        // 源 TableUtils.redistributeColumns 按 minWidth 比例平铺剩余宽度。
+        stretch: min_width,
         align: align.index(),
         kind: CellKind::Text.index(),
         sortable: true,
@@ -304,14 +344,14 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: CellAlign::Center.index(),
         kind: kind.index(),
         sortable: true,
     };
     vec![
-        // 视觉 spike：按源 UserManageView 的最小像素宽设置（85/70/90/70/110/170/110/170），
-        // 窄窗下触发横向滚动；页面任务再与源逐列复核。
+        // 与源 UserManageView 的列像素下限一致（85/70/90/70/110/170/110/170），
+        // 窄窗下触发横向滚动、宽屏按同一比例平铺。
         text_column("username", "用户名", 85, CellAlign::Left),
         center_column("role", "角色", 70, CellKind::Text),
         center_column("enabled", "启用", 90, CellKind::Enabled),
@@ -512,6 +552,8 @@ impl UserPage {
         global.set_remark(draft.remark.clone().into());
         global.set_view_mode(mode == FormMode::View);
         global.set_edit_allowed(true);
+        global.set_username_error("".into());
+        global.set_password_error("".into());
         global.set_errors(empty_errors());
         match source.as_ref() {
             Some(source) => {
@@ -560,9 +602,14 @@ impl UserPage {
         session.draft.enabled = global.get_enabled();
         session.draft.remark = global.get_remark().to_string();
         if let Err(errors) = validate(&session.draft, session.mode) {
-            global.set_errors(errors_model(errors));
+            let fields = field_errors(&errors);
+            global.set_username_error(fields.username.into());
+            global.set_password_error(fields.password.into());
+            global.set_errors(errors_model(unmapped_errors(&errors)));
             return None;
         }
+        global.set_username_error("".into());
+        global.set_password_error("".into());
         global.set_errors(empty_errors());
         self.submitting.set(true);
         let submission = to_entity(&session.draft, session.mode);
@@ -807,6 +854,8 @@ fn reset_form_state(window: &AppWindow) {
     form.set_remark("".into());
     form.set_view_mode(false);
     form.set_edit_allowed(true);
+    form.set_username_error("".into());
+    form.set_password_error("".into());
     form.set_errors(empty_errors());
     form.set_audit_created_by("".into());
     form.set_audit_created_at("".into());
@@ -1164,6 +1213,8 @@ fn edit_requested(controller: &Rc<StartupController>) {
     global.set_title(dialog_title(FormMode::Edit).into());
     global.set_view_mode(false);
     global.set_password("".into());
+    global.set_username_error("".into());
+    global.set_password_error("".into());
     global.set_errors(empty_errors());
     global.set_audit_created_by("".into());
     global.set_audit_created_at("".into());
@@ -1220,7 +1271,10 @@ fn update_draft(controller: &Rc<StartupController>, apply: impl FnOnce(&mut User
 /// 形参 `controller`：启动流控制器。
 fn clear_form_errors(controller: &Rc<StartupController>) {
     if let Some(window) = controller.window.upgrade() {
-        window.global::<UserFormState>().set_errors(empty_errors());
+        let form = window.global::<UserFormState>();
+        form.set_username_error("".into());
+        form.set_password_error("".into());
+        form.set_errors(empty_errors());
     }
 }
 
@@ -1305,9 +1359,10 @@ mod tests {
     use slint::Model;
 
     use super::{
-        FormMode, PASSWORD_MASK, UserForm, created_text, delete_confirm, deleted_text,
-        dialog_title, form_for, role_from_index, role_index, role_label, rows_from_items,
-        session_identity, table_columns, table_row, to_entity, updated_text, validate,
+        FormMode, PASSWORD_MASK, UserFieldErrors, UserForm, created_text, delete_confirm,
+        deleted_text, dialog_title, field_errors, form_for, role_from_index, role_index,
+        role_label, rows_from_items, session_identity, table_columns, table_row, to_entity,
+        unmapped_errors, updated_text, validate,
     };
     use crate::dialog::{MessageSpec, MessageVariant};
     use crate::session::Session;
@@ -1625,5 +1680,99 @@ mod tests {
             user: sample_user(),
         };
         assert_eq!(session_identity(Some(&session)), (7, "alice".to_owned()));
+    }
+
+    #[test]
+    fn should_map_user_validation_errors_to_fields() {
+        // 用户名与密码错误分别映射到字段级提示，汇总列表不再重复展示。
+        let errors = vec!["用户名不能为空".to_owned(), "密码不能为空".to_owned()];
+        assert_eq!(
+            field_errors(&errors),
+            UserFieldErrors {
+                username: "用户名不能为空".to_owned(),
+                password: "密码不能为空".to_owned(),
+            }
+        );
+        assert!(unmapped_errors(&errors).is_empty());
+
+        // 仅用户名错误：密码字段保持空提示。
+        let errors = vec!["用户名不能为空".to_owned()];
+        assert_eq!(
+            field_errors(&errors),
+            UserFieldErrors {
+                username: "用户名不能为空".to_owned(),
+                password: String::new(),
+            }
+        );
+        assert!(unmapped_errors(&errors).is_empty());
+
+        // 未知错误不映射字段，保留在汇总列表。
+        let errors = vec!["用户名已存在".to_owned(), "密码不能为空".to_owned()];
+        assert_eq!(
+            field_errors(&errors),
+            UserFieldErrors {
+                username: String::new(),
+                password: "密码不能为空".to_owned(),
+            }
+        );
+        assert_eq!(unmapped_errors(&errors), vec!["用户名已存在".to_owned()]);
+        assert_eq!(field_errors(&[]), UserFieldErrors::default());
+    }
+
+    #[test]
+    fn should_use_source_pixel_widths_and_proportional_stretch() {
+        let columns = table_columns();
+        let min_widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
+        assert_eq!(min_widths, [85, 70, 90, 70, 110, 170, 110, 170]);
+        // 源 TableUtils.redistributeColumns 按 minWidth 比例平铺剩余宽度，
+        // 故伸展权重必须与像素下限同值，而不是等权 1。
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
+    }
+
+    #[test]
+    fn should_keep_user_page_and_form_visual_contract() {
+        let page = include_str!("../../ui/pages/user.slint").replace("\r\n", "\n");
+        for needle in [
+            "PageContainer {",
+            "ListToolbar {",
+            "FeatherIcons.plus",
+            "FeatherIcons.trash",
+            "row-height: Theme.table-row-height",
+            "striped: true",
+        ] {
+            assert!(page.contains(needle), "用户管理页缺少视觉契约：{needle}");
+        }
+
+        let form = include_str!("../../ui/dialogs/user_form_dialog.slint").replace("\r\n", "\n");
+        for needle in [
+            "FormRow {",
+            "label: \"用户名\";",
+            "label: \"密码\";",
+            "label: UserFormState.mode == 0 ? \"角色\" : \"启用\";",
+            "label: \"备注\";",
+            "error-text: UserFormState.username-error",
+            "error-text: UserFormState.password-error",
+            "error: UserFormState.username-error != \"\"",
+            "error: UserFormState.password-error != \"\"",
+            "password: !root.view-mode",
+        ] {
+            assert!(
+                form.contains(needle),
+                "用户表单缺少字段级/FormRow 契约：{needle}"
+            );
+        }
+        // 源表单为 130px 左标签栅格，不再使用“标签在上、控件在下”的纵向堆叠。
+        assert!(
+            !form.contains("text: \"用户名\";"),
+            "用户名标签应改由 FormRow 承载"
+        );
+        assert!(
+            form.matches("FormRow {").count() >= 8,
+            "新增/编辑/查看字段行应全部使用 FormRow"
+        );
     }
 }

@@ -7,6 +7,7 @@
 
 import { Theme } from "../theme.slint";
 import { FormDialogFrame } from "form_dialog_frame.slint";
+import { FormRow } from "../widgets/form_row.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
@@ -73,11 +74,7 @@ export component UserFormDialog inherits Rectangle {
             return;
         }
         if index == 2 {
-            if UserFormState.mode == 0 {
-                role-combo.take-focus();
-            } else {
-                enabled-combo.take-focus();
-            }
+            mode-combo.take-focus();
             return;
         }
         if index == 3 {
@@ -106,12 +103,8 @@ export component UserFormDialog inherits Rectangle {
         }
         if username-input.has-focus { return 0; }
         if password-input.has-focus { return 1; }
-        // 新增模式第 3 个焦点位为角色下拉，编辑模式为启用下拉。
-        if UserFormState.mode == 0 {
-            if role-combo.has-focus { return 2; }
-        } else if enabled-combo.has-focus {
-            return 2;
-        }
+        // 新增模式的下拉为角色，编辑模式为启用；二者互斥共用同一行。
+        if mode-combo.has-focus { return 2; }
         if remark-input.has-focus { return 3; }
         if frame.primary-has-focus { return 4; }
         if frame.secondary-has-focus { return 5; }
@@ -203,20 +196,17 @@ export component UserFormDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "用户名";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                // 字段行：130px 左标签 + 右侧输入控件；校验失败在控件下方就地提示。
+                FormRow {
+                    label: "用户名";
+                    error-text: UserFormState.username-error;
 
                     username-input := Input {
                         text <=> UserFormState.username;
                         read-only: root.view-mode;
                         placeholder: "请输入用户名";
                         label: "用户名";
+                        error: UserFormState.username-error != "";
                         edited(text) => {
                             UserFormState.username-changed(text);
                         }
@@ -226,14 +216,9 @@ export component UserFormDialog inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "密码";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "密码";
+                    error-text: UserFormState.password-error;
 
                     password-input := Input {
                         text <=> UserFormState.password;
@@ -241,6 +226,7 @@ export component UserFormDialog inherits Rectangle {
                         read-only: root.view-mode;
                         placeholder: UserFormState.mode == 0 ? "请输入密码" : "留空表示不修改";
                         label: "密码";
+                        error: UserFormState.password-error != "";
                         edited(text) => {
                             UserFormState.password-changed(text);
                         }
@@ -251,55 +237,29 @@ export component UserFormDialog inherits Rectangle {
                 }
 
                 // 新增模式显示角色下拉；编辑/查看模式显示启用下拉（查看态禁用）。
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-                    visible: UserFormState.mode == 0;
+                // 两种模式互斥，共用一行下拉，避免隐藏行在 Slint 布局中预留高度。
+                FormRow {
+                    label: UserFormState.mode == 0 ? "角色" : "启用";
 
-                    Text {
-                        text: "角色";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
-
-                    role-combo := ComboBox {
-                        items: root.role-items;
-                        selected-index: UserFormState.role-index;
-                        label: "角色";
-                        selected(index) => {
-                            UserFormState.role-selected(index);
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-                    visible: UserFormState.mode != 0;
-
-                    Text {
-                        text: "启用";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
-
-                    enabled-combo := ComboBox {
-                        items: root.enabled-items;
-                        selected-index: UserFormState.enabled ? 0 : 1;
-                        label: "启用";
+                    mode-combo := ComboBox {
+                        items: UserFormState.mode == 0 ? root.role-items : root.enabled-items;
+                        selected-index: UserFormState.mode == 0
+                            ? UserFormState.role-index
+                            : (UserFormState.enabled ? 0 : 1);
+                        label: UserFormState.mode == 0 ? "角色" : "启用";
                         enabled: !root.view-mode;
                         selected(index) => {
-                            UserFormState.enabled-changed(index == 0);
+                            if UserFormState.mode == 0 {
+                                UserFormState.role-selected(index);
+                            } else {
+                                UserFormState.enabled-changed(index == 0);
+                            }
                         }
                     }
                 }
 
-                VerticalLayout {
-                    spacing: Theme.spacing-4;
-
-                    Text {
-                        text: "备注";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                    }
+                FormRow {
+                    label: "备注";
 
                     remark-input := TextArea {
                         text <=> UserFormState.remark;
@@ -314,14 +274,9 @@ export component UserFormDialog inherits Rectangle {
                 if root.view-mode : VerticalLayout {
                     spacing: Theme.spacing-10;
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建人";
 
-                        Text {
-                            text: "创建人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: UserFormState.audit-created-by;
                             read-only: true;
@@ -332,14 +287,9 @@ export component UserFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "创建时间";
 
-                        Text {
-                            text: "创建时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: UserFormState.audit-created-at;
                             read-only: true;
@@ -350,14 +300,9 @@ export component UserFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新人";
 
-                        Text {
-                            text: "更新人";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: UserFormState.audit-updated-by;
                             read-only: true;
@@ -368,14 +313,9 @@ export component UserFormDialog inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
-                        spacing: Theme.spacing-4;
+                    FormRow {
+                        label: "更新时间";
 
-                        Text {
-                            text: "更新时间";
-                            color: Theme.muted;
-                            font-size: Theme.font-size-sm;
-                        }
                         Input {
                             text: UserFormState.audit-updated-at;
                             read-only: true;
@@ -387,7 +327,7 @@ export component UserFormDialog inherits Rectangle {
                     }
                 }
 
-                // 校验错误列表：逐条展示，随下一次提交刷新。
+                // 仅未映射到字段的校验错误进入汇总列表（由 Rust 过滤），避免与字段级提示重复。
                 for error in UserFormState.errors : Text {
                     text: error;
                     color: Theme.danger-fg;

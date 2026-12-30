@@ -13,9 +13,10 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
@@ -36,16 +37,82 @@ pub const COPIED_TOAST: &str = "已复制到剪贴板";
 pub const COPY_TABLE_MENU: &str = "复制表名";
 /// 字段详情单元格右键菜单「复制」项文案。
 pub const COPY_CELL_MENU: &str = "复制";
+/// 字段列宽上限（源 `MAX_COLUMN_WIDTH`）：超出后由单元格内折行展示。
+pub const FIELD_COLUMN_MAX_WIDTH: i32 = 320;
 
-/// 字段详情表格六列表头（按展示顺序）。
-const COLUMN_HEADERS: [&str; 6] = ["字段名", "数据类型", "可空", "主键", "默认值", "备注"];
+/// 字段详情表格列数（与表头、列宽模型一致）。
+pub const FIELD_COLUMN_COUNT: usize = 6;
+
+/// 单元格左右内边距与边框余量（源 `CELL_PADDING`）。
+const FIELD_CELL_PADDING: i32 = 30;
+/// 表头额外余量：单元格左右内边距 14px + 排序图标 20px，保证排序列标题不被省略。
+const FIELD_HEADER_EXTRA: i32 = 34;
+/// 14px 字号下宽字符（中日韩等）的估算像素宽。
+const WIDE_CHAR_WIDTH: i32 = 14;
+/// 14px 字号下窄字符（ASCII 等）的估算像素宽。
+const NARROW_CHAR_WIDTH: i32 = 7;
+
+/// 字段详情表格列定义：标题与水平对齐（0 左、1 中）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldColumnDef {
+    /// 列头标题。
+    pub title: &'static str,
+    /// 水平对齐：0 左、1 中。
+    pub align: i32,
+}
+
+/// 字段详情六列定义，顺序与源 `DatabaseQueryView.buildColumnTable` 一致。
+pub const FIELD_COLUMNS: [FieldColumnDef; FIELD_COLUMN_COUNT] = [
+    FieldColumnDef {
+        title: "字段名",
+        align: 0,
+    },
+    FieldColumnDef {
+        title: "数据类型",
+        align: 0,
+    },
+    FieldColumnDef {
+        title: "可空",
+        align: 1,
+    },
+    FieldColumnDef {
+        title: "主键",
+        align: 1,
+    },
+    FieldColumnDef {
+        title: "默认值",
+        align: 0,
+    },
+    FieldColumnDef {
+        title: "备注",
+        align: 0,
+    },
+];
+
+/// 源 `isTypeWithoutSize` 名单：这些类型即使声明带长度也不展示长度。
+const SIZE_LESS_TYPES: [&str; 12] = [
+    "INTEGER",
+    "BIGINT",
+    "SMALLINT",
+    "TINYINT",
+    "BOOLEAN",
+    "BIT",
+    "DATE",
+    "TIMESTAMP",
+    "TIME",
+    "BLOB",
+    "CLOB",
+    "OTHER",
+];
 
 /// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 分配下一个非零请求令牌。
 fn next_request_token() -> u64 {
-    REQUEST_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    REQUEST_SEQ
+        .fetch_add(1, AtomicOrdering::Relaxed)
+        .wrapping_add(1)
 }
 
 /// 右键菜单来源：无、数据表列表项与字段详情单元格。
@@ -84,8 +151,136 @@ pub fn table_label(table: &TableInfo) -> String {
 }
 
 /// 返回字段详情表格的六列表头。
-pub fn columns_header() -> [&'static str; 6] {
-    COLUMN_HEADERS
+pub fn columns_header() -> [&'static str; FIELD_COLUMN_COUNT] {
+    FIELD_COLUMNS.map(|column| column.title)
+}
+
+/// 返回数据类型的展示文本。
+///
+/// 形参 `data_type`：`PRAGMA table_info.type` 返回的声明类型。
+///
+/// SQLite 声明类型本身可能已带长度（如 `VARCHAR(50)`），此时原样展示，等价于源 JDBC
+/// 元数据 `TYPE_NAME + "(" + size + ")"`；源 `isTypeWithoutSize` 名单内的类型
+/// （INTEGER/BIGINT/BOOLEAN/DATE 等）即使声明带长度也只展示基础类型；未声明长度时
+/// 无法从 SQLite 元数据获知长度，保持原样而不虚构。
+pub fn display_type(data_type: &str) -> &str {
+    let base = data_type.split('(').next().unwrap_or(data_type).trim();
+    if data_type.contains('(')
+        && SIZE_LESS_TYPES
+            .iter()
+            .any(|known| base.eq_ignore_ascii_case(known))
+    {
+        base
+    } else {
+        data_type
+    }
+}
+
+/// 返回字段详情指定列的展示文本；列下标越界返回 `None`。
+///
+/// 形参 `column`：列元信息；
+/// 形参 `col`：列下标（0 字段名、1 数据类型、2 可空、3 主键、4 默认值、5 备注）。
+///
+/// 展示文本与复制、排序、列宽估算共用同一来源，保证排序键和界面所见一致。
+pub fn column_text(column: &ColumnInfo, col: usize) -> Option<&str> {
+    match col {
+        0 => Some(column.name.as_str()),
+        1 => Some(display_type(&column.data_type)),
+        2 => Some(column.nullable.as_str()),
+        3 => Some(column.primary_key.as_str()),
+        4 => Some(column.default_value.as_str()),
+        5 => Some(column.remark.as_str()),
+        _ => None,
+    }
+}
+
+/// 估算文本在 14px 字号下的像素宽：宽字符 14px、窄字符 7px。
+///
+/// 形参 `text`：待估算文本。
+fn estimate_text_width(text: &str) -> i32 {
+    text.chars()
+        .map(|ch| {
+            if ch as u32 >= 0x2E80 {
+                WIDE_CHAR_WIDTH
+            } else {
+                NARROW_CHAR_WIDTH
+            }
+        })
+        .sum()
+}
+
+/// 按源列宽策略计算字段详情六列的像素宽度。
+///
+/// 形参 `columns`：当前表全部列元信息。
+///
+/// 每列宽度取表头宽度（文本估算 + 34px）与所有内容宽度（文本估算 + 30px）的较大者，
+/// 上限 [`FIELD_COLUMN_MAX_WIDTH`]；表头宽度优先于上限（与源 `autoResizeColumns` 一致）。
+pub fn column_widths(columns: &[ColumnInfo]) -> [i32; FIELD_COLUMN_COUNT] {
+    let mut widths = [0; FIELD_COLUMN_COUNT];
+    for (col, width) in widths.iter_mut().enumerate() {
+        let header = estimate_text_width(FIELD_COLUMNS[col].title) + FIELD_HEADER_EXTRA;
+        let content = columns
+            .iter()
+            .filter_map(|column| column_text(column, col))
+            .map(|text| estimate_text_width(text) + FIELD_CELL_PADDING)
+            .max()
+            .unwrap_or(0);
+        *width = content.min(FIELD_COLUMN_MAX_WIDTH).max(header);
+    }
+    widths
+}
+
+/// 按 Java `String.compareTo` 语义比较两个字符串（UTF-16 码元字典序）。
+///
+/// 形参 `left`：左侧字符串；
+/// 形参 `right`：右侧字符串。
+pub fn java_string_compare(left: &str, right: &str) -> Ordering {
+    left.encode_utf16().cmp(right.encode_utf16())
+}
+
+/// 按指定列对字段详情行做稳定排序。
+///
+/// 形参 `columns`：字段行列表；
+/// 形参 `key`：排序列下标；
+/// 形参 `ascending`：是否升序。
+///
+/// 排序键取 [`column_text`] 的展示文本（与源 TableView 单元格值一致）；列下标越界不排序。
+pub fn sort_columns(columns: &mut [ColumnInfo], key: usize, ascending: bool) {
+    if key >= FIELD_COLUMN_COUNT {
+        return;
+    }
+    columns.sort_by(|left, right| {
+        let order = java_string_compare(
+            column_text(left, key).unwrap_or(""),
+            column_text(right, key).unwrap_or(""),
+        );
+        if ascending { order } else { order.reverse() }
+    });
+}
+
+/// 计算点击列头后的排序状态：同列切换升降序，新列从升序开始。
+///
+/// 形参 `current`：当前排序状态（列下标、是否升序），未排序为 `None`；
+/// 形参 `column`：点击的列下标。非法下标保持当前状态。
+pub fn next_sort(current: Option<(usize, bool)>, column: usize) -> Option<(usize, bool)> {
+    if column >= FIELD_COLUMN_COUNT {
+        return current;
+    }
+    match current {
+        Some((key, ascending)) if key == column => Some((column, !ascending)),
+        _ => Some((column, true)),
+    }
+}
+
+/// 返回右键菜单项的稳定图标 id：表项 `copy-table`、单元格 `copy`，无菜单为空串。
+///
+/// 形参 `kind`：菜单来源。
+fn menu_icon_id(kind: PopupKind) -> &'static str {
+    match kind {
+        PopupKind::Table => "copy-table",
+        PopupKind::Cell => "copy",
+        PopupKind::None => "",
+    }
 }
 
 /// 返回复制数据表名称时的文本。
@@ -101,17 +296,7 @@ pub fn copy_text_for_table(table: &TableInfo) -> String {
 /// 形参 `row`：行下标（从 0 开始）；
 /// 形参 `col`：列下标（0 字段名、1 数据类型、2 可空、3 主键、4 默认值、5 备注）。
 pub fn copy_text_for_cell(columns: &[ColumnInfo], row: usize, col: usize) -> Option<String> {
-    let column = columns.get(row)?;
-    let text = match col {
-        0 => &column.name,
-        1 => &column.data_type,
-        2 => &column.nullable,
-        3 => &column.primary_key,
-        4 => &column.default_value,
-        5 => &column.remark,
-        _ => return None,
-    };
-    Some(text.clone())
+    column_text(columns.get(row)?, col).map(str::to_owned)
 }
 
 /// 按菜单来源构造右键菜单项列表；无菜单来源返回空列表。
@@ -139,6 +324,8 @@ pub struct DatabaseQueryPage {
     selected_table: RefCell<Option<String>>,
     /// 当前选中表的字段元信息。
     columns: RefCell<Vec<ColumnInfo>>,
+    /// 字段详情排序状态：排序列下标与是否升序；`None` 表示源顺序。
+    sort: Cell<Option<(usize, bool)>>,
     /// 当前选中单元格（行、列下标）；未选中时为 `None`。
     selected_cell: Cell<Option<(usize, usize)>>,
     /// 右键菜单状态机（打开、选中项、位置与键盘导航）。
@@ -217,7 +404,7 @@ impl DatabaseQueryPage {
 }
 
 impl PageController for DatabaseQueryPage {
-    /// 首次激活时写入六列表头并加载表清单；再次激活复用已加载状态。
+    /// 首次激活时写入六列表头、像素列宽与排序状态并加载表清单；再次激活复用已加载状态。
     fn activate(&self) {
         let Some(controller) = self.controller.upgrade() else {
             return;
@@ -225,9 +412,10 @@ impl PageController for DatabaseQueryPage {
         let Some(window) = controller.window.upgrade() else {
             return;
         };
-        window
-            .global::<DatabaseQueryState>()
-            .set_headers(headers_model());
+        let global = window.global::<DatabaseQueryState>();
+        global.set_headers(headers_model());
+        global.set_column_widths(widths_model(&self.columns.borrow()));
+        sync_sort(&window, self);
         // 页面为非缓存页，离开即销毁；重新进入时复位可能残留的全局右键菜单状态。
         close_popup_state(self);
         sync_popup(&window, self);
@@ -252,6 +440,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<DatabaseQueryPage> {
         tables: RefCell::new(Vec::new()),
         selected_table: RefCell::new(None),
         columns: RefCell::new(Vec::new()),
+        sort: Cell::new(None),
         selected_cell: Cell::new(None),
         menu: RefCell::new(ContextMenuState::closed()),
         menu_kind: Cell::new(PopupKind::None),
@@ -270,6 +459,9 @@ pub fn bind(controller: &Rc<StartupController>) {
     };
     let global = window.global::<DatabaseQueryState>();
     global.set_headers(headers_model());
+    global.set_column_widths(widths_model(&[]));
+    global.set_sort_column(-1);
+    global.set_sort_asc(true);
 
     {
         let controller = Rc::clone(controller);
@@ -284,6 +476,11 @@ pub fn bind(controller: &Rc<StartupController>) {
     {
         let controller = Rc::clone(controller);
         global.on_cell_selected(move |row, col| cell_selected(&controller, row, col));
+    }
+
+    {
+        let controller = Rc::clone(controller);
+        global.on_sort_requested(move |column| request_sort(&controller, column));
     }
 
     {
@@ -327,6 +524,9 @@ pub fn reset_page_globals(window: &AppWindow) {
     global.set_selected_table_index(-1);
     global.set_columns(ModelRc::new(VecModel::from(Vec::<ColumnRow>::new())));
     global.set_headers(headers_model());
+    global.set_column_widths(widths_model(&[]));
+    global.set_sort_column(-1);
+    global.set_sort_asc(true);
     global.set_selected_row(-1);
     global.set_selected_col(-1);
     global.set_loading(false);
@@ -403,16 +603,16 @@ fn sync_columns(window: &AppWindow, columns: &[ColumnInfo]) {
         .iter()
         .map(|column| ColumnRow {
             name: column.name.clone().into(),
-            data_type: column.data_type.clone().into(),
+            data_type: display_type(&column.data_type).into(),
             nullable: column.nullable.clone().into(),
             primary_key: column.primary_key.clone().into(),
             default_value: column.default_value.clone().into(),
             remark: column.remark.clone().into(),
         })
         .collect();
-    window
-        .global::<DatabaseQueryState>()
-        .set_columns(ModelRc::new(VecModel::from(rows)));
+    let global = window.global::<DatabaseQueryState>();
+    global.set_columns(ModelRc::new(VecModel::from(rows)));
+    global.set_column_widths(widths_model(columns));
 }
 
 /// 把选中单元格同步到 Slint 全局；未选中时行列为 -1。
@@ -429,6 +629,40 @@ fn sync_cell_selection(window: &AppWindow, selected: Option<(usize, usize)>) {
     let global = window.global::<DatabaseQueryState>();
     global.set_selected_row(row);
     global.set_selected_col(col);
+}
+
+/// 把字段详情排序状态同步到 Slint 全局。
+///
+/// 形参 `window`：主窗口实例；
+/// 形参 `page`：数据库查询页控制器。
+fn sync_sort(window: &AppWindow, page: &DatabaseQueryPage) {
+    let global = window.global::<DatabaseQueryState>();
+    match page.sort.get() {
+        Some((column, ascending)) => {
+            global.set_sort_column(i32::try_from(column).unwrap_or(i32::MAX));
+            global.set_sort_asc(ascending);
+        }
+        None => {
+            global.set_sort_column(-1);
+            global.set_sort_asc(true);
+        }
+    }
+}
+
+/// 按当前排序状态对字段行做稳定排序；未排序时保持服务返回顺序。
+///
+/// 形参 `page`：数据库查询页控制器。
+fn apply_sort(page: &DatabaseQueryPage) {
+    if let Some((column, ascending)) = page.sort.get() {
+        sort_columns(&mut page.columns.borrow_mut(), column, ascending);
+    }
+}
+
+/// 构造字段列像素宽度的 Slint 模型。
+///
+/// 形参 `columns`：字段行列表，用于按内容估算列宽。
+fn widths_model(columns: &[ColumnInfo]) -> ModelRc<i32> {
+    ModelRc::new(VecModel::from(column_widths(columns).to_vec()))
 }
 
 /// 构造六列表头的 Slint 字符串模型。
@@ -449,7 +683,7 @@ fn headers_model() -> ModelRc<SharedString> {
 fn valid_cell(page: &DatabaseQueryPage, row: i32, col: i32) -> Option<(usize, usize)> {
     let row = usize::try_from(row).ok()?;
     let col = usize::try_from(col).ok()?;
-    if row < page.columns.borrow().len() && col < COLUMN_HEADERS.len() {
+    if row < page.columns.borrow().len() && col < FIELD_COLUMN_COUNT {
         Some((row, col))
     } else {
         None
@@ -477,8 +711,8 @@ fn sync_popup(window: &AppWindow, page: &DatabaseQueryPage) {
         .map(|item| SlintMenuItem {
             label: item.label.clone().into(),
             enabled: item.enabled,
-            // 菜单图标为稳定 id，由 Slint 侧映射为字形（Task 13 填充）；Rust 不写字体码点。
-            icon: "".into(),
+            // 菜单图标为稳定 id，由 Slint PopupMenu 映射为 Feather 字形；Rust 不写字体码点。
+            icon: menu_icon_id(page.menu_kind.get()).into(),
         })
         .collect();
     global.set_popup_items(ModelRc::new(VecModel::from(items)));
@@ -558,6 +792,29 @@ fn cell_selected(controller: &Rc<StartupController>, row: i32, col: i32) {
         let cell = valid_cell(page, row, col);
         page.selected_cell.set(cell);
         sync_cell_selection(&window, cell);
+    });
+}
+
+/// 处理字段详情列头点击：同列切换升降序、新列从升序开始，并按展示文本稳定排序。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `column`：界面回传的列下标（0..5）。
+fn request_sort(controller: &Rc<StartupController>, column: i32) {
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
+    let Ok(column) = usize::try_from(column) else {
+        return;
+    };
+    let _ = with_current_page(controller, |page: &DatabaseQueryPage| {
+        let next = next_sort(page.sort.get(), column);
+        if next == page.sort.get() {
+            return;
+        }
+        page.sort.set(next);
+        apply_sort(page);
+        sync_columns(&window, &page.columns.borrow());
+        sync_sort(&window, page);
     });
 }
 
@@ -756,6 +1013,8 @@ fn deliver_columns_result(
         match result {
             Ok(columns) => {
                 *page.columns.borrow_mut() = columns;
+                // 源 TableView 的列排序在数据刷新后保持生效：按当前排序键重排新结果。
+                apply_sort(page);
                 page.selected_cell.set(None);
                 sync_columns(&window, &page.columns.borrow());
                 sync_cell_selection(&window, None);
@@ -778,10 +1037,13 @@ mod tests {
     use ol_core::service::database_query::{ColumnInfo, TableInfo};
 
     use super::{
-        COPIED_TOAST, COPY_CELL_MENU, COPY_TABLE_MENU, PopupKind, columns_header,
-        copy_text_for_cell, copy_text_for_table, menu_items, table_label,
+        COPIED_TOAST, COPY_CELL_MENU, COPY_TABLE_MENU, FIELD_COLUMN_MAX_WIDTH, PopupKind,
+        column_text, column_widths, columns_header, copy_text_for_cell, copy_text_for_table,
+        display_type, java_string_compare, menu_icon_id, menu_items, next_sort, sort_columns,
+        table_label,
     };
     use crate::context_menu::{ContextMenuState, MenuItem};
+    use std::cmp::Ordering;
 
     /// 构造带指定备注的数据表元信息。
     fn table(remark: &str) -> TableInfo {
@@ -894,5 +1156,149 @@ mod tests {
         assert_eq!(state.selected, Some(0));
         assert_eq!(state.activate(), Some(0));
         assert!(!state.open);
+    }
+
+    #[test]
+    fn should_display_declared_type_with_length_and_source_size_rules() {
+        // SQLite 声明类型已带长度时原样展示（源 JDBC 元数据拼 size 的等价结果）。
+        assert_eq!(display_type("VARCHAR(50)"), "VARCHAR(50)");
+        assert_eq!(display_type("DECIMAL(10,2)"), "DECIMAL(10,2)");
+        assert_eq!(display_type("TEXT"), "TEXT");
+        assert_eq!(display_type("INTEGER"), "INTEGER");
+        // 源 isTypeWithoutSize 对无长度语义的类型即使声明带长度也不展示长度。
+        assert_eq!(display_type("INTEGER(8)"), "INTEGER");
+        assert_eq!(display_type("bigint(20)"), "bigint");
+        // 未声明长度且无法从 SQLite 元数据获知时保持原样，不虚构长度。
+        assert_eq!(display_type("VARCHAR"), "VARCHAR");
+        assert_eq!(display_type(""), "");
+    }
+
+    #[test]
+    fn should_compute_pixel_column_widths_from_header_and_content() {
+        // 空表按六列表头文字估算宽度（14px 宽字符 14、窄字符 7，表头额外 34）。
+        assert_eq!(column_widths(&[]), [76, 90, 62, 62, 76, 62]);
+
+        // 有数据时取表头与内容（单元格 padding 30）的较大者。
+        let columns = vec![sample_column()];
+        assert_eq!(column_widths(&columns), [86, 107, 86, 62, 79, 72]);
+
+        // 长文本封顶 320px 触发单元格内折行。
+        let long = ColumnInfo {
+            name: "x".repeat(100),
+            data_type: "VARCHAR(50)".to_owned(),
+            nullable: "NOT NULL".to_owned(),
+            primary_key: String::new(),
+            default_value: String::new(),
+            remark: String::new(),
+        };
+        let widths = column_widths(&[long]);
+        assert_eq!(widths[0], FIELD_COLUMN_MAX_WIDTH);
+        assert!(widths.iter().all(|width| *width <= FIELD_COLUMN_MAX_WIDTH));
+        assert_eq!(widths[1], 107);
+    }
+
+    #[test]
+    fn should_sort_field_columns_in_java_string_order() {
+        // Java String.compareTo 按 UTF-16 码元排序：大写在小写前、前缀在扩展串前。
+        assert_eq!(java_string_compare("A", "a"), Ordering::Less);
+        assert_eq!(java_string_compare("a", "aa"), Ordering::Less);
+        assert_eq!(java_string_compare("用户", "用户表"), Ordering::Less);
+        assert_eq!(java_string_compare("same", "same"), Ordering::Equal);
+        // 补充平面字符的代理项 D83D < FFFD：Java 中 emoji 排在 U+FFFD 之前（Rust 字符序相反）。
+        assert_eq!(java_string_compare("\u{1F600}", "\u{FFFD}"), Ordering::Less);
+
+        let column = |name: &str, data_type: &str| ColumnInfo {
+            name: name.to_owned(),
+            data_type: data_type.to_owned(),
+            nullable: String::new(),
+            primary_key: String::new(),
+            default_value: String::new(),
+            remark: String::new(),
+        };
+        let mut columns = vec![
+            column("b", "z"),
+            column("A", "y"),
+            column("a", "x"),
+            column("aa", "w"),
+        ];
+        sort_columns(&mut columns, 0, true);
+        let names: Vec<&str> = columns.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["A", "a", "aa", "b"]);
+        sort_columns(&mut columns, 0, false);
+        let names: Vec<&str> = columns.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["b", "aa", "a", "A"]);
+
+        // 按显示后的类型列排序，且同键保持原顺序（稳定排序）。
+        let mut rows = vec![
+            column("one", "INTEGER"),
+            column("two", "TEXT"),
+            column("three", "INTEGER(8)"),
+        ];
+        sort_columns(&mut rows, 1, true);
+        let names: Vec<&str> = rows.iter().map(|item| item.name.as_str()).collect();
+        // 展示值：INTEGER、INTEGER、TEXT；前两行保持源顺序。
+        assert_eq!(names, ["one", "three", "two"]);
+        assert_eq!(column_text(&rows[2], 1), Some("TEXT"));
+        assert_eq!(column_text(&rows[0], 1), Some("INTEGER"));
+        assert_eq!(column_text(&rows[0], 6), None);
+
+        // 越界排序键不改变顺序。
+        let before: Vec<String> = rows.iter().map(|item| item.name.clone()).collect();
+        sort_columns(&mut rows, 6, true);
+        let after: Vec<String> = rows.iter().map(|item| item.name.clone()).collect();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn should_cycle_field_sort_direction_and_reset_on_new_column() {
+        assert_eq!(next_sort(None, 0), Some((0, true)));
+        assert_eq!(next_sort(None, 9), None);
+        assert_eq!(next_sort(Some((0, true)), 0), Some((0, false)));
+        assert_eq!(next_sort(Some((0, false)), 0), Some((0, true)));
+        // 切换到新列回到升序；非法列保持当前状态。
+        assert_eq!(next_sort(Some((0, false)), 5), Some((5, true)));
+        assert_eq!(next_sort(Some((0, false)), 9), Some((0, false)));
+    }
+
+    #[test]
+    fn should_pass_stable_copy_icon_ids_for_context_menu() {
+        // 菜单项图标为稳定 id，由 Slint PopupMenu 映射为 Feather 字形。
+        assert_eq!(menu_icon_id(PopupKind::Table), "copy-table");
+        assert_eq!(menu_icon_id(PopupKind::Cell), "copy");
+        assert_eq!(menu_icon_id(PopupKind::None), "");
+    }
+
+    #[test]
+    fn should_keep_database_query_visual_contract() {
+        let source = include_str!("../../ui/pages/database_query.slint").replace("\r\n", "\n");
+        for needle in [
+            "PageContainer {",
+            "ListToolbar {",
+            "FeatherIcons.refresh_cw",
+            "FieldHeaderCell {",
+            "FieldCell {",
+            "column-widths",
+            "sort-requested",
+            "wrap: word-wrap",
+            "TableScrollBar {",
+            "height: Theme.table-header-height",
+            "height: Theme.table-row-height",
+            "表中无内容",
+        ] {
+            assert!(
+                source.contains(needle),
+                "数据库查询页缺少视觉契约：{needle}"
+            );
+        }
+        assert!(
+            !source.contains("component HeaderCell inherits"),
+            "字段表表头应改为可排序的 FieldHeaderCell"
+        );
+        assert!(
+            !source.contains("weight: 3") && !source.contains("weight: 2"),
+            "字段表列宽应改用像素宽度模型"
+        );
+        // 表头六列均提供排序回调（含排序列与升降序指示）。
+        assert_eq!(source.matches("sort-requested(column-index) =>").count(), 6);
     }
 }
