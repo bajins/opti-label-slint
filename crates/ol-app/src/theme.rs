@@ -100,6 +100,15 @@ const FORM_LABEL_WIDTH: f32 = 130.0;
 /// 列表工具栏搜索框宽度（像素）。
 const TOOLBAR_SEARCH_WIDTH: f32 = 220.0;
 
+/// 侧栏固定宽度（100% 档位，像素；源 270px，随 UI 缩放折算避免 200% 裁切）。
+const SIDEBAR_WIDTH: f32 = 270.0;
+
+/// 主题弹窗基准宽度（100% 档位，像素；实例上再按窗口宽度钳制）。
+const THEME_DIALOG_WIDTH: f32 = 520.0;
+
+/// 主题卡片/色块的最小高度（100% 档位，像素；内容更高时自适应撑开）。
+const THEME_TILE_HEIGHT: f32 = 88.0;
+
 /// 三级阴影模糊半径（像素，对应 Primer 的 2/8/12px）。
 const SHADOW_BLUR_1: f32 = 2.0;
 /// 二级阴影模糊半径（像素）。
@@ -348,6 +357,9 @@ pub fn apply_preferences(window: &AppWindow, preferences: &ThemePreferences) {
     theme.set_page_max_width(tokens.page_max_width);
     theme.set_form_label_width(tokens.form_label_width);
     theme.set_toolbar_search_width(tokens.toolbar_search_width);
+    theme.set_sidebar_width(tokens.sidebar_width);
+    theme.set_theme_dialog_width(tokens.theme_dialog_width);
+    theme.set_theme_tile_height(tokens.theme_tile_height);
     theme.set_shadow_offset_y_lg(tokens.shadow_offset_y_lg);
     theme.set_designer_canvas_bg(tokens.designer_canvas_bg);
     theme.set_designer_canvas_grid(tokens.designer_canvas_grid);
@@ -515,6 +527,12 @@ pub struct ThemeTokens {
     pub form_label_width: f32,
     /// 列表工具栏搜索框宽度（像素，已按 UI 缩放折算）。
     pub toolbar_search_width: f32,
+    /// 侧栏固定宽度（像素，已按 UI 缩放折算）。
+    pub sidebar_width: f32,
+    /// 主题弹窗基准宽度（像素，已按 UI 缩放折算）。
+    pub theme_dialog_width: f32,
+    /// 主题卡片/色块最小高度（像素，已按 UI 缩放折算）。
+    pub theme_tile_height: f32,
     /// 大阴影垂直偏移（像素，已按 UI 缩放折算）。
     pub shadow_offset_y_lg: f32,
 }
@@ -795,6 +813,9 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
         page_max_width: scale(PAGE_MAX_WIDTH),
         form_label_width: scale(FORM_LABEL_WIDTH),
         toolbar_search_width: scale(TOOLBAR_SEARCH_WIDTH),
+        sidebar_width: scale(SIDEBAR_WIDTH),
+        theme_dialog_width: scale(THEME_DIALOG_WIDTH),
+        theme_tile_height: scale(THEME_TILE_HEIGHT),
         shadow_offset_y_lg: scale(SHADOW_OFFSET_Y_LG),
     }
 }
@@ -802,7 +823,7 @@ pub fn compute_theme(dark: bool, accent: AccentColor, scale_percent: u32) -> The
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
@@ -1111,6 +1132,17 @@ mod tests {
         assert_eq!(scaled.toolbar_search_width, 440.0);
         assert_eq!(scaled.icon_size_lg, 48.0);
         assert_eq!(scaled.shadow_offset_y_lg, 8.0);
+        // 侧栏与主题弹窗几何随 UI 缩放折算（200% 时 540/1040/176，50% 时减半）。
+        assert_eq!(tokens.sidebar_width, 270.0);
+        assert_eq!(tokens.theme_dialog_width, 520.0);
+        assert_eq!(tokens.theme_tile_height, 88.0);
+        assert_eq!(scaled.sidebar_width, 540.0);
+        assert_eq!(scaled.theme_dialog_width, 1040.0);
+        assert_eq!(scaled.theme_tile_height, 176.0);
+        let half = compute_theme(false, AccentColor::Blue, 50);
+        assert_eq!(half.sidebar_width, 135.0);
+        assert_eq!(half.theme_dialog_width, 260.0);
+        assert_eq!(half.theme_tile_height, 44.0);
     }
 
     /// 基础控件必须引用主题令牌，不得回退到旧的 32px 字面量高度。
@@ -1200,5 +1232,56 @@ mod tests {
         assert_eq!(material.matches("out property <string>").count(), 16);
         assert!(feather.contains(r#"trash: "\u{e0f5}""#));
         assert!(material.contains(r#"account_circle: "\u{e015}""#));
+    }
+
+    /// 递归遍历 Slint 源文件；`visitor` 收到文件路径与源码。
+    fn visit_slint_sources(dir: &Path, visitor: &mut impl FnMut(&Path, &str)) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit_slint_sources(&path, visitor);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("slint") {
+                let source = fs::read_to_string(&path).unwrap();
+                visitor(&path, &source);
+            }
+        }
+    }
+
+    /// 可见文案不得再出现打包字体缺字的 Unicode 符号（P-302 收口）：
+    /// `▾/▴/▸/◉/✎/✕/＋/↑/↓/←/▤/≡/⚠` 等必须以 Feather/Material 图标或 Inter/CJK
+    /// 覆盖的字形表达；扫描时忽略 `//` 行注释，避免注释中的对照说明误报。
+    /// 允许保留的可见字符：`✓`（勾选）、`−`（部分选中）、`×`（关闭/乘号）、`○/ƒ`
+    /// （源设计器字段类型标记）、中文全角标点与 `＋` 之外的 CJK 符号。
+    #[test]
+    fn should_not_use_unsupported_unicode_glyphs_in_visible_slint_text() {
+        const DISALLOWED: &[char] = &[
+            '\u{25be}', '\u{25b4}', '\u{25b8}', '\u{25c9}', '\u{270e}', '\u{2715}', '\u{ff0b}',
+            '\u{2191}', '\u{2193}', '\u{2190}', '\u{25a4}', '\u{2261}', '\u{26a0}', '\u{25a5}',
+            '\u{25a6}', '\u{25a3}', '\u{229e}', '\u{229f}', '\u{2630}', '\u{2263}', '\u{25ad}',
+            '\u{25d4}', '\u{25ac}', '\u{2307}',
+        ];
+        let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let mut offenders = Vec::new();
+        let mut scanned = 0;
+        visit_slint_sources(&ui, &mut |path, source| {
+            scanned += 1;
+            for (line_no, line) in source.lines().enumerate() {
+                let visible = line.split("//").next().unwrap_or("");
+                if let Some(ch) = DISALLOWED.iter().find(|ch| visible.contains(**ch)) {
+                    offenders.push(format!(
+                        "{}:{} 含禁用字形 U+{:04X}",
+                        path.display(),
+                        line_no + 1,
+                        *ch as u32
+                    ));
+                }
+            }
+        });
+        assert!(scanned > 50, "应扫描到全部 Slint 源文件，实际 {scanned}");
+        assert!(
+            offenders.is_empty(),
+            "可见文案含禁用字形：\n{}",
+            offenders.join("\n")
+        );
     }
 }

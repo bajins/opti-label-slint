@@ -649,13 +649,23 @@ fn sync_sort(window: &AppWindow, page: &DatabaseQueryPage) {
     }
 }
 
-/// 按当前排序状态对字段行做稳定排序；未排序时保持服务返回顺序。
+/// 按当前排序状态对字段行做稳定排序，并清除旧的单元格选中坐标。
 ///
-/// 形参 `page`：数据库查询页控制器。
-fn apply_sort(page: &DatabaseQueryPage) {
-    if let Some((column, ascending)) = page.sort.get() {
-        sort_columns(&mut page.columns.borrow_mut(), column, ascending);
+/// 排序后行顺序变化，原选中坐标已指向另一条记录，继续保留高亮/复制目标会误导用户，
+/// 因此与刷新结果一致地清空选中单元格（对齐源 TableView 重排后清除选择的行为）。
+///
+/// 形参 `columns`：字段行列表；
+/// 形参 `sort`：当前排序状态（列下标与是否升序）；
+/// 形参 `selected`：选中单元格坐标单元。
+fn sort_and_clear_selection(
+    columns: &mut [ColumnInfo],
+    sort: Option<(usize, bool)>,
+    selected: &Cell<Option<(usize, usize)>>,
+) {
+    if let Some((column, ascending)) = sort {
+        sort_columns(columns, column, ascending);
     }
+    selected.set(None);
 }
 
 /// 构造字段列像素宽度的 Slint 模型。
@@ -812,8 +822,13 @@ fn request_sort(controller: &Rc<StartupController>, column: i32) {
             return;
         }
         page.sort.set(next);
-        apply_sort(page);
+        sort_and_clear_selection(
+            &mut page.columns.borrow_mut(),
+            page.sort.get(),
+            &page.selected_cell,
+        );
         sync_columns(&window, &page.columns.borrow());
+        sync_cell_selection(&window, None);
         sync_sort(&window, page);
     });
 }
@@ -1014,8 +1029,11 @@ fn deliver_columns_result(
             Ok(columns) => {
                 *page.columns.borrow_mut() = columns;
                 // 源 TableView 的列排序在数据刷新后保持生效：按当前排序键重排新结果。
-                apply_sort(page);
-                page.selected_cell.set(None);
+                sort_and_clear_selection(
+                    &mut page.columns.borrow_mut(),
+                    page.sort.get(),
+                    &page.selected_cell,
+                );
                 sync_columns(&window, &page.columns.borrow());
                 sync_cell_selection(&window, None);
                 global.set_loading(false);
@@ -1039,10 +1057,11 @@ mod tests {
     use super::{
         COPIED_TOAST, COPY_CELL_MENU, COPY_TABLE_MENU, FIELD_COLUMN_MAX_WIDTH, PopupKind,
         column_text, column_widths, columns_header, copy_text_for_cell, copy_text_for_table,
-        display_type, java_string_compare, menu_icon_id, menu_items, next_sort, sort_columns,
-        table_label,
+        display_type, java_string_compare, menu_icon_id, menu_items, next_sort,
+        sort_and_clear_selection, sort_columns, table_label,
     };
     use crate::context_menu::{ContextMenuState, MenuItem};
+    use std::cell::Cell;
     use std::cmp::Ordering;
 
     /// 构造带指定备注的数据表元信息。
@@ -1258,6 +1277,33 @@ mod tests {
         // 切换到新列回到升序；非法列保持当前状态。
         assert_eq!(next_sort(Some((0, false)), 5), Some((5, true)));
         assert_eq!(next_sort(Some((0, false)), 9), Some((0, false)));
+    }
+
+    /// 排序改变行顺序后必须清除旧单元格选中坐标，避免高亮/复制指向另一条记录。
+    #[test]
+    fn should_clear_cell_selection_when_field_rows_are_sorted() {
+        let column = |name: &str, data_type: &str| ColumnInfo {
+            name: name.to_owned(),
+            data_type: data_type.to_owned(),
+            nullable: String::new(),
+            primary_key: String::new(),
+            default_value: String::new(),
+            remark: String::new(),
+        };
+        let selected = Cell::new(Some((1, 2)));
+        let mut rows = vec![column("beta", "TEXT"), column("alpha", "TEXT")];
+        sort_and_clear_selection(&mut rows, Some((0, true)), &selected);
+        assert_eq!(selected.get(), None);
+        let names: Vec<&str> = rows.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "beta"]);
+
+        // 未排序（None）也清除选中，且保持服务返回顺序。
+        selected.set(Some((0, 0)));
+        let mut rows = vec![column("beta", "TEXT"), column("alpha", "TEXT")];
+        sort_and_clear_selection(&mut rows, None, &selected);
+        assert_eq!(selected.get(), None);
+        let names: Vec<&str> = rows.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["beta", "alpha"]);
     }
 
     #[test]

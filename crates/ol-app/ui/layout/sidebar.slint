@@ -8,7 +8,7 @@ import { FeatherIcon, MaterialIcon } from "../widgets/icon.slint";
 import { FeatherIcons } from "../icons/feather.slint";
 import { MaterialIcons } from "../icons/material.slint";
 
-// 导航树扁平行：分组行负责折叠，页面行携带页面编号；图标与 "new" 标签来自模型。
+// 导航树扁平行：分组行负责折叠，页面行携带页面编号；图标稳定 id 与 "new" 标签来自模型。
 export struct NavRow {
     // 是否为分组标题行。
     group: bool,
@@ -20,12 +20,26 @@ export struct NavRow {
     group-index: int,
     // 分组行是否展开；页面行固定为 false。
     expanded: bool,
-    // 行图标字形（Material 码点）；空字符串表示无图标。
+    // 分组图标稳定 id（visibility/print/settings）；空字符串表示无图标。
     icon: string,
-    // 图标字体族：0 Feather、1 Material。
-    icon-family: int,
     // 页面行是否显示 "new" 标签。
     tagged: bool,
+}
+
+// 分组图标稳定 id → Material 码点（Rust 只下发稳定 id，不写字体码点）。
+global NavGroupIcons {
+    public pure function glyph(icon: string) -> string {
+        if icon == "visibility" {
+            return MaterialIcons.visibility;
+        }
+        if icon == "print" {
+            return MaterialIcons.print;
+        }
+        if icon == "settings" {
+            return MaterialIcons.settings;
+        }
+        return "";
+    }
 }
 
 // 侧栏圆形图标按钮：对齐源项目扁平圆形调色板按钮（太阳/开发工具）。
@@ -140,15 +154,9 @@ component NavRowItem inherits Rectangle {
         padding-right: Theme.spacing-6;
         spacing: Theme.spacing-10;
 
-        // 分组图标：Material 图标来自模型；页面行不显示图标。
-        if root.data.icon != "" && root.data.icon-family == 1 : MaterialIcon {
-            glyph: root.data.icon;
-            icon-size: Theme.icon-size;
-            icon-color: Theme.muted;
-        }
-
-        if root.data.icon != "" && root.data.icon-family != 1 : FeatherIcon {
-            glyph: root.data.icon;
+        // 分组图标：稳定 id 经 NavGroupIcons 映射为 Material 图标；页面行不显示图标。
+        if root.data.icon != "" : MaterialIcon {
+            glyph: NavGroupIcons.glyph(root.data.icon);
             icon-size: Theme.icon-size;
             icon-color: Theme.muted;
         }
@@ -255,7 +263,7 @@ export component Sidebar inherits Rectangle {
         nav-scope.focus();
     }
 
-    width: 270px;
+    width: Theme.sidebar-width;
     height: 100%;
     background: Theme.surface;
 
@@ -563,7 +571,8 @@ export component Sidebar inherits Rectangle {
                 border-color: Theme.accent-emphasis;
             }
 
-            Tooltip {
+            // 仅主页地址非空时才提供「访问主页」提示，避免空入口仍显示 Tooltip。
+            if root.homepage != "" : Tooltip {
                 text: @markdown("访问主页");
             }
 

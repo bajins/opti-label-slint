@@ -55,7 +55,7 @@ export global DesignerSourceDialogState {
 export component DesignerSourceDialog inherits Rectangle {
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     // 类型下拉选项（DTO 常量原样显示，对齐源）。
     property <[ComboItem]> type-items: [

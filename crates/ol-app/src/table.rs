@@ -1269,6 +1269,99 @@ mod tests {
         assert!(theme.contains("table-cell-padding: 7px"));
     }
 
+    /// 滚动条滑块拖动必须按绝对指针坐标计算位移：滑块随拖动移动，若用 thumb-local 的
+    /// mouse-x/y 差分，滑块位移会抵消指针位移导致拖不动。横向与纵向共用同一表达式。
+    #[test]
+    fn should_drag_table_scrollbar_thumb_with_absolute_pointer_coordinates() {
+        let table = include_str!("../ui/widgets/paginated_table.slint");
+        let thumb_start = table
+            .find("thumb-touch := TouchArea")
+            .expect("滑块 TouchArea");
+        let thumb_end = table[thumb_start..]
+            .find("focus-scope := FocusScope")
+            .map(|offset| thumb_start + offset)
+            .expect("滑块焦点域边界");
+        let thumb = &table[thumb_start..thumb_end];
+        // 按下与移动两处都取 absolute-position + mouse 的绝对坐标。
+        assert_eq!(
+            thumb
+                .matches("self.absolute-position.y + self.mouse-y")
+                .count(),
+            2,
+            "纵向拖动应以绝对 y 坐标计算"
+        );
+        assert_eq!(
+            thumb
+                .matches("self.absolute-position.x + self.mouse-x")
+                .count(),
+            2,
+            "横向拖动应以绝对 x 坐标计算"
+        );
+        assert!(
+            !thumb.contains(
+                "self.last-pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px"
+            ),
+            "不得使用会随滑块移动漂移的局部坐标"
+        );
+        // 拖动位移换算：delta * max_scroll / (track - thumb) 并夹在 [0, max_scroll]。
+        assert!(thumb.contains("let range = Math.max(root.track-px - root.thumb-length, 1.0);"));
+        assert!(
+            thumb.contains(
+                "root.scroll-to-clamped(root.position + delta * root.max-scroll / range);"
+            )
+        );
+    }
+
+    /// 纯函数校验拖动换算公式：纵向/横向按同一比例换算并将结果夹在有效滚动范围。
+    #[test]
+    fn should_convert_drag_delta_with_scrollbar_ratio() {
+        /// 模拟一帧拖动：返回 (新位置, 新滑块起点)。
+        fn drag_frame(
+            position: f64,
+            last_abs: f64,
+            next_abs: f64,
+            viewport: f64,
+            content: f64,
+            track: f64,
+        ) -> (f64, f64) {
+            let max_scroll = (content - viewport).max(0.0);
+            let thumb = if max_scroll > 0.0 {
+                (track * viewport / content.max(1.0)).max(24.0)
+            } else {
+                0.0
+            };
+            let range = (track - thumb).max(1.0);
+            let delta = next_abs - last_abs;
+            let next = (position + delta * max_scroll / range).clamp(0.0, max_scroll);
+            let offset = if max_scroll > 0.0 {
+                (next / max_scroll) * (track - thumb).max(0.0)
+            } else {
+                0.0
+            };
+            (next, offset)
+        }
+
+        // 纵向：轨道 200、视口 100、内容 300 → max=200、thumb=66.67、range=133.33。
+        let (pos, offset) = drag_frame(0.0, 50.0, 80.0, 100.0, 300.0, 200.0);
+        assert!((pos - 44.999_999).abs() < 1e-4, "pos={pos}");
+        // 拖动后滑块起点随位置前移；若用局部坐标则此处仍为 0。
+        assert!(offset > 0.0);
+        // 继续下一帧：绝对坐标增量按同一比例累加。
+        let (pos2, _) = drag_frame(pos, 80.0, 110.0, 100.0, 300.0, 200.0);
+        assert!((pos2 - 90.0).abs() < 1e-3, "pos2={pos2}");
+        // 到达上限后夹在 max_scroll。
+        let (clamped, _) = drag_frame(pos2, 80.0, 500.0, 100.0, 300.0, 200.0);
+        assert_eq!(clamped, 200.0);
+        // 横向：轨道 400、视口 200、内容 600 → max=400、thumb=133.33，拖动 100px 绝对位移 → 150。
+        let (horizontal, _) = drag_frame(0.0, 10.0, 110.0, 200.0, 600.0, 400.0);
+        assert!((horizontal - 150.0).abs() < 1e-9);
+        // 负向拖动回到 0 且不越界。
+        let (back, _) = drag_frame(horizontal, 110.0, 0.0, 200.0, 600.0, 400.0);
+        assert_eq!(back, 0.0);
+        // 无溢出时位置恒为 0、不发生除零。
+        assert_eq!(drag_frame(0.0, 0.0, 50.0, 100.0, 80.0, 200.0), (0.0, 0.0));
+    }
+
     #[test]
     fn should_map_row_menu_icons_to_stable_ids() {
         let mut menu = RowMenuModel::new();

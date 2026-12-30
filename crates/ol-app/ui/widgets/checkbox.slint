@@ -8,6 +8,8 @@ export component CheckBox inherits Rectangle {
     in property <bool> enabled: true;
     // 无障碍名称；为空时回退到可见文本。
     in property <string> label;
+    // 当前键盘焦点是否位于本复选框（供表单焦点跟随）。
+    out property <bool> has-focus: focus-scope.has-focus;
     callback toggled(bool);
 
     accessible-role: checkbox;

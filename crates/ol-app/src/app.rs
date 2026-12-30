@@ -31,10 +31,12 @@ pub const PAGE_STARTUP_ERROR: i32 = 9;
 /// 登录成功后的主界面占位页编号。
 pub const PAGE_PLACEHOLDER: i32 = 10;
 
-/// 窗口最小宽度（逻辑像素），同时作为原生窗口最小尺寸。
+/// 窗口最小宽度（逻辑像素，100% DPI）；原生窗口最小尺寸由
+/// [`physical_min_window_size`] 按 DPI 缩放后传入。
 pub const MIN_WINDOW_WIDTH: u32 = 1024;
 
-/// 窗口最小高度（逻辑像素），同时作为原生窗口最小尺寸。
+/// 窗口最小高度（逻辑像素，100% DPI）；原生窗口最小尺寸由
+/// [`physical_min_window_size`] 按 DPI 缩放后传入。
 pub const MIN_WINDOW_HEIGHT: u32 = 680;
 
 /// 原生窗口行为安装失败后的重试间隔。
@@ -304,15 +306,74 @@ const FALLBACK_WINDOW_HEIGHT: u32 = 800;
 
 /// 计算初始窗口尺寸：屏幕的 75%×80%，且不小于 1024×680。
 ///
-/// - `screen_width`：显示器宽度（与返回值同单位）；
-/// - `screen_height`：显示器高度（与返回值同单位）。
+/// - `screen_width`：显示器宽度（逻辑像素，与返回值同单位）；
+/// - `screen_height`：显示器高度（逻辑像素，与返回值同单位）。
 ///
-/// 返回值与形参同单位；`main` 传入主显示器的物理像素尺寸。
+/// 源 JavaFX `Screen` 使用逻辑像素；调用 [`initial_window_size_scaled`] 时再按 DPI 换算。
 pub fn initial_window_size(screen_width: u32, screen_height: u32) -> (u32, u32) {
     (
         (screen_width * 75 / 100).max(MIN_WINDOW_WIDTH),
         (screen_height * 80 / 100).max(MIN_WINDOW_HEIGHT),
     )
+}
+
+/// 把 DPI 缩放因子归一为有限正数；非法值按 100%。
+///
+/// - `scale`：显示器缩放因子（96 DPI = 1.0）。
+fn normalized_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// 按逻辑像素把数值乘回物理像素（四舍五入并避免 0）。
+///
+/// - `logical`：逻辑像素值；
+/// - `scale`：归一后的 DPI 缩放因子。
+fn to_physical(logical: u32, scale: f32) -> u32 {
+    ((logical as f64) * (scale as f64))
+        .round()
+        .max(1.0)
+        .min(f64::from(u32::MAX)) as u32
+}
+
+/// 计算初始窗口物理尺寸：先把物理屏幕换算为逻辑像素，按源 75%×80% 且不小于
+/// 1024×680 求得逻辑窗口尺寸，再乘回 DPI 缩放。
+///
+/// - `physical_width`：主显示器宽度（物理像素）；
+/// - `physical_height`：主显示器高度（物理像素）；
+/// - `scale`：DPI 缩放因子（96 DPI = 1.0；非法值按 1.0）。
+pub fn initial_window_size_scaled(
+    physical_width: u32,
+    physical_height: u32,
+    scale: f32,
+) -> (u32, u32) {
+    let scale = normalized_scale(scale);
+    let logical_width = ((physical_width as f64) / (scale as f64)).round().max(1.0) as u32;
+    let logical_height = ((physical_height as f64) / (scale as f64)).round().max(1.0) as u32;
+    let (width, height) = initial_window_size(logical_width, logical_height);
+    (to_physical(width, scale), to_physical(height, scale))
+}
+
+/// 按指定 DPI 缩放计算原生窗口最小物理尺寸（1024×680 逻辑像素折算）。
+///
+/// - `scale`：DPI 缩放因子（96 DPI = 1.0；非法值按 1.0）。
+pub fn physical_min_window(scale: f32) -> (u32, u32) {
+    let scale = normalized_scale(scale);
+    (
+        to_physical(MIN_WINDOW_WIDTH, scale),
+        to_physical(MIN_WINDOW_HEIGHT, scale),
+    )
+}
+
+/// 返回当前主显示器 DPI 下原生窗口的最小物理尺寸（1024×680 逻辑像素折算）。
+///
+/// 原生窗口行为层按物理像素保存最小尺寸；200% 缩放时应为 2048×1360，
+/// 而不是固定 1024×680，否则窗口可被缩到逻辑 512px 宽造成裁切。
+pub fn physical_min_window_size() -> (u32, u32) {
+    physical_min_window(native_window::primary_monitor_scale())
 }
 
 /// 判断页面编号是否属于启动期页面（加载、许可证、数据库、登录、开发者、启动错误）。
@@ -322,17 +383,25 @@ pub fn is_startup_page(page: i32) -> bool {
     (PAGE_LOADING..=PAGE_STARTUP_ERROR).contains(&page)
 }
 
-/// 设置初始窗口尺寸与位置：主显示器 75%×80%，在工作区内居中，且不小于 1024×680。
+/// 设置初始窗口尺寸与位置：主显示器 75%×80%，在工作区内居中，且不小于 1024×680（逻辑像素）。
 ///
-/// 需在 `show` 之前调用，避免先显示再调整造成可见跳动；显示器信息不可用时回退 1200×800。
+/// 需在 `show` 之前调用，避免先显示再调整造成可见跳动；显示器信息不可用时回退
+/// 1200×800 逻辑像素（同样按 DPI 折算）。源 JavaFX 以逻辑像素计算，Windows 显示器
+/// 查询返回物理像素，因此这里按系统 DPI 先换算逻辑尺寸再乘回物理尺寸。
 ///
 /// - `window`：Slint 顶层窗口。
 pub fn apply_initial_window_geometry(window: &slint::Window) {
     // 屏幕尺寸取显示器范围（源 75%×80% 的基准）；Slint 1.19 未暴露显示器 API，
-    // 由 native_window 通过 Win32 查询主显示器。
+    // 由 native_window 通过 Win32 查询主显示器与系统 DPI。
+    let scale = normalized_scale(native_window::primary_monitor_scale());
     let (width, height) = native_window::primary_monitor_size()
-        .map(|(screen_width, screen_height)| initial_window_size(screen_width, screen_height))
-        .unwrap_or((FALLBACK_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT));
+        .map(|(screen_width, screen_height)| {
+            initial_window_size_scaled(screen_width, screen_height, scale)
+        })
+        .unwrap_or((
+            to_physical(FALLBACK_WINDOW_WIDTH, scale),
+            to_physical(FALLBACK_WINDOW_HEIGHT, scale),
+        ));
     // 居中于工作区（避开任务栏）；工作区不可用时退回显示器/主屏尺寸。
     let (left, top, area_width, area_height) =
         native_window::primary_work_area().unwrap_or_else(|| {
@@ -421,6 +490,8 @@ fn restart_application(context: &AppContext, window: &AppWindow) {
         if let Ok(working_directory) = std::env::current_dir() {
             command.current_dir(working_directory);
         }
+        // 透传命令行参数（如 --server-port），避免重试后丢失用户指定的端口。
+        command.args(std::env::args_os().skip(1));
         command.spawn().map(|_| ())
     });
     match spawn_result {
@@ -439,15 +510,27 @@ fn restart_application(context: &AppContext, window: &AppWindow) {
 
 /// 构造重启失败正文：保留原启动错误正文，并追加失败原因与日志目录。
 ///
-/// 形参 `original`：启动错误页当前正文（可能为空）；
+/// 重复重试失败时先剥离上一次追加的「重启失败…」段落再写入新提示，
+/// 避免失败文案在正文中不断叠加。
+///
+/// 形参 `original`：启动错误页当前正文（可能为空或已含上次失败提示）；
 /// 形参 `error`：启动新进程失败的原因；
 /// 形参 `log_path`：日志目录绝对路径。
 fn restart_failure_text(original: &str, error: &std::io::Error, log_path: &str) -> String {
     let hint = format!("重启失败：{error}\n请查看日志目录：{log_path}");
-    if original.is_empty() {
+    // 以上一次追加的失败段落为界截断原正文；若整段都是失败提示则只保留新提示。
+    let base = original
+        .split_once("\n重启失败：")
+        .map_or(original, |(before, _)| before);
+    let base = if base.starts_with("重启失败：") {
+        ""
+    } else {
+        base
+    };
+    if base.is_empty() {
         hint
     } else {
-        format!("{original}\n{hint}")
+        format!("{base}\n{hint}")
     }
 }
 
@@ -589,7 +672,10 @@ fn attempt_native_behaviors(
 
 #[cfg(test)]
 mod tests {
-    use super::{initial_window_size, restart_failure_text};
+    use super::{
+        initial_window_size, initial_window_size_scaled, physical_min_window,
+        physical_min_window_size, restart_failure_text,
+    };
 
     #[test]
     fn should_append_restart_failure_to_original_startup_error_text() {
@@ -603,6 +689,18 @@ mod tests {
         // 无原正文时只显示重启失败提示，不留前导空行。
         let bare = restart_failure_text("", &error, "C:/app/logs");
         assert!(bare.starts_with("重启失败：拒绝访问"));
+
+        // 重复失败时替换上一段失败提示，正文中只保留一条「重启失败」。
+        let second_error = std::io::Error::other("配额不足");
+        let again = restart_failure_text(&text, &second_error, "C:/app/logs");
+        assert!(again.starts_with("启动过程中发生异常\n重启失败：配额不足"));
+        assert_eq!(again.matches("重启失败：").count(), 1);
+        assert_eq!(again.matches("请查看日志目录：").count(), 1);
+        assert!(!again.contains("拒绝访问"));
+        // 整段本来就是失败提示时同样只保留最新一条。
+        let bare_again = restart_failure_text(&bare, &second_error, "C:/app/logs");
+        assert!(bare_again.starts_with("重启失败：配额不足"));
+        assert_eq!(bare_again.matches("重启失败：").count(), 1);
     }
 
     #[test]
@@ -611,6 +709,37 @@ mod tests {
         assert_eq!(initial_window_size(1280, 720), (1024, 680));
         // 常规 1080p 屏幕：75%×80% 不触发下限。
         assert_eq!(initial_window_size(1920, 1080), (1440, 864));
+    }
+
+    /// 初始窗口按逻辑像素计算后乘 DPI：100/150/200% 下逻辑尺寸一致，
+    /// 物理尺寸随缩放放大，1024×680 下限也按逻辑像素保持。
+    #[test]
+    fn should_scale_initial_window_size_with_dpi() {
+        // 100%：物理=逻辑，1920×1080 → 1440×864。
+        assert_eq!(initial_window_size_scaled(1920, 1080, 1.0), (1440, 864));
+        // 150%：物理 2880×1620 → 逻辑 1920×1080 → 物理 2160×1296。
+        assert_eq!(initial_window_size_scaled(2880, 1620, 1.5), (2160, 1296));
+        // 200%：物理 3840×2160 → 逻辑 1920×1080 → 物理 2880×1728。
+        assert_eq!(initial_window_size_scaled(3840, 2160, 2.0), (2880, 1728));
+        // 小屏 + 150%：逻辑 911×512 触发 1024×680 下限 → 物理 1536×1020。
+        assert_eq!(initial_window_size_scaled(1366, 768, 1.5), (1536, 1020));
+        // 非法/零缩放按 100% 处理，不产生 0 尺寸。
+        assert_eq!(initial_window_size_scaled(1920, 1080, 0.0), (1440, 864));
+        assert_eq!(
+            initial_window_size_scaled(1920, 1080, f32::NAN),
+            (1440, 864)
+        );
+    }
+
+    /// 原生最小窗口尺寸按 DPI 折算为物理像素（100/150/200%）。
+    #[test]
+    fn should_scale_physical_min_window_with_dpi() {
+        assert_eq!(physical_min_window(1.0), (1024, 680));
+        assert_eq!(physical_min_window(1.5), (1536, 1020));
+        assert_eq!(physical_min_window(2.0), (2048, 1360));
+        assert_eq!(physical_min_window(0.0), (1024, 680));
+        let (width, height) = physical_min_window_size();
+        assert!(width >= 1024 && height >= 680);
     }
 
     #[test]

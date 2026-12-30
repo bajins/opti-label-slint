@@ -49,6 +49,11 @@ export global TplSupRelState {
     in-out property <string> audit-updated-at;
     // 校验错误列表（逐条展示）。
     in-out property <[string]> errors;
+    // 字段级错误：供应商选择/优先级（提交校验失败时就地提示）。
+    in-out property <string> supplier-error;
+    in-out property <string> priority-error;
+    // 校验失败序号：Rust 每次提交校验失败递增，Slint 据此滚动到首个错误字段。
+    in-out property <int> validation-seq: 0;
 
     // 确认提交。
     callback confirm();
@@ -274,6 +279,51 @@ export component TplSupRelDialog inherits Rectangle {
     height: 100%;
     background: transparent;
 
+    // 字段焦点镜像：Tab 到视口外字段时把该行滚入表单可视区（源 ScrollPane 焦点跟随）。
+    property <bool> supplier-focused: sup-combo.has-focus;
+    property <bool> identifier-focused: identifier-input.has-focus;
+    property <bool> feature-help-focused: feature-help.has-focus;
+    property <bool> feature-focused: feature-input.has-focus;
+    property <bool> priority-focused: priority-input.has-focus;
+
+    changed supplier-focused => {
+        if (supplier-focused) {
+            frame.reveal-item(supplier-row.y, supplier-row.height);
+        }
+    }
+    changed identifier-focused => {
+        if (identifier-focused) {
+            frame.reveal-item(identifier-row.y, identifier-row.height);
+        }
+    }
+    changed feature-help-focused => {
+        if (feature-help-focused) {
+            frame.reveal-item(feature-row.y, feature-row.height);
+        }
+    }
+    changed feature-focused => {
+        if (feature-focused) {
+            frame.reveal-item(feature-row.y, feature-row.height);
+        }
+    }
+    changed priority-focused => {
+        if (priority-focused) {
+            frame.reveal-item(priority-row.y, priority-row.height);
+        }
+    }
+
+    // 提交校验失败：把首个错误字段滚入表单可视区。
+    property <int> validation-seq: TplSupRelState.validation-seq;
+    changed validation-seq => {
+        if (validation-seq > 0) {
+            if (TplSupRelState.supplier-error != "") {
+                frame.reveal-item(supplier-row.y, supplier-row.height);
+            } else if (TplSupRelState.priority-error != "") {
+                frame.reveal-item(priority-row.y, priority-row.height);
+            }
+        }
+    }
+
     dialog-scope := FocusScope {
         width: 100%;
         height: 100%;
@@ -311,8 +361,9 @@ export component TplSupRelDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                FormRow {
+                supplier-row := FormRow {
                     label: "供应商";
+                    error-text: TplSupRelState.supplier-error;
 
                     sup-combo := SearchableComboBox {
                         items: TplSupRelState.sup-items;
@@ -321,6 +372,7 @@ export component TplSupRelDialog inherits Rectangle {
                         label: "供应商";
                         enabled: TplSupRelState.supplier-selectable;
                         editor-read-only: !TplSupRelState.supplier-selectable;
+                        error: TplSupRelState.supplier-error != "";
                         query-changed(query) => {
                             TplSupRelState.sup-query-changed(query);
                         }
@@ -333,7 +385,7 @@ export component TplSupRelDialog inherits Rectangle {
                     }
                 }
 
-                FormRow {
+                identifier-row := FormRow {
                     label: "标识字段";
 
                     identifier-input := Input {
@@ -348,7 +400,7 @@ export component TplSupRelDialog inherits Rectangle {
                 }
 
                 // 特征规则：130px 标签 + 帮助图标，右侧控件为帮助文案与多行输入。
-                HorizontalLayout {
+                feature-row := HorizontalLayout {
                     width: 100%;
                     spacing: Theme.spacing-8;
 
@@ -406,14 +458,16 @@ export component TplSupRelDialog inherits Rectangle {
                     }
                 }
 
-                FormRow {
+                priority-row := FormRow {
                     label: "优先级";
+                    error-text: TplSupRelState.priority-error;
 
                     priority-input := Input {
                         text <=> TplSupRelState.priority;
                         read-only: TplSupRelState.view-mode;
                         placeholder: "数值越小越优先，可空";
                         label: "优先级";
+                        error: TplSupRelState.priority-error != "";
                         accepted => {
                             frame.default-action();
                         }

@@ -91,6 +91,22 @@ export component FormDialogFrame inherits Rectangle {
         close-button.take-focus();
     }
 
+    // 把表单体中的目标行滚动到可视区：上方越界顶对齐、下方越界底对齐。
+    // 供具体弹窗在字段获得焦点或提交校验失败时调用（源 ScrollPane 的焦点跟随语义）。
+    public function reveal-item(item-y: length, item-height: length) {
+        let view-top = -body.content-y;
+        let view-bottom = view-top + body.height;
+        if item-y < view-top {
+            // scroll-to 的 x 为正向滚动距离，content-x 为负向内容位置，故取反保持横向位置。
+            body.scroll-to({ x: -body.content-x, y: item-y }, ScrollBehavior.instant);
+        } else if item-y + item-height > view-bottom {
+            body.scroll-to(
+                { x: -body.content-x, y: item-y + item-height - body.height },
+                ScrollBehavior.instant
+            );
+        }
+    }
+
     width: 480px;
     height: frame-layout.preferred-height + Theme.spacing-20 * 2;
     background: Theme.bg;
@@ -151,7 +167,7 @@ export component FormDialogFrame inherits Rectangle {
             }
 
             // 表单体：内容超出上限高度时滚动。
-            Flickable {
+            body := Flickable {
                 width: 100%;
                 height: min(body-layout.preferred-height, 360px);
                 interactive: true;

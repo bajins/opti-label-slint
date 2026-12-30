@@ -142,9 +142,9 @@ export component OcrLogDetailDialog inherits Rectangle {
         let view-top = -body.content-y;
         let view-bottom = view-top + body.height;
         if row-y < view-top {
-            body.scroll-to({ x: body.content-x, y: row-y }, ScrollBehavior.instant);
+            body.scroll-to({ x: -body.content-x, y: row-y }, ScrollBehavior.instant);
         } else if row-y + row-height > view-bottom {
-            body.scroll-to({ x: body.content-x, y: row-y + row-height - body.height }, ScrollBehavior.instant);
+            body.scroll-to({ x: -body.content-x, y: row-y + row-height - body.height }, ScrollBehavior.instant);
         }
     }
 

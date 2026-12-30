@@ -79,7 +79,7 @@ component SearchDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     // 点击遮罩关闭（SearchDialog 允许遮罩关闭）。
     TouchArea {
@@ -415,7 +415,8 @@ component ThemeOption inherits Rectangle {
     }
 
     width: root.tile-width;
-    height: 88px;
+    // 高度随缩放与内容自适应，且不低于 100% 基准 88px 折算后的令牌值。
+    height: max(Theme.theme-tile-height, tile-layout.preferred-height);
     border-radius: Theme.radius-card;
     background: root.active ? Theme.accent-subtle : Theme.surface;
     border-width: root.active ? 2px : 1px;
@@ -428,9 +429,9 @@ component ThemeOption inherits Rectangle {
         root.clicked();
     }
 
-    VerticalLayout {
+    tile-layout := VerticalLayout {
+        y: (parent.height - self.height) / 2;
         width: 100%;
-        height: 100%;
         padding: Theme.spacing-10;
         spacing: Theme.spacing-8;
         alignment: center;
@@ -450,8 +451,8 @@ component ThemeOption inherits Rectangle {
             spacing: Theme.spacing-4;
 
             Rectangle {
-                width: 14px;
-                height: 14px;
+                width: Theme.spacing-14;
+                height: Theme.spacing-14;
                 border-radius: self.width / 2;
                 background: Theme.accent-emphasis;
                 border-width: 1px;
@@ -459,8 +460,8 @@ component ThemeOption inherits Rectangle {
             }
 
             Rectangle {
-                width: 14px;
-                height: 14px;
+                width: Theme.spacing-14;
+                height: Theme.spacing-14;
                 border-radius: self.width / 2;
                 background: Theme.success-emphasis;
                 border-width: 1px;
@@ -468,8 +469,8 @@ component ThemeOption inherits Rectangle {
             }
 
             Rectangle {
-                width: 14px;
-                height: 14px;
+                width: Theme.spacing-14;
+                height: Theme.spacing-14;
                 border-radius: self.width / 2;
                 background: Theme.danger-emphasis;
                 border-width: 1px;
@@ -535,7 +536,8 @@ component AccentSwatch inherits Rectangle {
     }
 
     width: root.tile-width;
-    height: 88px;
+    // 高度随缩放与内容自适应，且不低于 100% 基准 88px 折算后的令牌值。
+    height: max(Theme.theme-tile-height, swatch-layout.preferred-height);
     border-radius: Theme.radius-card;
     background: root.active ? Theme.accent-subtle : Theme.surface;
     border-width: root.active ? 2px : 1px;
@@ -548,16 +550,16 @@ component AccentSwatch inherits Rectangle {
         root.clicked();
     }
 
-    VerticalLayout {
+    swatch-layout := VerticalLayout {
+        y: (parent.height - self.height) / 2;
         width: 100%;
-        height: 100%;
         padding: Theme.spacing-10;
         spacing: Theme.spacing-8;
         alignment: center;
 
         Rectangle {
-            width: 28px;
-            height: 28px;
+            width: Theme.icon-size + Theme.spacing-12;
+            height: self.width;
             border-radius: self.width / 2;
             background: root.swatch;
             border-width: 1px;
@@ -617,8 +619,9 @@ component ThemeDialog inherits Rectangle {
     in-out property <int> scale-index: 4;
     // 支持的缩放档位（与 Rust 主题模块的 SCALE_STEPS 对齐）。
     property <[int]> scale-percents: [50, 75, 80, 90, 100, 110, 125, 150, 175, 200];
-    // 弹窗卡片宽度与网格单格宽度：三列等分内容区（间距 2 个 spacing-10）。
-    property <length> card-width: 520px;
+    // 弹窗卡片宽度与网格单格宽度：三列等分内容区（间距 2 个 spacing-10）；
+    // 宽度基准取缩放令牌并钳制在窗口内，避免 200% 时超出窄窗。
+    property <length> card-width: min(Theme.theme-dialog-width, root.width - Theme.spacing-20 * 2);
     property <length> tile-width: (root.card-width - Theme.spacing-20 * 2 - Theme.spacing-10 * 2) / 3;
     // 应用选择（深色, 强调色下标, 缩放百分比）。
     callback apply(bool, int, int);
@@ -627,7 +630,7 @@ component ThemeDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     // 点击遮罩关闭（ThemeDialog 允许遮罩关闭）。
     TouchArea {
@@ -789,7 +792,11 @@ component ThemeDialog inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: root.card-width;
-            height: theme-layout.preferred-height + Theme.spacing-20 * 2;
+            // 高度按内容自适应并钳制在窗口内；超出时由内部 Flickable 滚动。
+            height: min(
+                theme-layout.preferred-height + Theme.spacing-20 * 2,
+                root.height - Theme.spacing-20 * 2
+            );
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
@@ -804,11 +811,17 @@ component ThemeDialog inherits Rectangle {
                 height: 100%;
             }
 
-            theme-layout := VerticalLayout {
+            theme-flick := Flickable {
                 x: Theme.spacing-20;
                 y: Theme.spacing-20;
                 width: parent.width - Theme.spacing-20 * 2;
                 height: parent.height - Theme.spacing-20 * 2;
+                interactive: theme-layout.preferred-height > self.height;
+                content-width: self.width;
+                content-height: theme-layout.preferred-height;
+
+            theme-layout := VerticalLayout {
+                width: theme-flick.width;
                 spacing: Theme.spacing-12;
 
                 // 标题行：标题 + 右上关闭（对齐源弹窗头部）。
@@ -977,6 +990,29 @@ component ThemeDialog inherits Rectangle {
                     }
                 }
             }
+            }
+        }
+    }
+
+    // 高缩放/矮窗口下主题内容超出卡片高度时可滚动：网格焦点回到顶部，缩放下拉滚到底部，
+    // 保证 Tab 到视口外控件时焦点跟随可见。
+    property <bool> grid-focused: light-option.has-focus || dark-option.has-focus
+        || accent-option-0.has-focus || accent-option-1.has-focus
+        || accent-option-2.has-focus || accent-option-3.has-focus
+        || accent-option-4.has-focus;
+    property <bool> scale-focused: scale-combo.has-focus;
+
+    changed grid-focused => {
+        if (grid-focused) {
+            theme-flick.scroll-to({ x: -theme-flick.content-x, y: 0px }, ScrollBehavior.instant);
+        }
+    }
+    changed scale-focused => {
+        if (scale-focused) {
+            theme-flick.scroll-to(
+                { x: -theme-flick.content-x, y: max(theme-layout.preferred-height - theme-flick.height, 0px) },
+                ScrollBehavior.instant
+            );
         }
     }
 
@@ -1044,7 +1080,7 @@ component DiagnosticsDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     TouchArea {
         width: 100%;

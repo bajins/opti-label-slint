@@ -4,6 +4,8 @@
 // 弹层不设置 forward-focus，所有按键（含导航）由编辑框的 key-pressed 处理。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { ComboItem } from "types.slint";
 
 export component SearchableComboBox inherits Rectangle {
@@ -17,6 +19,8 @@ export component SearchableComboBox inherits Rectangle {
     in property <bool> open: false;
     // 只读编辑框：仍可聚焦选择与展开列表，但禁止输入。
     in property <bool> editor-read-only: false;
+    // 错误态：字段级校验失败时使用危险色边框（具体错误文案由 FormRow 就地展示）。
+    in property <bool> error: false;
     // 当前键盘焦点是否位于编辑器（供弹窗焦点循环按实际焦点计算下一项）。
     out property <bool> has-focus: input.has-focus;
 
@@ -134,7 +138,9 @@ export component SearchableComboBox inherits Rectangle {
     background: Theme.bg;
     border-radius: Theme.radius-control;
     border-width: input.has-focus || root.popup-open ? 2px : 1px;
-    border-color: input.has-focus || root.popup-open ? Theme.primary : Theme.border;
+    border-color: root.error
+        ? Theme.danger
+        : (input.has-focus || root.popup-open ? Theme.primary : Theme.border);
     opacity: root.enabled ? 1 : 0.55;
 
     input := TextInput {
@@ -231,13 +237,14 @@ export component SearchableComboBox inherits Rectangle {
             }
         }
 
-        Text {
-            text: root.popup-open ? "▴" : "▾";
-            color: arrow-touch.has-hover ? Theme.accent-fg : Theme.muted;
-            font-size: Theme.font-size-sm;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+        // 下拉箭头：Feather chevron-down，展开时旋转 180° 作为向上箭头。
+        FeatherIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            glyph: FeatherIcons.chevron_down;
+            icon-size: Theme.icon-size-sm;
+            icon-color: arrow-touch.has-hover ? Theme.accent-fg : Theme.muted;
+            transform-rotation: root.popup-open ? 180deg : 0deg;
         }
 
         arrow-touch := TouchArea {

@@ -105,6 +105,11 @@ pub fn form_for(mode: FormMode, source: Option<&OcrLabelField>) -> FieldForm {
     }
 }
 
+/// 字段编码必填错误文案。
+pub const FIELD_CODE_REQUIRED: &str = "字段编码不能为空";
+/// 字段名称必填错误文案。
+pub const FIELD_NAME_REQUIRED: &str = "字段名称不能为空";
+
 /// 校验目标字段表单必填项，按字段编码、字段名称顺序收集全部错误。
 ///
 /// 形参 `form`：待校验的表单草稿。
@@ -114,16 +119,53 @@ pub fn form_for(mode: FormMode, source: Option<&OcrLabelField>) -> FieldForm {
 pub fn validate(form: &FieldForm) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     if java_is_blank(&form.field_code) {
-        errors.push("字段编码不能为空".to_owned());
+        errors.push(FIELD_CODE_REQUIRED.to_owned());
     }
     if java_is_blank(&form.field_name) {
-        errors.push("字段名称不能为空".to_owned());
+        errors.push(FIELD_NAME_REQUIRED.to_owned());
     }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
     }
+}
+
+/// 目标字段表单字段级错误：与可校验字段一一对应，供 FormRow 就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FieldFormFieldErrors {
+    /// 字段编码错误。
+    pub field_code: String,
+    /// 字段名称错误。
+    pub field_name: String,
+}
+
+/// 把校验错误列表映射为字段级错误（未知错误仅保留在汇总列表中）。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn field_errors(errors: &[String]) -> FieldFormFieldErrors {
+    let mut fields = FieldFormFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            FIELD_CODE_REQUIRED => fields.field_code = error.clone(),
+            FIELD_NAME_REQUIRED => fields.field_name = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：校验返回的错误文案列表。
+pub fn unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| {
+            field_errors(std::slice::from_ref(*error)) == FieldFormFieldErrors::default()
+        })
+        .cloned()
+        .collect()
 }
 
 /// 把表单草稿转换为持久化实体。
@@ -187,7 +229,8 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        // 源 TableUtils.redistributeColumns 按 minWidth 比例平铺剩余宽度。
+        stretch: min_width,
         align: CellAlign::Left.index(),
         kind: CellKind::Text.index(),
         sortable: true,
@@ -196,7 +239,7 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: CellAlign::Center.index(),
         kind: kind.index(),
         sortable: true,
@@ -449,9 +492,15 @@ impl FieldPage {
         session.draft.enabled = global.get_enabled();
         session.draft.remark = global.get_remark().to_string();
         if let Err(errors) = validate(&session.draft) {
-            global.set_errors(errors_model(errors));
+            let fields = field_errors(&errors);
+            global.set_field_code_error(fields.field_code.into());
+            global.set_field_name_error(fields.field_name.into());
+            global.set_errors(errors_model(unmapped_errors(&errors)));
+            global.set_validation_seq(global.get_validation_seq().wrapping_add(1));
             return None;
         }
+        global.set_field_code_error("".into());
+        global.set_field_name_error("".into());
         global.set_errors(empty_errors());
         self.submitting.set(true);
         Some((session.token, to_entity(&session.draft)))
@@ -686,6 +735,9 @@ fn reset_form_state(window: &AppWindow) {
     form.set_view_mode(false);
     form.set_edit_allowed(true);
     form.set_errors(empty_errors());
+    form.set_field_code_error("".into());
+    form.set_field_name_error("".into());
+    form.set_validation_seq(0);
     form.set_audit_created_by("".into());
     form.set_audit_created_at("".into());
     form.set_audit_updated_by("".into());
@@ -1021,12 +1073,15 @@ fn update_draft(controller: &Rc<StartupController>, apply: impl FnOnce(&mut Fiel
     }
 }
 
-/// 清除表单校验错误列表。
+/// 清除表单校验错误列表与字段级错误。
 ///
 /// 形参 `controller`：启动流控制器。
 fn clear_form_errors(controller: &Rc<StartupController>) {
     if let Some(window) = controller.window.upgrade() {
-        window.global::<FieldFormState>().set_errors(empty_errors());
+        let global = window.global::<FieldFormState>();
+        global.set_errors(empty_errors());
+        global.set_field_code_error("".into());
+        global.set_field_name_error("".into());
     }
 }
 
@@ -1127,8 +1182,9 @@ mod tests {
     use slint::Model;
 
     use super::{
-        FIELD_SAVED_TOAST, FieldForm, FormMode, delete_confirm, dialog_title, field_deleted_toast,
-        form_for, rows_from_items, table_columns, table_row, to_entity, validate,
+        FIELD_CODE_REQUIRED, FIELD_NAME_REQUIRED, FIELD_SAVED_TOAST, FieldForm, FormMode,
+        delete_confirm, dialog_title, field_deleted_toast, field_errors, form_for, rows_from_items,
+        table_columns, table_row, to_entity, unmapped_errors, validate,
     };
     use crate::dialog::{MessageSpec, MessageVariant};
     use crate::table::{CellAlign, CellKind, PagedTableState};
@@ -1275,6 +1331,21 @@ mod tests {
         form.field_name = "\u{00A0}".to_owned();
         assert_eq!(validate(&form), Ok(()));
 
+        // 字段级错误映射：两个必填错误分别落到对应字段，未知错误留在汇总列表。
+        let errors = vec![
+            FIELD_CODE_REQUIRED.to_owned(),
+            FIELD_NAME_REQUIRED.to_owned(),
+        ];
+        let fields = field_errors(&errors);
+        assert_eq!(fields.field_code, FIELD_CODE_REQUIRED);
+        assert_eq!(fields.field_name, FIELD_NAME_REQUIRED);
+        assert!(unmapped_errors(&errors).is_empty());
+        let mixed = vec![FIELD_CODE_REQUIRED.to_owned(), "字段编码已存在".to_owned()];
+        assert_eq!(field_errors(&mixed).field_code, FIELD_CODE_REQUIRED);
+        assert_eq!(field_errors(&mixed).field_name, "");
+        assert_eq!(unmapped_errors(&mixed), vec!["字段编码已存在".to_owned()]);
+        assert_eq!(field_errors(&[]), super::FieldFormFieldErrors::default());
+
         // 完整表单通过：首尾带空格的原始值非空。
         form.id = 9;
         form.field_code = "  lotno  ".to_owned();
@@ -1367,6 +1438,12 @@ mod tests {
         // 最小宽取源 TableUtils 像素值：字符数 × 15 + 40；启用列 90、时间列 170、审计人列 110。
         let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
         assert_eq!(widths, [160, 160, 90, 70, 110, 170, 110, 170]);
+        // 宽窗口剩余宽度按 min_width 比例分配（源 TableUtils.redistributeColumns）。
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
+        );
         assert_eq!(columns[2].kind, CellKind::Enabled.index());
         assert_eq!(columns[2].align, CellAlign::Center.index());
         assert_eq!(columns[0].align, CellAlign::Left.index());
@@ -1417,5 +1494,32 @@ mod tests {
             .collect();
         assert_eq!(second_cells[2], "已启用");
         assert_eq!(second_cells[3], "");
+    }
+
+    /// I8 字段级校验：目标字段表单就地错误、提交首错滚动与焦点跟随接线。
+    #[test]
+    fn should_keep_field_form_field_level_error_and_focus_follow_contract() {
+        let page = include_str!("../../ui/pages/field.slint").replace("\r\n", "\n");
+        for needle in [
+            "in-out property <string> field-code-error;",
+            "in-out property <string> field-name-error;",
+            "in-out property <int> validation-seq: 0;",
+        ] {
+            assert!(page.contains(needle), "FieldFormState 缺少：{needle}");
+        }
+        let dialog = include_str!("../../ui/dialogs/field_form_dialog.slint").replace("\r\n", "\n");
+        for needle in [
+            "error-text: FieldFormState.field-code-error;",
+            "error-text: FieldFormState.field-name-error;",
+            "error: FieldFormState.field-code-error != \"\";",
+            "frame.reveal-item(code-row.y, code-row.height);",
+            "frame.reveal-item(remark-row.y, remark-row.height);",
+            "changed validation-seq => {",
+        ] {
+            assert!(dialog.contains(needle), "FieldFormDialog 缺少：{needle}");
+        }
+        let form_row = include_str!("../../ui/widgets/form_row.slint");
+        assert!(form_row.contains("error-text"));
+        assert!(form_row.contains("accessible-live-region: polite;"));
     }
 }

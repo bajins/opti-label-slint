@@ -8,7 +8,7 @@
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
-import { IconButton } from "../widgets/icon.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
 import { SearchableComboBox } from "../widgets/searchable_combo.slint";
 import { TableScrollBar } from "../widgets/paginated_table.slint";
@@ -966,12 +966,25 @@ component RuleGenQrCardView inherits Rectangle {
             read-only: root.view-only;
         }
 
-        if root.data.selected && root.ambiguity != "" : Text {
+        // 码轨歧义警示：Feather alert-triangle 图标 + 文案，避免打包字体缺 ⚠ 字形。
+        if root.data.selected && root.ambiguity != "" : HorizontalLayout {
             width: 100%;
-            text: root.ambiguity;
-            color: Theme.warning;
-            font-size: Theme.font-size-sm;
-            wrap: word-wrap;
+            spacing: Theme.spacing-4;
+            cross-axis-alignment: start;
+
+            FeatherIcon {
+                glyph: FeatherIcons.alert_triangle;
+                icon-size: Theme.icon-size-sm;
+                icon-color: Theme.warning-fg;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.ambiguity;
+                color: Theme.warning-fg;
+                font-size: Theme.font-size-sm;
+                wrap: word-wrap;
+            }
         }
 
         if root.data.selected : VerticalLayout {

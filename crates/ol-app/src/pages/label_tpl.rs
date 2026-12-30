@@ -279,6 +279,46 @@ pub fn validate_basic(code: &str, name: &str, priority: &str) -> Result<i32, Vec
     }
 }
 
+/// 模板基本字段级错误：与编码/名称/优先级一一对应，供详情表单就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BasicFieldErrors {
+    /// 编码错误。
+    pub code: String,
+    /// 名称错误。
+    pub name: String,
+    /// 优先级错误。
+    pub priority: String,
+}
+
+/// 把基本字段校验错误映射为字段级错误（未知错误仅保留在汇总列表）。
+///
+/// 形参 `errors`：`validate_basic` 返回的错误列表。
+pub fn basic_field_errors(errors: &[String]) -> BasicFieldErrors {
+    let mut fields = BasicFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            "编码不能为空" => fields.code = error.clone(),
+            "名称不能为空" => fields.name = error.clone(),
+            "优先级不能为空" | "优先级必须为整数" => fields.priority = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：`validate_basic` 返回的错误列表。
+pub fn basic_unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| {
+            basic_field_errors(std::slice::from_ref(*error)) == BasicFieldErrors::default()
+        })
+        .cloned()
+        .collect()
+}
+
 /// 放弃确认弹窗规格：危险确认，「放弃」在左，「取消」在右。
 pub fn revert_confirm() -> MessageSpec {
     MessageSpec::danger_confirm(
@@ -415,6 +455,48 @@ pub fn sup_link_candidates(
         .collect()
 }
 
+/// 关联供应商弹窗：未选择供应商错误文案。
+pub const SUP_REL_SUP_REQUIRED: &str = "请从下拉选择供应商";
+/// 关联供应商弹窗：优先级整数格式错误文案。
+pub const SUP_REL_PRIORITY_INVALID: &str = "优先级必须为整数";
+
+/// 关联供应商弹窗字段级错误：与可校验字段一一对应，供 FormRow 就地提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SupRelFieldErrors {
+    /// 供应商选择错误。
+    pub supplier: String,
+    /// 优先级格式错误。
+    pub priority: String,
+}
+
+/// 把关联供应商校验错误映射为字段级错误（未知错误仅保留在汇总列表）。
+///
+/// 形参 `errors`：`sup_rel_validate` 返回的错误列表。
+pub fn sup_rel_field_errors(errors: &[String]) -> SupRelFieldErrors {
+    let mut fields = SupRelFieldErrors::default();
+    for error in errors {
+        match error.as_str() {
+            SUP_REL_SUP_REQUIRED => fields.supplier = error.clone(),
+            SUP_REL_PRIORITY_INVALID => fields.priority = error.clone(),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// 过滤已映射到字段级提示的错误，仅返回需在汇总列表展示的未知错误。
+///
+/// 形参 `errors`：`sup_rel_validate` 返回的错误列表。
+pub fn sup_rel_unmapped_errors(errors: &[String]) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| {
+            sup_rel_field_errors(std::slice::from_ref(*error)) == SupRelFieldErrors::default()
+        })
+        .cloned()
+        .collect()
+}
+
 /// 校验关联供应商弹窗表单。
 ///
 /// 形参 `is_new`：是否新增关联；
@@ -433,10 +515,10 @@ pub fn sup_rel_validate(
 ) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     if is_new && !selected.is_some_and(|sup| sup_display(sup) == editor_text) {
-        errors.push("请从下拉选择供应商".to_owned());
+        errors.push(SUP_REL_SUP_REQUIRED.to_owned());
     }
     if !java_is_blank(priority_text) && java_trim(priority_text).parse::<i32>().is_err() {
-        errors.push("优先级必须为整数".to_owned());
+        errors.push(SUP_REL_PRIORITY_INVALID.to_owned());
     }
     if errors.is_empty() {
         Ok(())
@@ -1649,6 +1731,9 @@ impl LabelTplPage {
             global.set_busy(false);
             global.set_dirty(false);
             global.set_errors(empty_errors());
+            global.set_code_error("".into());
+            global.set_name_error("".into());
+            global.set_priority_error("".into());
             global.set_has_image(false);
             global.set_image_label("未选择图片".into());
             global.set_image_label_visible(true);
@@ -2530,10 +2615,19 @@ fn detail_save(controller: &Rc<StartupController>) {
             let template = match session.draft.to_template() {
                 Ok(template) => template,
                 Err(errors) => {
-                    global.set_errors(errors_model(errors));
+                    let fields = basic_field_errors(&errors);
+                    global.set_code_error(fields.code.into());
+                    global.set_name_error(fields.name.into());
+                    global.set_priority_error(fields.priority.into());
+                    global.set_errors(errors_model(basic_unmapped_errors(&errors)));
+                    // 触发滚动序号：Slint 侧把首个错误字段滚入详情可视区。
+                    global.set_validation_seq(global.get_validation_seq().wrapping_add(1));
                     return None;
                 }
             };
+            global.set_code_error("".into());
+            global.set_name_error("".into());
+            global.set_priority_error("".into());
             global.set_errors(empty_errors());
             session.saving = true;
             let token = session.token;
@@ -2927,6 +3021,9 @@ fn change_field(controller: &Rc<StartupController>, mutate: impl FnOnce(&mut Det
         let global = window.global::<LabelTplPageState>();
         global.set_dirty(true);
         global.set_errors(empty_errors());
+        global.set_code_error("".into());
+        global.set_name_error("".into());
+        global.set_priority_error("".into());
     }
 }
 
@@ -3130,6 +3227,9 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     global.set_qr_sanitize(draft.qr_sanitize);
     global.set_remark(draft.remark.clone().into());
     global.set_errors(empty_errors());
+    global.set_code_error("".into());
+    global.set_name_error("".into());
+    global.set_priority_error("".into());
     let audit = draft.audit_rows(session.source.as_ref(), mode);
     global.set_audit_created_by(audit[0].1.clone().into());
     global.set_audit_created_at(audit[1].1.clone().into());
@@ -3345,6 +3445,8 @@ fn open_sup_rel_dialog(controller: &Rc<StartupController>, target: Option<usize>
             }
         }
         global.set_errors(empty_errors());
+        global.set_supplier_error("".into());
+        global.set_priority_error("".into());
         *page.sup_session.borrow_mut() = Some(SupRelSession {
             token,
             form,
@@ -3450,6 +3552,7 @@ fn sup_query_changed(controller: &Rc<StartupController>, query: &str) {
         let global = window.global::<TplSupRelState>();
         global.set_sup_items(combo_items_model(items));
         global.set_errors(empty_errors());
+        global.set_supplier_error("".into());
     });
 }
 
@@ -3492,6 +3595,8 @@ fn sup_selected(controller: &Rc<StartupController>, index: i32) {
         global.set_sup_editor_text(sup_display(&sup).into());
         global.set_sup_selected_value(sup.code.into());
         global.set_errors(empty_errors());
+        global.set_supplier_error("".into());
+        global.set_priority_error("".into());
     });
 }
 
@@ -3528,6 +3633,7 @@ fn sup_blurred(controller: &Rc<StartupController>) {
         Some(Some(Some(sup))) => {
             global.set_sup_selected_value(sup.code.into());
             global.set_errors(empty_errors());
+            global.set_supplier_error("".into());
         }
         Some(Some(None)) => global.set_sup_selected_value("".into()),
         _ => {}
@@ -3562,9 +3668,15 @@ fn sup_rel_confirm(controller: &Rc<StartupController>) {
                 &editor_text,
                 &priority_text,
             ) {
-                global.set_errors(errors_model(errors));
+                let fields = sup_rel_field_errors(&errors);
+                global.set_supplier_error(fields.supplier.into());
+                global.set_priority_error(fields.priority.into());
+                global.set_errors(errors_model(sup_rel_unmapped_errors(&errors)));
+                global.set_validation_seq(global.get_validation_seq().wrapping_add(1));
                 return;
             }
+            global.set_supplier_error("".into());
+            global.set_priority_error("".into());
             let Some(sup) = session.selected_sup.clone() else {
                 return;
             };
@@ -3615,6 +3727,8 @@ fn sup_rel_confirm(controller: &Rc<StartupController>) {
             *page.sup_session.borrow_mut() = None;
             global.set_visible(false);
             global.set_errors(empty_errors());
+            global.set_supplier_error("".into());
+            global.set_priority_error("".into());
             close_top_dialog(controller);
         }
     });
@@ -3633,6 +3747,8 @@ fn sup_rel_cancel(controller: &Rc<StartupController>) {
     let global = window.global::<TplSupRelState>();
     global.set_visible(false);
     global.set_errors(empty_errors());
+    global.set_supplier_error("".into());
+    global.set_priority_error("".into());
     close_top_dialog(controller);
 }
 
@@ -4258,6 +4374,9 @@ fn reset_sup_rel_state(window: &AppWindow) {
     state.set_sup_items(empty_combo_items());
     state.set_sup_editor_text("".into());
     state.set_sup_selected_value("".into());
+    state.set_supplier_error("".into());
+    state.set_priority_error("".into());
+    state.set_validation_seq(0);
     state.set_identifier("".into());
     state.set_feature_rule("".into());
     state.set_priority("".into());
@@ -4309,6 +4428,9 @@ pub fn reset_page_globals(window: &AppWindow) {
     page.set_qr_sanitize(false);
     page.set_remark("".into());
     page.set_errors(empty_errors());
+    page.set_code_error("".into());
+    page.set_name_error("".into());
+    page.set_priority_error("".into());
     page.set_audit_created_by("".into());
     page.set_audit_created_at("".into());
     page.set_audit_updated_by("".into());
@@ -4364,17 +4486,17 @@ mod tests {
 
     use super::{
         DetailDraft, DetailMode, ImageSource, LabelTplDetailState, LabelTplPage,
-        RULEGEN_NO_IMAGE_WARNING, RuleGenAction, SortOrder, SupRelDialogMode, TPL_DELETED_TOAST,
-        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
-        TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST, ToolbarState,
-        apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image, complete_row_action,
-        detail_delete_confirm, has_image, image_source, is_tpl_page, leave_confirm,
-        list_delete_confirm, mark_save_failed, missing_image_warning, remove_linked_sups,
-        revert_confirm, rule_columns, rule_view_dialog_title, rulegen_action, select_image,
-        sorted_rule_indices, sorted_sup_indices, sup_columns, sup_link_candidates,
-        sup_link_dialog_title, sup_rel_form_state, sup_rel_validate, sup_select_all_state,
-        sup_unlink_confirm, table_columns, toggle_all_sup_rows, toolbar_state, validate_basic,
-        view_session_after_save,
+        RULEGEN_NO_IMAGE_WARNING, RuleGenAction, SUP_REL_PRIORITY_INVALID, SUP_REL_SUP_REQUIRED,
+        SortOrder, SupRelDialogMode, TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX,
+        TPL_IMAGE_PREVIEW_ERROR_PREFIX, TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX,
+        TPL_SAVED_TOAST, ToolbarState, apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image,
+        complete_row_action, detail_delete_confirm, has_image, image_source, is_tpl_page,
+        leave_confirm, list_delete_confirm, mark_save_failed, missing_image_warning,
+        remove_linked_sups, revert_confirm, rule_columns, rule_view_dialog_title, rulegen_action,
+        select_image, sorted_rule_indices, sorted_sup_indices, sup_columns, sup_link_candidates,
+        sup_link_dialog_title, sup_rel_field_errors, sup_rel_form_state, sup_rel_unmapped_errors,
+        sup_rel_validate, sup_select_all_state, sup_unlink_confirm, table_columns,
+        toggle_all_sup_rows, toolbar_state, validate_basic, view_session_after_save,
     };
     use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
@@ -5118,6 +5240,23 @@ mod tests {
             sup_rel_validate(false, None, "", "1.5"),
             Err(vec!["优先级必须为整数".to_owned()])
         );
+
+        // 字段级错误映射：供应商与优先级分别落到对应字段，全部映射后汇总列表为空。
+        let errors = vec![
+            SUP_REL_SUP_REQUIRED.to_owned(),
+            SUP_REL_PRIORITY_INVALID.to_owned(),
+        ];
+        let fields = sup_rel_field_errors(&errors);
+        assert_eq!(fields.supplier, SUP_REL_SUP_REQUIRED);
+        assert_eq!(fields.priority, SUP_REL_PRIORITY_INVALID);
+        assert!(sup_rel_unmapped_errors(&errors).is_empty());
+        let mixed = vec![SUP_REL_SUP_REQUIRED.to_owned(), "标识字段过长".to_owned()];
+        assert_eq!(sup_rel_field_errors(&mixed).supplier, SUP_REL_SUP_REQUIRED);
+        assert_eq!(sup_rel_field_errors(&mixed).priority, "");
+        assert_eq!(
+            sup_rel_unmapped_errors(&mixed),
+            vec!["标识字段过长".to_owned()]
+        );
     }
 
     #[test]
@@ -5509,10 +5648,52 @@ mod tests {
         assert!(source.contains("x: sub-flick.content-x"));
         assert!(source.contains("content-width: root.content-width"));
         assert!(source.contains("TableScrollBar"));
+        // 滚动定位的横向参数取正向滚动距离（Flickable.content-x 为负）。
+        assert!(
+            source.contains(
+                "{ x: -sub-flick.content-x, y: root.scroll-row * Theme.table-row-height }"
+            )
+        );
+        // 子表表头 40 / 行 42 与源 TableView 默认密度一致，行高随主题令牌缩放。
+        assert!(source.contains("height: Theme.table-header-height;"));
+        assert!(source.contains("height: Theme.table-row-height;"));
+        assert!(!source.contains("height: 32px;"));
         assert!(source.contains("accessible-label: \"全选\""));
         assert!(!source.contains("accessible-label: \"全选当前页\""));
         // 帮助图标紧跟标签（标签不再拉伸，行尾留弹性占位）。
         assert!(source.contains("弹性占位"));
         assert!(source.contains("horizontal-stretch: 1;"));
+    }
+
+    /// I8 字段级校验：关联供应商弹窗与详情基本信息字段就地错误、提交首错滚动接线。
+    #[test]
+    fn should_keep_label_tpl_field_level_error_contract() {
+        let page = include_str!("../../ui/pages/label_tpl.slint").replace("\r\n", "\n");
+        for needle in [
+            "in-out property <string> code-error;",
+            "in-out property <string> name-error;",
+            "in-out property <string> priority-error;",
+            "error-text: LabelTplPageState.code-error;",
+            "error-text: LabelTplPageState.name-error;",
+            "error-text: LabelTplPageState.priority-error;",
+        ] {
+            assert!(page.contains(needle), "LabelTplPageState 缺少：{needle}");
+        }
+        let dialog =
+            include_str!("../../ui/dialogs/tpl_sup_rel_dialog.slint").replace("\r\n", "\n");
+        for needle in [
+            "in-out property <string> supplier-error;",
+            "in-out property <string> priority-error;",
+            "error-text: TplSupRelState.supplier-error;",
+            "error-text: TplSupRelState.priority-error;",
+            "frame.reveal-item(supplier-row.y, supplier-row.height);",
+            "changed validation-seq => {",
+        ] {
+            assert!(dialog.contains(needle), "TplSupRelDialog 缺少：{needle}");
+        }
+        let frame = include_str!("../../ui/dialogs/form_dialog_frame.slint");
+        assert!(frame.contains("public function reveal-item"));
+        let detail = include_str!("../../ui/dialogs/ocr_log_detail_dialog.slint");
+        assert!(detail.contains("{ x: -body.content-x, y: row-y }"));
     }
 }

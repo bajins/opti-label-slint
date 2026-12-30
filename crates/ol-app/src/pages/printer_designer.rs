@@ -1275,7 +1275,7 @@ impl DesignerController {
                 label: item.label.into(),
                 title: item.title.into(),
                 kind: item.kind.into(),
-                glyph: item.glyph.into(),
+                icon: item.icon.into(),
                 printable: item.printable,
                 selected: item.selected,
                 focused: item.focused,

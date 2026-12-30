@@ -1018,7 +1018,7 @@ fn refresh_nav(controller: &StartupController, role: Role) {
     let mut rows = Vec::new();
     for (group_index, (title, items)) in nav::nav_tree(role).into_iter().enumerate() {
         let group_expanded = expanded.get(group_index).copied().unwrap_or(true);
-        let (icon, icon_family) = nav::group_icon(title);
+        let icon = nav::group_icon_id(title);
         rows.push(NavRow {
             group: true,
             title: title.into(),
@@ -1026,7 +1026,6 @@ fn refresh_nav(controller: &StartupController, role: Role) {
             group_index: i32::try_from(group_index).unwrap_or(0),
             expanded: group_expanded,
             icon: icon.into(),
-            icon_family,
             tagged: false,
         });
         if group_expanded {
@@ -1037,7 +1036,6 @@ fn refresh_nav(controller: &StartupController, role: Role) {
                 group_index: i32::try_from(group_index).unwrap_or(0),
                 expanded: false,
                 icon: "".into(),
-                icon_family: 0,
                 tagged: false,
             }));
         }
@@ -1574,10 +1572,14 @@ mod tests {
         assert!(header.contains(
             "if event.text == Key.Tab || event.text == Key.Backtab {\n                logout-focus.focus();"
         ));
-        // 关闭后把焦点归还用户按钮。
+        // 关闭后（Esc/退出/点击外部遮罩）把焦点归还用户按钮；
+        // 焦点外移（点击顶栏窗口按钮等）触发的关闭不抢回焦点。
+        assert!(header.contains("property <bool> restore-user-focus: true;"));
         assert!(header.contains(
-            "changed user-popover-visible => {\n        if (!root.user-popover-visible) {\n            user-focus.focus();"
+            "changed user-popover-visible => {\n        if (!root.user-popover-visible) {\n            if (root.restore-user-focus) {\n                user-focus.focus();"
         ));
+        assert!(header.contains("focus-lost => {\n            root.restore-user-focus = false;"));
+        assert!(header.contains("root.restore-user-focus = true;"));
         // 旧常驻 0x0 退出焦点停靠点必须已移除。
         assert!(!header.contains("\n    logout-focus := FocusScope {"));
     }
@@ -1950,6 +1952,11 @@ mod tests {
         assert!(theme.contains("colspan: 3;"));
         assert!(!theme.contains("colspan: 2;"));
         assert!(!theme.contains("Row {"));
+        // 缩放令牌 + 窗口钳制 + 内容可滚动 + 焦点跟随（P-307/P-320）。
+        assert!(theme.contains("min(Theme.theme-dialog-width, root.width - Theme.spacing-20 * 2)"));
+        assert!(theme.contains("theme-flick := Flickable {"));
+        assert!(theme.contains("changed scale-focused => {"));
+        assert!(theme.contains("changed grid-focused => {"));
         // 焦点环外扩 4px，与激活态描边之间留白，便于区分（组件定义位于 ThemeDialog 之前）。
         assert!(shell.contains("x: -Theme.spacing-4;"));
         assert!(shell.contains("width: parent.width + Theme.spacing-4 * 2;"));

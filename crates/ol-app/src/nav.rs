@@ -228,18 +228,18 @@ pub fn nav_tree(role: Role) -> Vec<(&'static str, Vec<NavItem>)> {
     ]
 }
 
-/// 返回导航分组行使用的 Material 图标码点与字体族。
+/// 返回导航分组行使用的 Material 图标稳定标识（由 Slint 侧映射为码点）。
 ///
 /// 形参 `title`：`nav_tree` 返回的分组标题。
 ///
-/// 返回 `(码点, 字体族)`：字体族 1 表示 Material Icons Outlined；未知分组返回
-/// `("", 0)`，界面据此不渲染图标。
-pub fn group_icon(title: &str) -> (&'static str, i32) {
+/// 返回稳定 id（`visibility`/`print`/`settings`）；未知分组返回空串，界面据此不渲染图标。
+/// Rust 不写字体名与码点，避免界面与图标字体耦合。
+pub fn group_icon_id(title: &str) -> &'static str {
     match title {
-        "智标OCR" => ("\u{e702}", 1),
-        "打印管理" => ("\u{e50c}", 1),
-        "系统管理" => ("\u{e593}", 1),
-        _ => ("", 0),
+        "智标OCR" => "visibility",
+        "打印管理" => "print",
+        "系统管理" => "settings",
+        _ => "",
     }
 }
 
@@ -321,14 +321,30 @@ pub fn search_items(role: Role, query: &str) -> Vec<(&'static str, PageId, &'sta
 mod tests {
     use ol_core::model::Role;
 
-    use super::{NavItem, PageId, accessible_page, can_access, group_icon, nav_tree, search_items};
+    use super::{
+        NavItem, PageId, accessible_page, can_access, group_icon_id, nav_tree, search_items,
+    };
 
     #[test]
     fn should_map_group_icons() {
-        assert_eq!(group_icon("智标OCR"), ("\u{e702}", 1));
-        assert_eq!(group_icon("打印管理"), ("\u{e50c}", 1));
-        assert_eq!(group_icon("系统管理"), ("\u{e593}", 1));
-        assert_eq!(group_icon("未知"), ("", 0));
+        assert_eq!(group_icon_id("智标OCR"), "visibility");
+        assert_eq!(group_icon_id("打印管理"), "print");
+        assert_eq!(group_icon_id("系统管理"), "settings");
+        assert_eq!(group_icon_id("未知"), "");
+    }
+
+    /// Slint 侧必须把分组图标稳定 id 映射到 Material 常量，且不再由 Rust 下发码点。
+    #[test]
+    fn should_map_group_icon_ids_in_slint() {
+        let sidebar = include_str!("../ui/layout/sidebar.slint");
+        assert!(sidebar.contains("global NavGroupIcons"));
+        assert!(sidebar.contains("if icon == \"visibility\""));
+        assert!(sidebar.contains("return MaterialIcons.visibility;"));
+        assert!(sidebar.contains("if icon == \"print\""));
+        assert!(sidebar.contains("return MaterialIcons.print;"));
+        assert!(sidebar.contains("if icon == \"settings\""));
+        assert!(sidebar.contains("return MaterialIcons.settings;"));
+        assert!(!sidebar.contains("icon-family"));
     }
 
     /// 从导航树中取出指定分组。

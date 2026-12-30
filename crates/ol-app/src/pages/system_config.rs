@@ -71,13 +71,13 @@ pub const CLOSE_ACTION_SAVED_TOAST: &str = "窗口关闭行为已保存";
 /// 启动监控预检失败弹窗标题。
 pub const PRE_WATCH_DIALOG_TITLE: &str = "无法启动监控";
 /// 关闭行为未配置时的下拉占位文案。
-pub const CLOSE_ACTION_PROMPT: &str = "未设置（每次点 ✕ 询问）";
+pub const CLOSE_ACTION_PROMPT: &str = "未设置（每次点 × 询问）";
 /// 二维码净化码内容下拉帮助文案。
 pub const QR_SANITIZE_HELP: &str =
     "启用后剥离码内容中的控制字符与零宽字符（如 GS1 分隔符，界面显示为方框）；禁用则保留原始内容";
 /// 窗口关闭行为下拉帮助文案。
 pub const CLOSE_ACTION_HELP: &str =
-    "点击标题栏 ✕ 时应用的默认行为，改变后下次点 ✕ 即按新默认执行。";
+    "点击标题栏 × 时应用的默认行为，改变后下次点 × 即按新默认执行。";
 /// 监控目录选择对话框标题。
 pub const WATCH_BROWSE_TITLE: &str = "选择监控文件夹";
 /// 归档目录选择对话框标题。
@@ -2617,14 +2617,14 @@ mod tests {
             format!("{WATCH_RESTART_FAILED_PREFIX}目录不可访问"),
             "监控重启失败: 目录不可访问"
         );
-        assert_eq!(CLOSE_ACTION_PROMPT, "未设置（每次点 ✕ 询问）");
+        assert_eq!(CLOSE_ACTION_PROMPT, "未设置（每次点 × 询问）");
         assert_eq!(
             QR_SANITIZE_HELP,
             "启用后剥离码内容中的控制字符与零宽字符（如 GS1 分隔符，界面显示为方框）；禁用则保留原始内容"
         );
         assert_eq!(
             CLOSE_ACTION_HELP,
-            "点击标题栏 ✕ 时应用的默认行为，改变后下次点 ✕ 即按新默认执行。"
+            "点击标题栏 × 时应用的默认行为，改变后下次点 × 即按新默认执行。"
         );
         assert_eq!(WATCH_BROWSE_TITLE, "选择监控文件夹");
         assert_eq!(ARCHIVE_BROWSE_TITLE, "选择归档目录");
@@ -3053,6 +3053,19 @@ mod tests {
         assert!(page.contains("SystemConfigState.load-error"));
         assert!(page.contains("SystemConfigState.retry-load"));
         assert!(!page.contains("Tooltip"));
+        // 内容溢出时显示可见纵向滚动条，且聚焦卡片会滚入视口（P-316 修复）。
+        assert!(page.contains("TableScrollBar"));
+        assert!(page.contains("vbar-visible: cards.preferred-height > flick.height"));
+        assert!(page.contains("ensure-card-visible(watch-card.y, watch-card.height)"));
+        assert!(page.contains("ensure-card-visible(close-card.y, close-card.height)"));
+        // 高缩放/窄内容宽度下卡片行标签上移、双列字段改单列（200% 不压缩控件）。
+        assert!(page.contains("component ConfigRow"));
+        assert!(page.contains("property <bool> narrow: root.width < Theme.page-max-width + Theme.page-padding-restricted * 2;"));
+        assert!(page.contains("label: \"识别引擎\";"));
+        assert!(page.contains("label: \"默认打印机\";"));
+        // 关闭图形统一为 Inter 覆盖的乘号（U+00D7），不再使用缺字方框的 U+2715。
+        assert!(!page.contains('\u{2715}'));
+        assert!(page.contains("每次点 \u{00d7} 询问"));
 
         let message = include_str!("../../ui/dialogs/message_dialog.slint").replace("\r\n", "\n");
         assert!(message.contains("drop-shadow-blur: Theme.shadow-blur-3"));

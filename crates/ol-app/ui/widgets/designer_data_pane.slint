@@ -5,6 +5,8 @@
 // 由 Rust 控制器执行；VIEW 模式禁用动作。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 数据分组头行。
 export struct DesignerDataGroupRow {
@@ -68,7 +70,7 @@ export global DesignerDataState {
 
 // 行内图标按钮（源图标按钮不参与 Tab 焦点，读屏仍可激活）。
 component DesignerDataIconButton inherits Rectangle {
-    // 图标字符。
+    // Feather 图标字形（由调用处传 FeatherIcons 常量）。
     in property <string> glyph;
     // 读屏与悬浮含义。
     in property <string> label;
@@ -76,6 +78,8 @@ component DesignerDataIconButton inherits Rectangle {
     in property <bool> enabled: true;
     // 是否危险动作（删除）。
     in property <bool> danger: false;
+    // 纵向翻转（chevron-down 翻转后作为上移箭头）。
+    in property <bool> flip: false;
 
     // 点击。
     callback clicked();
@@ -93,15 +97,13 @@ component DesignerDataIconButton inherits Rectangle {
         }
     }
 
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.glyph;
-        color: !root.enabled ? Theme.muted.with-alpha(0.4) : (root.danger ? Theme.danger-fg : Theme.muted);
-        font-size: Theme.font-size-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    FeatherIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        icon-size: Theme.icon-size-sm;
+        icon-color: !root.enabled ? Theme.muted.with-alpha(0.4) : (root.danger ? Theme.danger-fg : Theme.muted);
+        transform-rotation: root.flip ? 180deg : 0deg;
     }
 
     touch := TouchArea {
@@ -242,28 +244,21 @@ component DesignerDataRowView inherits Rectangle {
             accessible-role: none;
         }
 
-        // 数据源 / 数据集：图标 + 名称 + 徽标 + 编辑/删除。
-        if root.entry.kind == 0 || root.entry.kind == 2 : Text {
-            width: 16px;
-            text: root.entry.kind == 0 ? "▤" : "≡";
-            color: Theme.muted;
-            font-size: Theme.font-size-sm;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+        // 数据源 / 数据集：Feather folder/list 图标 + 名称 + 徽标 + 编辑/删除。
+        if root.entry.kind == 0 || root.entry.kind == 2 : FeatherIcon {
+            glyph: root.entry.kind == 0 ? FeatherIcons.folder : FeatherIcons.list;
+            icon-size: Theme.icon-size-sm;
+            icon-color: Theme.muted;
         }
 
-        // 数据源标题：折叠箭头 + 名称 + 新增数据集。
-        if root.entry.kind == 1 : Text {
-            width: 14px;
-            text: "▸";
-            color: Theme.muted;
-            font-size: Theme.font-size-sm;
-            vertical-alignment: center;
-            accessible-role: none;
+        // 数据源标题：Feather chevron-right + 名称 + 新增数据集。
+        if root.entry.kind == 1 : FeatherIcon {
+            glyph: FeatherIcons.chevron_right;
+            icon-size: Theme.icon-size-sm;
+            icon-color: Theme.muted;
         }
 
-        // 字段类型标记（○ 普通 / ƒ 计算）。
+        // 字段类型标记（○ 普通 / ƒ 计算）：源 DesignerDataPane 即用这两个字符作类型标记。
         if root.entry.kind == 3 : Text {
             width: 14px;
             text: root.entry.badge;
@@ -355,7 +350,7 @@ component DesignerDataRowView inherits Rectangle {
 
         // 数据源/数据集行内按钮。
         if root.entry.kind == 0 || root.entry.kind == 2 : DesignerDataIconButton {
-            glyph: "✎";
+            glyph: FeatherIcons.edit;
             label: root.entry.kind == 0 ? "编辑数据源" : "编辑数据集";
             enabled: root.interactive;
             clicked => {
@@ -364,7 +359,7 @@ component DesignerDataRowView inherits Rectangle {
         }
 
         if root.entry.kind == 0 || root.entry.kind == 2 : DesignerDataIconButton {
-            glyph: "✕";
+            glyph: FeatherIcons.x;
             label: root.entry.kind == 0 ? "删除数据源" : "删除数据集";
             enabled: root.interactive;
             danger: true;
@@ -375,7 +370,7 @@ component DesignerDataRowView inherits Rectangle {
 
         // 数据源标题行：新增数据集。
         if root.entry.kind == 1 : DesignerDataIconButton {
-            glyph: "＋";
+            glyph: FeatherIcons.plus;
             label: "新增数据集";
             enabled: root.interactive;
             clicked => {
@@ -383,18 +378,19 @@ component DesignerDataRowView inherits Rectangle {
             }
         }
 
-        // 查询参数：上移 / 下移 / 删除。
+        // 查询参数：上移 / 下移 / 删除（chevron-down 翻转作为上移箭头）。
         if root.entry.kind == 5 : DesignerDataIconButton {
-            glyph: "↑";
+            glyph: FeatherIcons.chevron_down;
             label: "上移";
             enabled: root.interactive && !root.entry.first;
+            flip: true;
             clicked => {
                 root.action(root.entry.kind, root.entry.source, root.entry.dataset, root.entry.index, 3);
             }
         }
 
         if root.entry.kind == 5 : DesignerDataIconButton {
-            glyph: "↓";
+            glyph: FeatherIcons.chevron_down;
             label: "下移";
             enabled: root.interactive && !root.entry.last;
             clicked => {
@@ -403,7 +399,7 @@ component DesignerDataRowView inherits Rectangle {
         }
 
         if root.entry.kind == 5 : DesignerDataIconButton {
-            glyph: "✕";
+            glyph: FeatherIcons.x;
             label: "删除查询参数";
             enabled: root.interactive;
             danger: true;
@@ -414,7 +410,7 @@ component DesignerDataRowView inherits Rectangle {
 
         // 自定义变量：编辑 / 删除。
         if root.entry.kind == 6 : DesignerDataIconButton {
-            glyph: "✎";
+            glyph: FeatherIcons.edit;
             label: "编辑变量";
             enabled: root.interactive;
             clicked => {
@@ -423,7 +419,7 @@ component DesignerDataRowView inherits Rectangle {
         }
 
         if root.entry.kind == 6 : DesignerDataIconButton {
-            glyph: "✕";
+            glyph: FeatherIcons.x;
             label: "删除变量";
             enabled: root.interactive;
             danger: true;
@@ -506,15 +502,13 @@ export component DesignerDataPane inherits Rectangle {
                         }
                     }
 
-                    Text {
+                    // 分组折叠箭头：Feather chevron-right/down。
+                    FeatherIcon {
                         x: 4px;
-                        width: 14px;
-                        height: parent.height;
-                        text: group.expanded ? "▾" : "▸";
-                        color: Theme.muted;
-                        font-size: Theme.font-size-sm;
-                        vertical-alignment: center;
-                        accessible-role: none;
+                        y: (parent.height - self.height) / 2;
+                        glyph: group.expanded ? FeatherIcons.chevron_down : FeatherIcons.chevron_right;
+                        icon-size: Theme.icon-size-sm;
+                        icon-color: Theme.muted;
                     }
 
                     Text {

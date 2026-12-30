@@ -146,6 +146,45 @@ export component FieldFormDialog inherits Rectangle {
         FieldFormState.remark-changed(root.remark-mirror);
     }
 
+    // 字段焦点镜像：Tab 到视口外字段时把该行滚入表单可视区（源 ScrollPane 焦点跟随）。
+    property <bool> code-focused: field-code-input.has-focus;
+    property <bool> name-focused: field-name-input.has-focus;
+    property <bool> enabled-focused: enabled-combo.has-focus;
+    property <bool> remark-focused: remark-input.has-focus;
+
+    changed code-focused => {
+        if (code-focused) {
+            frame.reveal-item(code-row.y, code-row.height);
+        }
+    }
+    changed name-focused => {
+        if (name-focused) {
+            frame.reveal-item(name-row.y, name-row.height);
+        }
+    }
+    changed enabled-focused => {
+        if (enabled-focused) {
+            frame.reveal-item(enabled-row.y, enabled-row.height);
+        }
+    }
+    changed remark-focused => {
+        if (remark-focused) {
+            frame.reveal-item(remark-row.y, remark-row.height);
+        }
+    }
+
+    // 提交校验失败：把首个错误字段滚入表单可视区。
+    property <int> validation-seq: FieldFormState.validation-seq;
+    changed validation-seq => {
+        if (validation-seq > 0) {
+            if (FieldFormState.field-code-error != "") {
+                frame.reveal-item(code-row.y, code-row.height);
+            } else if (FieldFormState.field-name-error != "") {
+                frame.reveal-item(name-row.y, name-row.height);
+            }
+        }
+    }
+
     // 查看态切到编辑态后焦点下标回到主按钮（编辑态第 5 个可聚焦项）。
     changed view-mode => {
         root.focus-index = root.view-mode ? 3 : 4;
@@ -187,14 +226,16 @@ export component FieldFormDialog inherits Rectangle {
             VerticalLayout {
                 spacing: Theme.spacing-10;
 
-                FormRow {
+                code-row := FormRow {
                     label: "字段编码";
+                    error-text: FieldFormState.field-code-error;
 
                     field-code-input := Input {
                         text <=> FieldFormState.field-code;
                         read-only: root.view-mode;
                         placeholder: FieldFormState.mode == 2 ? "请输入新编码" : "";
                         label: "字段编码";
+                        error: FieldFormState.field-code-error != "";
                         edited(text) => {
                             FieldFormState.field-code-changed(text);
                         }
@@ -204,13 +245,15 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                FormRow {
+                name-row := FormRow {
                     label: "字段名称";
+                    error-text: FieldFormState.field-name-error;
 
                     field-name-input := Input {
                         text <=> FieldFormState.field-name;
                         read-only: root.view-mode;
                         label: "字段名称";
+                        error: FieldFormState.field-name-error != "";
                         edited(text) => {
                             FieldFormState.field-name-changed(text);
                         }
@@ -220,7 +263,7 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                FormRow {
+                enabled-row := FormRow {
                     label: "启用";
 
                     enabled-combo := ComboBox {
@@ -234,7 +277,7 @@ export component FieldFormDialog inherits Rectangle {
                     }
                 }
 
-                FormRow {
+                remark-row := FormRow {
                     label: "备注";
 
                     remark-input := TextArea {

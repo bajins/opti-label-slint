@@ -47,7 +47,7 @@ use ol_core::single_instance::{InstanceError, try_acquire};
 use slint::ComponentHandle;
 use tracing::warn;
 
-use app::{AppWindowUi, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PAGE_LOADING};
+use app::{AppWindowUi, PAGE_LOADING};
 use context::build_context;
 use pages::StartupController;
 
@@ -108,7 +108,8 @@ fn run() -> Result<(), String> {
             // 初始尺寸与居中在显示前设置，避免先以默认尺寸显示再跳变。
             app::apply_initial_window_geometry(ui.window().window());
             ui.show().map_err(|error| error.to_string())?;
-            ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+            let (min_width, min_height) = app::physical_min_window_size();
+            ui.setup_native_behaviors(min_width, min_height);
             return slint::run_event_loop_until_quit().map_err(|error| error.to_string());
         }
     };
@@ -132,7 +133,8 @@ fn run() -> Result<(), String> {
     app::apply_initial_window_geometry(ui.window().window());
     ui.show().map_err(|error| error.to_string())?;
     // 窗口句柄通常在首轮事件循环后才可用，安装失败时内部会自动重试。
-    ui.setup_native_behaviors(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+    let (min_width, min_height) = app::physical_min_window_size();
+    ui.setup_native_behaviors(min_width, min_height);
 
     // 先让加载页绘制一帧，再投递后台启动判定；页面切换由结果回到界面线程后完成。
     let weak_controller = Rc::downgrade(&controller);

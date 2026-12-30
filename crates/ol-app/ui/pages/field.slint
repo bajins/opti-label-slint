@@ -82,6 +82,11 @@ export global FieldFormState {
     in-out property <bool> edit-allowed: true;
     // 校验错误列表（逐条展示）。
     in-out property <[string]> errors;
+    // 字段级错误：字段编码/名称（提交校验失败时就地提示）。
+    in-out property <string> field-code-error;
+    in-out property <string> field-name-error;
+    // 校验失败序号：Rust 每次提交校验失败递增，Slint 据此滚动到首个错误字段。
+    in-out property <int> validation-seq: 0;
     // 审计信息：创建人。
     in-out property <string> audit-created-by;
     // 审计信息：创建时间。

@@ -440,10 +440,15 @@ export component HeaderBar inherits Rectangle {
         }
     }
 
-    // 用户弹层关闭后把焦点归还用户按钮（弹层打开时由弹层自身获得焦点）。
+    // 用户弹层关闭后把焦点归还用户按钮；由焦点外移触发的关闭不抢回焦点
+    // （焦点已交给顶栏窗口按钮等其他控件）。
+    property <bool> restore-user-focus: true;
     changed user-popover-visible => {
         if (!root.user-popover-visible) {
-            user-focus.focus();
+            if (root.restore-user-focus) {
+                user-focus.focus();
+            }
+            root.restore-user-focus = true;
         }
     }
 
@@ -463,8 +468,9 @@ export component HeaderBar inherits Rectangle {
         close => {
             root.user-popover-visible = false;
         }
-        // 焦点移出弹层（点击顶栏窗口按钮等）时收起弹层。
+        // 焦点移出弹层（点击顶栏窗口按钮等）时收起弹层，且不把焦点抢回用户按钮。
         focus-lost => {
+            root.restore-user-focus = false;
             root.user-popover-visible = false;
         }
     }

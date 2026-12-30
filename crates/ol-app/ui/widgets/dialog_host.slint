@@ -2,6 +2,7 @@
 // DialogHost 提供全尺寸半透明遮罩与模态点击吞噬，具体弹窗在 @children 中按 kind 条件渲染。
 // kind 为 0 时隐藏整个宿主；持久弹窗不通过点击遮罩关闭。
 
+import { Theme } from "../theme.slint";
 import { MessageData, AboutData } from "types.slint";
 
 export global DialogState {
@@ -46,7 +47,7 @@ export component DialogHost inherits Rectangle {
         visible: DialogState.kind != 0;
         width: 100%;
         height: 100%;
-        background: Colors.black.with-alpha(0.35);
+        background: Theme.scrim.with-alpha(0.35);
 
         // 模态遮罩：吞掉内容区点击，持久弹窗不通过点击遮罩关闭。
         TouchArea {

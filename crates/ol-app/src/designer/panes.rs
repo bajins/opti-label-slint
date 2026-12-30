@@ -48,8 +48,8 @@ pub struct LayerItem {
     pub title: String,
     /// 中文类型名（未知分类原样）。
     pub kind: String,
-    /// 类型图标（单字符）。
-    pub glyph: String,
+    /// 类型图标的稳定标识（工具箱 Feather id；未知类型回退 square）。
+    pub icon: String,
     /// 是否参与打印（needPrint 空值语义为 Y）。
     pub printable: bool,
     /// 是否选中。
@@ -105,16 +105,18 @@ pub fn display_name(model: &PrintModel) -> String {
     }
 }
 
-/// 组件类型图标：复用工具箱单字图标，未知类型回退「□」。
+/// 组件类型图标：复用工具箱 Feather 图标稳定标识，未知类型回退 `square`。
+///
+/// 返回稳定 id（由 Slint 侧 `DesignerToolIcons` 映射为码点），Rust 不写字体码点。
 ///
 /// 形参 `model`：组件模型。
-pub fn display_glyph(model: &PrintModel) -> String {
+pub fn display_icon(model: &PrintModel) -> &'static str {
     let classify = model.classify.as_deref().unwrap_or_default();
     TOOLBOX_ENTRIES
         .iter()
         .find(|entry| entry.classify == classify)
-        .map(|entry| entry.glyph.to_owned())
-        .unwrap_or_else(|| "□".to_owned())
+        .map(|entry| entry.icon)
+        .unwrap_or("square")
 }
 
 /// 构造图层组件行：按 models 倒序（顶层在上）。
@@ -132,7 +134,7 @@ pub fn layer_items(doc: &DesignerDoc, selection: &DesignerSelection) -> Vec<Laye
             label: display_name(model),
             title: model.title.clone().unwrap_or_default(),
             kind: toolbox::type_name(model.classify.as_deref().unwrap_or_default()).to_owned(),
-            glyph: display_glyph(model),
+            icon: display_icon(model).to_owned(),
             printable: is_printable(model),
             selected: selection.contains_model(index),
             focused: focus == Some(index),
@@ -1421,7 +1423,7 @@ mod tests {
         apply_query_param_form, apply_source_form, apply_text, apply_variable_form,
         batch_action_for, build_data_model, build_flat_property_model, build_property_model,
         collect_field_ids, delete_dataset, delete_query_param, delete_source, delete_variable,
-        display_glyph, display_name, field_add_request, fx_active_groups, fx_group_titles, fx_rows,
+        display_icon, display_name, field_add_request, fx_active_groups, fx_group_titles, fx_rows,
         insert_field_reference_action, insert_fx_into_property, is_printable, layer_items,
         move_query_param_action, paper_title, parse_swatch, rename_item, rename_title,
         reorder_components, reorder_target, toggle_print, toggled_need_print, upsert_field,
@@ -1563,7 +1565,7 @@ mod tests {
         assert_eq!(items[0].label, "顶层");
         assert_eq!(items[0].title, "顶层", "原始标题供改名预填");
         assert_eq!(items[0].kind, "文本");
-        assert_eq!(items[0].glyph, "T");
+        assert_eq!(items[0].icon, "type");
         assert!(!items[0].printable);
         assert_eq!(items[1].index, 0);
         assert!(items[1].printable, "needPrint 空值语义为 Y");
@@ -1579,7 +1581,9 @@ mod tests {
         unknown.classify = Some("customKind".to_owned());
         unknown.title = None;
         assert_eq!(display_name(&unknown), "customKind");
-        assert_eq!(display_glyph(&unknown), "□");
+        assert_eq!(display_icon(&unknown), "square");
+        // 已知分类映射到工具箱 Feather 稳定 id（文本 → type）。
+        assert_eq!(display_icon(&text("x", None)), "type");
         let blank = PrintModel::default();
         assert_eq!(blank.title, None);
         assert_eq!(display_name(&blank), RENAME_FALLBACK);

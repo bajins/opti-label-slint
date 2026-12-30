@@ -4,7 +4,9 @@
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { Card } from "../widgets/card.slint";
+import { IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 信息行：左侧固定宽度标签，右侧自动换行的只读值。
 component InfoRow inherits HorizontalLayout {
@@ -50,33 +52,15 @@ export component DeveloperPage inherits Rectangle {
 
     background: Theme.bg;
 
-    // 右上角返回登录页。
-    Rectangle {
-        x: parent.width - 56px;
-        y: 16px;
-        width: 40px;
-        height: 32px;
-        background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.border;
-        border-radius: Theme.radius-md;
-
-        Text {
-            text: "←";
-            color: back-touch.has-hover ? Theme.accent-fg : Theme.text;
-            font-size: 18px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-
-        back-touch := TouchArea {
-            accessible-role: button;
-            accessible-label: "返回登录";
-            mouse-cursor: pointer;
-            clicked => {
-                root.back();
-            }
+    // 右上角返回登录页：可聚焦的 Feather 箭头图标按钮，进入弹窗 Tab 循环。
+    back-button := IconButton {
+        x: parent.width - Theme.spacing-16 - self.width;
+        y: Theme.spacing-16;
+        glyph: FeatherIcons.arrow_left;
+        label: "返回登录";
+        size: 1;
+        clicked => {
+            root.back();
         }
     }
 
@@ -98,13 +82,17 @@ export component DeveloperPage inherits Rectangle {
             height: parent.height - 60px;
             spacing: Theme.spacing-12;
 
-            // 已通过态：只有返回按钮可聚焦，Tab/Shift+Tab 保持在按钮上。
+            // 已通过态：返回登录按钮与右上返回箭头构成 Tab 环，Tab/Shift+Tab 保持在其中。
             if root.verified : FocusScope {
                 width: 100%;
 
                 capture-key-pressed(event) => {
                     if event.text == Key.Tab || event.text == Key.Backtab {
-                        return-button.take-focus();
+                        if back-button.has-focus {
+                            return-button.take-focus();
+                        } else {
+                            back-button.take-focus();
+                        }
                         return accept;
                     }
                     if event.text == Key.Escape {
@@ -160,7 +148,7 @@ export component DeveloperPage inherits Rectangle {
                 }
             }
 
-            // 验证态：密码框与验证按钮首尾回绕，Tab 不进入标题栏窗口按钮。
+            // 验证态：密码框、验证按钮与右上返回按钮首尾回绕，Tab 不进入标题栏窗口按钮。
             if !root.verified : FocusScope {
                 width: 100%;
 
@@ -168,13 +156,27 @@ export component DeveloperPage inherits Rectangle {
                     if event.text == Key.Tab || event.text == Key.Backtab {
                         let backwards = event.text == Key.Backtab || event.modifiers.shift;
                         if !backwards && verify-button.has-focus {
+                            back-button.take-focus();
+                            return accept;
+                        }
+                        if !backwards && back-button.has-focus {
                             password-input.take-focus();
                             return accept;
                         }
                         if backwards && password-input.has-focus {
+                            back-button.take-focus();
+                            return accept;
+                        }
+                        if backwards && back-button.has-focus {
                             verify-button.take-focus();
                             return accept;
                         }
+                        if backwards {
+                            verify-button.take-focus();
+                            return accept;
+                        }
+                        password-input.take-focus();
+                        return accept;
                     }
                     if event.text == Key.Escape {
                         root.back();

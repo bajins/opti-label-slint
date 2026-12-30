@@ -449,7 +449,9 @@ export component TableScrollBar inherits Rectangle {
             width: 100%;
             height: 100%;
             mouse-cursor: pointer;
-            // 拖动上一帧的指针位置与拖动状态。
+            // 拖动上一帧的指针绝对位置（相对窗口）与拖动状态。
+            // 滑块随拖动移动，thumb-local 坐标（mouse-x/y）会与绝对位移抵消导致无法拖动，
+            // 因此必须用 absolute-position + mouse 计算绝对指针位置。
             property <float> last-pointer: 0.0;
             property <bool> dragging: false;
 
@@ -457,12 +459,16 @@ export component TableScrollBar inherits Rectangle {
                 if event.kind == PointerEventKind.down {
                     focus-scope.focus();
                     self.dragging = true;
-                    self.last-pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px;
+                    self.last-pointer = root.vertical
+                        ? (self.absolute-position.y + self.mouse-y) / 1px
+                        : (self.absolute-position.x + self.mouse-x) / 1px;
                 } else if event.kind == PointerEventKind.up
                     || event.kind == PointerEventKind.cancel {
                     self.dragging = false;
                 } else if event.kind == PointerEventKind.move && self.dragging {
-                    let pointer = root.vertical ? self.mouse-y / 1px : self.mouse-x / 1px;
+                    let pointer = root.vertical
+                        ? (self.absolute-position.y + self.mouse-y) / 1px
+                        : (self.absolute-position.x + self.mouse-x) / 1px;
                     let delta = pointer - self.last-pointer;
                     self.last-pointer = pointer;
                     let range = Math.max(root.track-px - root.thumb-length, 1.0);

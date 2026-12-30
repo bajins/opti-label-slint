@@ -41,7 +41,7 @@ export global DesignerFieldDialogState {
 export component DesignerFieldDialog inherits Rectangle {
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     // 普通字段类型选项（DTO 常量原样显示，对齐源）。
     property <[ComboItem]> type-items: [

@@ -181,7 +181,8 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        // 源 TableUtils.redistributeColumns 按 minWidth 比例平铺剩余宽度。
+        stretch: min_width,
         align: CellAlign::Left.index(),
         kind: CellKind::Text.index(),
         sortable: true,
@@ -190,7 +191,7 @@ fn table_columns() -> Vec<TableColumn> {
         key: key.into(),
         title: title.into(),
         min_width,
-        stretch: 1,
+        stretch: min_width,
         align: CellAlign::Center.index(),
         kind: kind.index(),
         sortable: true,
@@ -1285,6 +1286,12 @@ mod tests {
         assert_eq!(
             widths,
             [130, 160, 85, 130, 130, 130, 170, 110, 170, 110, 170]
+        );
+        // 宽窗口剩余宽度按 min_width 比例分配（源 TableUtils.redistributeColumns）。
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width)
         );
         assert_eq!(columns[6].kind, CellKind::DateTime.index());
         assert_eq!(columns[6].align, CellAlign::Center.index());

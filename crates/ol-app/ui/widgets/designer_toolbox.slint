@@ -10,7 +10,8 @@ import { FeatherIcons } from "../icons/feather.slint";
 import { DesignerPaneState, DesignerToolItem } from "designer_state.slint";
 
 // 工具箱图标标识 → Feather 码点（源 DesignerToolboxPane 的 19 个图标）。
-global DesignerToolIcons {
+// 图层行类型图标复用同一映射，保持 Rust 只下发稳定 id。
+export global DesignerToolIcons {
     public pure function glyph(icon: string) -> string {
         if (icon == "type") {
             return FeatherIcons.type;

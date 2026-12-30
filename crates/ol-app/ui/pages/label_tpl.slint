@@ -85,6 +85,12 @@ export global LabelTplPageState {
     in-out property <string> remark;
     // 基本字段校验错误列表（逐条展示）。
     in-out property <[string]> errors;
+    // 字段级错误：编码/名称/优先级（提交校验失败时就地提示）。
+    in-out property <string> code-error;
+    in-out property <string> name-error;
+    in-out property <string> priority-error;
+    // 校验失败序号：Rust 每次提交校验失败递增（保留给滚动定位/读屏提示扩展）。
+    in-out property <int> validation-seq: 0;
     // 审计：创建人。
     in-out property <string> audit-created-by;
     // 审计：创建时间。
@@ -642,11 +648,11 @@ component SubTable inherits Rectangle {
     accessible-role: table;
     accessible-label: root.checkbox-column >= 0 ? "关联供应商子表" : "规则子表";
 
-    // 滚动目标变化：按 32px 行高把目标行顶对齐到可视区。
+    // 滚动目标变化：按主题行高令牌把目标行顶对齐到可视区。
     changed scroll-seq => {
         if root.scroll-row >= 0 {
             sub-flick.scroll-to(
-                { x: sub-flick.content-x, y: root.scroll-row * 32px },
+                { x: -sub-flick.content-x, y: root.scroll-row * Theme.table-row-height },
                 ScrollBehavior.instant
             );
         }
@@ -687,7 +693,7 @@ component SubTable inherits Rectangle {
     init => {
         if root.scroll-row >= 0 {
             sub-flick.scroll-to(
-                { x: sub-flick.content-x, y: root.scroll-row * 32px },
+                { x: -sub-flick.content-x, y: root.scroll-row * Theme.table-row-height },
                 ScrollBehavior.instant
             );
         }
@@ -704,7 +710,7 @@ component SubTable inherits Rectangle {
 
         // 表头：固定在纵向滚动区之外，横向位置与表体 content-x 同步。
         Rectangle {
-            height: 32px;
+            height: Theme.table-header-height;
             background: Theme.surface;
             clip: true;
 
@@ -858,7 +864,7 @@ component SubTable inherits Rectangle {
                 }
 
                 for row[index] in root.rows : Rectangle {
-                    height: 32px;
+                    height: Theme.table-row-height;
                     background: index == root.flash-row && root.flash-on
                         ? Theme.primary.with-alpha(0.20)
                         : row.selected && root.checkbox-column >= 0 ? Theme.primary.with-alpha(0.08)
@@ -1288,6 +1294,8 @@ export component LabelTplPage inherits Rectangle {
                                     read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     placeholder: LabelTplPageState.copy-mode ? "请输入新编码" : "";
                                     label: "编码";
+                                    error-text: LabelTplPageState.code-error;
+                                    error: LabelTplPageState.code-error != "";
                                     edited(text) => {
                                         LabelTplPageState.code-changed(text);
                                     }
@@ -1308,6 +1316,8 @@ export component LabelTplPage inherits Rectangle {
                                     text <=> LabelTplPageState.name;
                                     read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     label: "名称";
+                                    error-text: LabelTplPageState.name-error;
+                                    error: LabelTplPageState.name-error != "";
                                     edited(text) => {
                                         LabelTplPageState.name-changed(text);
                                     }
@@ -1333,6 +1343,8 @@ export component LabelTplPage inherits Rectangle {
                                     text <=> LabelTplPageState.priority;
                                     read-only: LabelTplPageState.view-mode || LabelTplPageState.busy;
                                     label: "优先级";
+                                    error-text: LabelTplPageState.priority-error;
+                                    error: LabelTplPageState.priority-error != "";
                                     edited(text) => {
                                         LabelTplPageState.priority-changed(text);
                                     }

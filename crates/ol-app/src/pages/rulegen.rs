@@ -4684,11 +4684,14 @@ pub fn render_message(
 
 /// 构造码轨歧义警示文本（命中数 >1 才显示）。
 ///
+/// 文案不带 `⚠` 前缀：Slint 侧用 Feather alert-triangle 图标呈现警示，
+/// 避免打包字体缺字回退。
+///
 /// 形参 `model`：工作台模型。
 fn qr_ambiguity_text(model: &WorkbenchModel) -> String {
     let hits = model.qr_master_rule_hit_count();
     if hits > 1 {
-        format!("⚠ 该规则会同时命中图中 {hits} 个码,识别顺序变化可能选错码,建议圈选一段独有内容")
+        format!("该规则会同时命中图中 {hits} 个码,识别顺序变化可能选错码,建议圈选一段独有内容")
     } else {
         String::new()
     }
@@ -6330,7 +6333,7 @@ mod tests {
         );
         assert_eq!(
             qr_ambiguity_text(&model),
-            "⚠ 该规则会同时命中图中 2 个码,识别顺序变化可能选错码,建议圈选一段独有内容"
+            "该规则会同时命中图中 2 个码,识别顺序变化可能选错码,建议圈选一段独有内容"
         );
         assert_eq!(qr_ambiguity_text(&WorkbenchModel::new()), "");
     }

@@ -99,6 +99,10 @@ export global Theme {
     // 表单行左侧标签固定宽度与列表工具栏搜索框宽度。
     in-out property <length> form-label-width: 130px;
     in-out property <length> toolbar-search-width: 220px;
+    // 侧栏固定宽度、主题弹窗基准宽度与主题卡片/色块的最小高度，随 UI 缩放由 Rust 折算。
+    in-out property <length> sidebar-width: 270px;
+    in-out property <length> theme-dialog-width: 520px;
+    in-out property <length> theme-tile-height: 88px;
 
     // 设计器纸张底色（源 paperFillColor 空/非法时回退白色）。
     in-out property <color> designer-paper-fill: #ffffff;

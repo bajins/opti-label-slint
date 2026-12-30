@@ -44,6 +44,7 @@ mod platform {
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     };
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -129,6 +130,16 @@ mod platform {
         let width = u32::try_from(monitor.right - monitor.left).ok()?;
         let height = u32::try_from(monitor.bottom - monitor.top).ok()?;
         Some((width, height))
+    }
+
+    /// 返回系统 DPI 缩放因子（96 DPI = 1.0）；查询失败回退 1.0。
+    ///
+    /// 源 JavaFX `Screen` 尺寸为逻辑像素，Rust 以物理像素计算 75%×80% 与 1024×680
+    /// 下限时需先除以此因子再乘回，避免高 DPI 下窗口过大。
+    pub fn primary_monitor_scale() -> f32 {
+        // SAFETY: GetDpiForSystem 无参数且无副作用，返回系统 DPI（失败时为 0）。
+        let dpi = unsafe { GetDpiForSystem() };
+        if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
 
     /// 查询主显示器的监视器范围与工作区范围。
@@ -454,6 +465,11 @@ mod platform {
         None
     }
 
+    /// 非 Windows 平台无系统 DPI 查询，按 100% 处理。
+    pub fn primary_monitor_scale() -> f32 {
+        1.0
+    }
+
     /// 非 Windows 平台的圆角为空操作。
     ///
     /// - `_hwnd`：窗口句柄（未使用）。
@@ -486,6 +502,7 @@ mod platform {
 }
 
 pub use platform::{
-    focus_window, install_window_behaviors, primary_monitor_size, primary_screen_size,
-    primary_work_area, set_always_on_top, start_drag, take_mouse_clicks, window_hwnd,
+    focus_window, install_window_behaviors, primary_monitor_scale, primary_monitor_size,
+    primary_screen_size, primary_work_area, set_always_on_top, start_drag, take_mouse_clicks,
+    window_hwnd,
 };

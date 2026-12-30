@@ -4,6 +4,8 @@
 // selected-index 并触发一次 selected；点击选项直接确认并触发一次，避免重复回调。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { ComboItem } from "types.slint";
 
 export component ComboBox inherits Rectangle {
@@ -131,12 +133,12 @@ export component ComboBox inherits Rectangle {
             accessible-role: none;
         }
 
-        Text {
-            text: popup.is-open ? "▴" : "▾";
-            color: Theme.muted;
-            font-size: Theme.font-size-sm;
-            vertical-alignment: center;
-            accessible-role: none;
+        // 下拉箭头：Feather chevron-down，展开时旋转 180° 作为向上箭头。
+        FeatherIcon {
+            glyph: FeatherIcons.chevron_down;
+            icon-size: Theme.icon-size-sm;
+            icon-color: Theme.muted;
+            transform-rotation: popup.is-open ? 180deg : 0deg;
         }
     }
 
