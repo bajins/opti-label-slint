@@ -1,7 +1,9 @@
 // 系统配置页：五张配置卡片（文件夹监控 / OCR 引擎 / 二维码识别 / 默认打印配置 / 窗口关闭行为）。
 // 页面状态与回调由 Rust 侧 SystemConfigPage 驱动：SystemConfigState 承载输入值、下拉项、
-// 选中下标与全部操作回调；页面只负责渲染、焦点与转发回调。
+// 选中下标、加载错误与全部操作回调；页面只负责渲染、焦点与转发回调。
+// 受限页容器（50px 内边距 + 800px 居中）、卡片阴影与 17.5px 标题对齐源页面；
 // 卡片 1 不设保存按钮（失焦/浏览/勾选即自动保存），其余卡片各自提供「保存」按钮。
+// 首次加载失败时在卡片上方显示页内错误条与「重试」，不替换已渲染的卡片。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
@@ -9,6 +11,9 @@ import { Card } from "../widgets/card.slint";
 import { Input } from "../widgets/input.slint";
 import { CheckBox } from "../widgets/checkbox.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
+import { PageContainer } from "../widgets/page_container.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { ComboItem } from "../widgets/types.slint";
 
 // 系统配置页全局状态：由 Rust 填充并响应回调。
@@ -46,6 +51,8 @@ export global SystemConfigState {
     in-out property <string> close-action-help: "点击标题栏 ✕ 时应用的默认行为，改变后下次点 ✕ 即按新默认执行。";
     // 配置快照是否已成功加载；加载前禁用全部编辑与保存，避免晚到快照覆盖用户输入。
     in-out property <bool> config-ready: false;
+    // 配置快照加载失败文案；非空时页面顶部显示错误条与「重试」。
+    in-out property <string> load-error;
 
     // 卡片 1：监控目录输入变化。
     callback watch-dir-changed(string);
@@ -73,68 +80,139 @@ export global SystemConfigState {
     callback default-print-save();
     // 卡片 5：保存窗口关闭行为。
     callback close-action-save();
+    // 加载失败后重新读取配置快照。
+    callback retry-load();
 }
 
-// 表单行标签：固定宽度弱化文本，使卡片内各行控件左缘对齐。
+// 表单行标签：固定宽度弱化小号文本，使卡片内各行控件左缘对齐。
 component FieldLabel inherits Text {
-    width: 130px;
+    width: Theme.form-label-width;
     color: Theme.muted;
-    font-size: Theme.font-size-md;
+    font-size: Theme.font-small;
     vertical-alignment: center;
     accessible-role: none;
 }
 
-// 标签旁「?」帮助图标：悬停显示说明文案。
+// 标签旁「?」帮助入口：Feather help-circle 图标，点击/Enter/Space 打开 Popover，
+// 外部点击或 Esc 关闭；关闭后焦点归还图标。帮助文本自动换行，内容超高时滚动。
 component HelpIcon inherits Rectangle {
+    // 弹层展示的帮助文案。
     in property <string> help-text;
+    // 无障碍名称。
+    in property <string> label: "帮助";
 
-    width: 18px;
-    height: 18px;
-    accessible-role: text;
-    accessible-label: root.help-text;
+    // PopupWindow 的实际显示状态镜像。
+    property <bool> popup-open: help-popup.is-open;
 
-    Rectangle {
+    width: Theme.control-height-sm;
+    height: Theme.control-height-sm;
+
+    icon := IconButton {
         width: parent.width;
         height: parent.height;
-        border-radius: Theme.radius-md;
-        background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.border;
-
-        Text {
-            text: "?";
-            color: Theme.muted;
-            font-size: Theme.font-size-sm;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
+        glyph: FeatherIcons.help_circle;
+        label: root.label;
+        size: 0;
+        clicked => {
+            if help-popup.is-open {
+                help-popup.close();
+            } else {
+                help-popup.show();
+            }
         }
     }
 
-    // 悬停提示：Slint 内置 Tooltip（默认 500ms 延迟），自绘背景引用主题令牌。
-    if root.help-text != "" : Tooltip {
+    // 外部点击/Esc 关闭后把焦点归还问号图标，键盘用户不丢失位置。
+    changed popup-open => {
+        if !root.popup-open {
+            icon.take-focus();
+        }
+    }
+
+    help-popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: 360px;
+        height: Math.min(help-text.preferred-height + Theme.spacing-24, 240px);
+        close-policy: close-on-click-outside;
+        forward-focus: help-scope;
+
         Rectangle {
-            width: 280px;
-            height: help-tip-layout.preferred-height + 12px;
-            background: Theme.surface;
+            width: 100%;
+            height: 100%;
+            background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
             border-radius: Theme.radius-md;
+            drop-shadow-blur: Theme.shadow-blur-2;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
-            help-tip-layout := VerticalLayout {
-                x: 6px;
-                y: 6px;
-                width: parent.width - 12px;
-                height: parent.height - 12px;
+            help-scope := FocusScope {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
 
-                Text {
-                    text: root.help-text;
-                    color: Theme.text;
-                    font-size: Theme.font-size-sm;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        help-popup.close();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                help-flick := Flickable {
+                    x: Theme.spacing-12;
+                    y: Theme.spacing-12;
+                    width: parent.width - Theme.spacing-24;
+                    height: parent.height - Theme.spacing-24;
+                    interactive: true;
+                    content-width: self.width;
+                    content-height: help-text.preferred-height;
+
+                    help-text := Text {
+                        width: parent.width;
+                        text: root.help-text;
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
                 }
             }
+        }
+    }
+}
+
+// 「标签 + 帮助图标」单元格：保持 130px 定宽，帮助图标紧随标签文本，
+// 使带帮助的字段行与普通字段行的控件左缘一致。
+component FieldLabelWithHelp inherits Rectangle {
+    // 标签文案。
+    in property <string> text;
+    // 帮助弹层文案。
+    in property <string> help-text;
+
+    width: Theme.form-label-width;
+    background: transparent;
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: Theme.spacing-4;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.text;
+            color: Theme.muted;
+            font-size: Theme.font-small;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        HelpIcon {
+            help-text: root.help-text;
+            label: "帮助：" + root.text;
         }
     }
 }
@@ -144,421 +222,463 @@ export component SystemConfigPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    // 配置卡片整体纵向滚动，避免小窗口或高缩放下卡片被截断。
-    flick := Flickable {
-        x: 0;
-        y: 0;
+    // 受限页容器：四周 50px，内容最大 800px 水平居中（与源系统配置页一致）。
+    PageContainer {
         width: 100%;
         height: 100%;
-        interactive: true;
-        content-width: self.width;
-        content-height: cards.preferred-height + 32px;
+        full-size: false;
 
-        cards := VerticalLayout {
-            x: 16px;
-            y: 16px;
-            width: flick.width - 32px;
-            spacing: Theme.spacing-12;
+        // 配置卡片整体纵向滚动，避免小窗口或高缩放下卡片被截断。
+        flick := Flickable {
+            width: 100%;
+            height: 100%;
+            interactive: true;
+            content-width: self.width;
+            content-height: cards.preferred-height;
 
-            // ---------- 卡片 1：文件夹监控（无保存按钮，失焦/浏览/勾选即保存） ----------
-            Card {
-                height: watch-card-layout.preferred-height + 40px;
+            cards := VerticalLayout {
+                width: 100%;
+                spacing: Theme.spacing-20;
 
-                watch-card-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
+                // 加载失败：页内错误条 + 「重试」；卡片保持渲染，重试成功后自动恢复。
+                if SystemConfigState.load-error != "" : Rectangle {
+                    height: error-layout.preferred-height + Theme.spacing-24;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    border-radius: Theme.radius-card;
 
-                    Text {
-                        text: "文件夹监控";
-                        color: Theme.text;
-                        font-size: Theme.font-size-md;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        height: 32px;
+                    error-layout := HorizontalLayout {
+                        x: Theme.spacing-12;
+                        y: Theme.spacing-12;
+                        width: parent.width - Theme.spacing-24;
+                        height: parent.height - Theme.spacing-24;
                         spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
-                        FieldLabel {
-                            text: "监控目录";
-                        }
-
-                        Input {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            text <=> SystemConfigState.watch-dir;
-                            placeholder: "输入或浏览选择监控的文件夹路径（含所有子文件夹）";
-                            label: "监控目录";
-                            edited(text) => {
-                                SystemConfigState.watch-dir-changed(text);
-                            }
-                            blurred => {
-                                SystemConfigState.watch-dir-blur();
-                            }
-                        }
-
-                        Button {
-                            text: "浏览";
-                            variant: 2;
-                            enabled: SystemConfigState.config-ready;
-                            clicked => {
-                                SystemConfigState.watch-browse();
-                            }
-                        }
-                    }
-
-                    CheckBox {
-                        checked <=> SystemConfigState.archive-enabled;
-                        enabled: SystemConfigState.config-ready;
-                        text: "识别后归档到子目录(归档后源文件移走,避免重复扫描)";
-                        toggled(checked) => {
-                            SystemConfigState.archive-toggled(checked);
-                        }
-                    }
-
-                    // 归档目录行：未勾选归档时整行禁用。
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: Theme.spacing-8;
-                        cross-axis-alignment: center;
-
-                        FieldLabel {
-                            text: "归档目录";
-                            opacity: SystemConfigState.archive-enabled ? 1 : 0.55;
-                        }
-
-                        Input {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
-                            text <=> SystemConfigState.archive-dir;
-                            placeholder: "归档目录，默认为监控目录下的 ocred_images";
-                            label: "归档目录";
-                            blurred => {
-                                SystemConfigState.archive-dir-blur();
-                            }
-                        }
-
-                        Button {
-                            text: "浏览";
-                            variant: 2;
-                            enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
-                            clicked => {
-                                SystemConfigState.archive-browse();
-                            }
-                        }
-                    }
-
-                    // 监控状态行：状态灯 + 状态文字 + 启停按钮。
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: Theme.spacing-8;
-                        cross-axis-alignment: center;
-
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: Theme.radius-md;
-                            background: SystemConfigState.watching ? Theme.success : Theme.muted;
-                            accessible-role: none;
+                        FeatherIcon {
+                            glyph: FeatherIcons.alert_triangle;
+                            icon-size: Theme.icon-size;
+                            icon-color: Theme.danger-fg;
                         }
 
                         Text {
-                            text: SystemConfigState.watching ? "监控运行中" : "监控已停止";
-                            color: Theme.muted;
+                            text: "配置加载失败：" + SystemConfigState.load-error;
+                            color: Theme.danger-fg;
                             font-size: Theme.font-size-sm;
                             vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
                             accessible-role: text;
                         }
 
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            background: transparent;
-                            accessible-role: none;
-                        }
-
                         Button {
-                            text: SystemConfigState.watching ? "停止监控" : "启动监控";
-                            variant: SystemConfigState.watching ? 3 : 0;
+                            text: "重试";
+                            icon-glyph: FeatherIcons.refresh_cw;
                             small: true;
-                            enabled: SystemConfigState.config-ready;
                             clicked => {
-                                SystemConfigState.watch-toggle();
+                                SystemConfigState.retry-load();
                             }
                         }
                     }
                 }
-            }
 
-            // ---------- 卡片 2：OCR 引擎（引擎与档位联动 + 保存） ----------
-            Card {
-                height: engine-card-layout.preferred-height + 40px;
+                // ---------- 卡片 1：文件夹监控（无保存按钮，失焦/浏览/勾选即保存） ----------
+                Card {
+                    height: watch-card-layout.preferred-height + 40px;
 
-                engine-card-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
-
-                    Text {
-                        text: "OCR 引擎";
-                        color: Theme.text;
-                        font-size: Theme.font-size-md;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        height: 32px;
+                    watch-card-layout := VerticalLayout {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        height: parent.height - 40px;
                         spacing: Theme.spacing-12;
-                        cross-axis-alignment: center;
 
-                        FieldLabel {
-                            text: "识别引擎";
+                        Text {
+                            text: "文件夹监控";
+                            color: Theme.text;
+                            font-size: Theme.font-title-4;
                         }
 
-                        ComboBox {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            items: SystemConfigState.engine-items;
-                            selected-index <=> SystemConfigState.engine-index;
-                            placeholder: "请选择识别引擎";
-                            label: "识别引擎";
-                            selected(index) => {
-                                SystemConfigState.engine-changed(index);
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
+
+                            FieldLabel {
+                                text: "监控目录";
+                            }
+
+                            Input {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                text <=> SystemConfigState.watch-dir;
+                                placeholder: "输入或浏览选择监控的文件夹路径（含所有子文件夹）";
+                                label: "监控目录";
+                                edited(text) => {
+                                    SystemConfigState.watch-dir-changed(text);
+                                }
+                                blurred => {
+                                    SystemConfigState.watch-dir-blur();
+                                }
+                            }
+
+                            Button {
+                                text: "浏览";
+                                variant: 2;
+                                icon-glyph: FeatherIcons.folder;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.watch-browse();
+                                }
                             }
                         }
 
-                        FieldLabel {
-                            text: "模型档位";
-                        }
-
-                        ComboBox {
-                            horizontal-stretch: 1;
+                        CheckBox {
+                            checked <=> SystemConfigState.archive-enabled;
                             enabled: SystemConfigState.config-ready;
-                            items: SystemConfigState.tier-items;
-                            selected-index <=> SystemConfigState.tier-index;
-                            placeholder: "请选择模型档位";
-                            label: "模型档位";
-                            selected(index) => {
-                                SystemConfigState.tier-changed(index);
+                            text: "识别后归档到子目录(归档后源文件移走,避免重复扫描)";
+                            toggled(checked) => {
+                                SystemConfigState.archive-toggled(checked);
                             }
                         }
-                    }
 
-                    HorizontalLayout {
-                        alignment: end;
+                        // 归档目录行：未勾选归档时整行禁用。
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
 
-                        Button {
-                            text: "保存";
-                            small: true;
-                            enabled: SystemConfigState.config-ready;
-                            clicked => {
-                                SystemConfigState.engine-save();
+                            FieldLabel {
+                                text: "归档目录";
+                                opacity: SystemConfigState.archive-enabled ? 1 : 0.55;
+                            }
+
+                            Input {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
+                                text <=> SystemConfigState.archive-dir;
+                                placeholder: "归档目录，默认为监控目录下的 ocred_images";
+                                label: "归档目录";
+                                blurred => {
+                                    SystemConfigState.archive-dir-blur();
+                                }
+                            }
+
+                            Button {
+                                text: "浏览";
+                                variant: 2;
+                                icon-glyph: FeatherIcons.folder;
+                                enabled: SystemConfigState.config-ready && SystemConfigState.archive-enabled;
+                                clicked => {
+                                    SystemConfigState.archive-browse();
+                                }
+                            }
+                        }
+
+                        // 监控状态行：状态灯 + 状态文字 + 启停按钮。
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: Theme.radius-md;
+                                background: SystemConfigState.watching ? Theme.success : Theme.muted;
+                                accessible-role: none;
+                            }
+
+                            Text {
+                                text: SystemConfigState.watching ? "监控运行中" : "监控已停止";
+                                color: Theme.muted;
+                                font-size: Theme.font-size-sm;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: transparent;
+                                accessible-role: none;
+                            }
+
+                            Button {
+                                text: SystemConfigState.watching ? "停止监控" : "启动监控";
+                                icon-glyph: SystemConfigState.watching ? FeatherIcons.square : FeatherIcons.play;
+                                variant: SystemConfigState.watching ? 3 : 0;
+                                small: true;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.watch-toggle();
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // ---------- 卡片 3：二维码识别（净化码内容 + 帮助 + 保存） ----------
-            Card {
-                height: reader-card-layout.preferred-height + 40px;
+                // ---------- 卡片 2：OCR 引擎（引擎与档位联动 + 保存） ----------
+                Card {
+                    height: engine-card-layout.preferred-height + 40px;
 
-                reader-card-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
-
-                    Text {
-                        text: "二维码识别";
-                        color: Theme.text;
-                        font-size: Theme.font-size-md;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: Theme.spacing-8;
-                        cross-axis-alignment: center;
-
-                        FieldLabel {
-                            text: "净化码内容";
-                        }
-
-                        HelpIcon {
-                            help-text: SystemConfigState.qr-sanitize-help;
-                        }
-
-                        ComboBox {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            items: [
-                                { value: "true", label: "已启用" },
-                                { value: "false", label: "已禁用" }
-                            ];
-                            selected-index <=> SystemConfigState.qr-sanitize-index;
-                            placeholder: "请选择";
-                            label: "净化码内容";
-                        }
-
-                        // 占位撑开右半区，使单列下拉与双列行单列控件等宽。
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            background: transparent;
-                            accessible-role: none;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        alignment: end;
-
-                        Button {
-                            text: "保存";
-                            small: true;
-                            enabled: SystemConfigState.config-ready;
-                            clicked => {
-                                SystemConfigState.qr-save();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---------- 卡片 4：默认打印配置（默认打印机 + 默认打印模板 + 保存） ----------
-            Card {
-                height: print-card-layout.preferred-height + 40px;
-
-                print-card-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
-
-                    Text {
-                        text: "默认打印配置";
-                        color: Theme.text;
-                        font-size: Theme.font-size-md;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        height: 32px;
+                    engine-card-layout := VerticalLayout {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        height: parent.height - 40px;
                         spacing: Theme.spacing-12;
-                        cross-axis-alignment: center;
 
-                        FieldLabel {
-                            text: "默认打印机";
+                        Text {
+                            text: "OCR 引擎";
+                            color: Theme.text;
+                            font-size: Theme.font-title-4;
                         }
 
-                        ComboBox {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            items: SystemConfigState.printer-items;
-                            selected-index <=> SystemConfigState.printer-index;
-                            placeholder: "请选择默认打印机";
-                            label: "默认打印机";
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-12;
+                            cross-axis-alignment: center;
+
+                            FieldLabel {
+                                text: "识别引擎";
+                            }
+
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: SystemConfigState.engine-items;
+                                selected-index <=> SystemConfigState.engine-index;
+                                placeholder: "请选择识别引擎";
+                                label: "识别引擎";
+                                selected(index) => {
+                                    SystemConfigState.engine-changed(index);
+                                }
+                            }
+
+                            FieldLabel {
+                                text: "模型档位";
+                            }
+
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: SystemConfigState.tier-items;
+                                selected-index <=> SystemConfigState.tier-index;
+                                placeholder: "请选择模型档位";
+                                label: "模型档位";
+                                selected(index) => {
+                                    SystemConfigState.tier-changed(index);
+                                }
+                            }
                         }
 
-                        FieldLabel {
-                            text: "默认打印模板";
-                        }
+                        HorizontalLayout {
+                            alignment: end;
 
-                        ComboBox {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            items: SystemConfigState.template-items;
-                            selected-index <=> SystemConfigState.template-index;
-                            placeholder: "请选择默认打印模板";
-                            label: "默认打印模板";
-                        }
-                    }
-
-                    HorizontalLayout {
-                        alignment: end;
-
-                        Button {
-                            text: "保存";
-                            small: true;
-                            enabled: SystemConfigState.config-ready;
-                            clicked => {
-                                SystemConfigState.default-print-save();
+                            Button {
+                                text: "保存";
+                                icon-glyph: FeatherIcons.save;
+                                small: true;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.engine-save();
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // ---------- 卡片 5：窗口关闭行为（未配置 prompt 非可选项 + 帮助 + 保存） ----------
-            Card {
-                height: close-card-layout.preferred-height + 40px;
+                // ---------- 卡片 3：二维码识别（净化码内容 + 帮助 + 保存） ----------
+                Card {
+                    height: reader-card-layout.preferred-height + 40px;
 
-                close-card-layout := VerticalLayout {
-                    x: 20px;
-                    y: 20px;
-                    width: parent.width - 40px;
-                    height: parent.height - 40px;
-                    spacing: Theme.spacing-12;
+                    reader-card-layout := VerticalLayout {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        height: parent.height - 40px;
+                        spacing: Theme.spacing-12;
 
-                    Text {
-                        text: "窗口关闭行为";
-                        color: Theme.text;
-                        font-size: Theme.font-size-md;
-                        font-weight: 600;
-                    }
-
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: Theme.spacing-8;
-                        cross-axis-alignment: center;
-
-                        FieldLabel {
-                            text: "关闭行为";
+                        Text {
+                            text: "二维码识别";
+                            color: Theme.text;
+                            font-size: Theme.font-title-4;
                         }
 
-                        HelpIcon {
-                            help-text: SystemConfigState.close-action-help;
-                        }
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
 
-                        // 下拉仅含两个可选项；未配置时选中下标为 -1，由 placeholder 显示 prompt。
-                        ComboBox {
-                            horizontal-stretch: 1;
-                            enabled: SystemConfigState.config-ready;
-                            items: [
-                                { value: "HIDE_TO_TRAY", label: "最小化到托盘" },
-                                { value: "EXIT", label: "退出程序" }
-                            ];
-                            selected-index <=> SystemConfigState.close-action-combo-index;
-                            placeholder: SystemConfigState.close-action-prompt;
-                            label: "关闭行为";
-                            selected(index) => {
-                                SystemConfigState.close-action-index = index + 1;
+                            FieldLabelWithHelp {
+                                text: "净化码内容";
+                                help-text: SystemConfigState.qr-sanitize-help;
+                            }
+
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: [
+                                    { value: "true", label: "已启用" },
+                                    { value: "false", label: "已禁用" }
+                                ];
+                                selected-index <=> SystemConfigState.qr-sanitize-index;
+                                placeholder: "请选择";
+                                label: "净化码内容";
+                            }
+
+                            // 占位撑开右半区，使单列下拉与双列行单列控件等宽。
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: transparent;
+                                accessible-role: none;
                             }
                         }
 
-                        // 占位撑开右半区，使单列下拉与双列行单列控件等宽。
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            background: transparent;
-                            accessible-role: none;
+                        HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: "保存";
+                                icon-glyph: FeatherIcons.save;
+                                small: true;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.qr-save();
+                                }
+                            }
                         }
                     }
+                }
 
-                    HorizontalLayout {
-                        alignment: end;
+                // ---------- 卡片 4：默认打印配置（默认打印机 + 默认打印模板 + 保存） ----------
+                Card {
+                    height: print-card-layout.preferred-height + 40px;
 
-                        Button {
-                            text: "保存";
-                            small: true;
-                            enabled: SystemConfigState.config-ready;
-                            clicked => {
-                                SystemConfigState.close-action-save();
+                    print-card-layout := VerticalLayout {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        height: parent.height - 40px;
+                        spacing: Theme.spacing-12;
+
+                        Text {
+                            text: "默认打印配置";
+                            color: Theme.text;
+                            font-size: Theme.font-title-4;
+                        }
+
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-12;
+                            cross-axis-alignment: center;
+
+                            FieldLabel {
+                                text: "默认打印机";
+                            }
+
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: SystemConfigState.printer-items;
+                                selected-index <=> SystemConfigState.printer-index;
+                                placeholder: "请选择默认打印机";
+                                label: "默认打印机";
+                            }
+
+                            FieldLabel {
+                                text: "默认打印模板";
+                            }
+
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: SystemConfigState.template-items;
+                                selected-index <=> SystemConfigState.template-index;
+                                placeholder: "请选择默认打印模板";
+                                label: "默认打印模板";
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: "保存";
+                                icon-glyph: FeatherIcons.save;
+                                small: true;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.default-print-save();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---------- 卡片 5：窗口关闭行为（未配置 prompt 非可选项 + 帮助 + 保存） ----------
+                Card {
+                    height: close-card-layout.preferred-height + 40px;
+
+                    close-card-layout := VerticalLayout {
+                        x: 20px;
+                        y: 20px;
+                        width: parent.width - 40px;
+                        height: parent.height - 40px;
+                        spacing: Theme.spacing-12;
+
+                        Text {
+                            text: "窗口关闭行为";
+                            color: Theme.text;
+                            font-size: Theme.font-title-4;
+                        }
+
+                        HorizontalLayout {
+                            height: Theme.control-height;
+                            spacing: Theme.spacing-8;
+                            cross-axis-alignment: center;
+
+                            FieldLabelWithHelp {
+                                text: "关闭行为";
+                                help-text: SystemConfigState.close-action-help;
+                            }
+
+                            // 下拉仅含两个可选项；未配置时选中下标为 -1，由 placeholder 显示 prompt。
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                enabled: SystemConfigState.config-ready;
+                                items: [
+                                    { value: "HIDE_TO_TRAY", label: "最小化到托盘" },
+                                    { value: "EXIT", label: "退出程序" }
+                                ];
+                                selected-index <=> SystemConfigState.close-action-combo-index;
+                                placeholder: SystemConfigState.close-action-prompt;
+                                label: "关闭行为";
+                                selected(index) => {
+                                    SystemConfigState.close-action-index = index + 1;
+                                }
+                            }
+
+                            // 占位撑开右半区，使单列下拉与双列行单列控件等宽。
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: transparent;
+                                accessible-role: none;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: end;
+
+                            Button {
+                                text: "保存";
+                                icon-glyph: FeatherIcons.save;
+                                small: true;
+                                enabled: SystemConfigState.config-ready;
+                                clicked => {
+                                    SystemConfigState.close-action-save();
+                                }
                             }
                         }
                     }

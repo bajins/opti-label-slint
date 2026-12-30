@@ -6,7 +6,7 @@
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
-import { IconButton } from "../widgets/icon.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
 import { FeatherIcons } from "../icons/feather.slint";
 import { DialogState } from "../widgets/dialog_host.slint";
 
@@ -154,7 +154,11 @@ export component MessageDialog inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: root.danger ? Theme.danger : Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            // 弹窗三级阴影：12px 模糊 + 2px 偏移。
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             card-layout := VerticalLayout {
                 x: 20px;
@@ -163,9 +167,21 @@ export component MessageDialog inherits Rectangle {
                 height: parent.height - 40px;
                 spacing: Theme.spacing-10;
 
-                // 标题行：右侧为右上角关闭图标预留宽度，标题超长时换行。
+                // 标题行：语义类型图标 + 标题；右侧为右上角关闭图标预留宽度。
                 HorizontalLayout {
-                    spacing: Theme.spacing-0;
+                    spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
+
+                    // 类型图标：错误 alert-octagon、警告/危险 alert-triangle、确认 help-circle。
+                    FeatherIcon {
+                        glyph: DialogState.message.variant == 0
+                            ? FeatherIcons.alert_octagon
+                            : (DialogState.message.variant == 2 ? FeatherIcons.help_circle : FeatherIcons.alert_triangle);
+                        icon-size: Theme.icon-size;
+                        icon-color: root.danger || DialogState.message.variant == 0
+                            ? Theme.danger-fg
+                            : (DialogState.message.variant == 1 ? Theme.warning-fg : Theme.accent-fg);
+                    }
 
                     Text {
                         text: DialogState.message.title;
@@ -216,12 +232,10 @@ export component MessageDialog inherits Rectangle {
                         spacing: Theme.spacing-6;
                         cross-axis-alignment: center;
 
-                        Text {
-                            text: "⚠";
-                            color: Theme.danger-fg;
-                            font-size: Theme.font-size-md;
-                            vertical-alignment: center;
-                            accessible-role: none;
+                        FeatherIcon {
+                            glyph: FeatherIcons.alert_triangle;
+                            icon-size: Theme.icon-size-sm;
+                            icon-color: Theme.danger-fg;
                         }
 
                         Text {
@@ -263,9 +277,9 @@ export component MessageDialog inherits Rectangle {
                 }
 
                 // 底部按钮行：左侧详情折叠按钮、中间弹性空白、右侧主按钮与取消按钮。
-                // 使用 start 对齐配合 stretch 空白，避免 end 对齐压缩弹性空白导致详情按钮贴向右侧。
+                // 主轴向不设 alignment（alignment 会让布局按首选宽排布），由弹性空白吸收
+                // 剩余宽度，保证按钮组固定在右侧（R13 同类 stretch 失效修复）。
                 HorizontalLayout {
-                    alignment: start;
                     spacing: root.has-cancel ? Theme.spacing-8 : Theme.spacing-0;
                     cross-axis-alignment: center;
 

@@ -463,13 +463,71 @@ fn can_start_snapshot_load(snapshot_loaded: bool, load_in_flight: bool) -> bool 
     !snapshot_loaded && !load_in_flight
 }
 
+/// 系统配置快照的加载状态：页面据此决定卡片可编辑性与页内错误条。
+///
+/// 加载失败不替换页面内容，失败文案经 [`SystemConfigLoadState::error_text`] 暴露给
+/// 页面「加载失败 + 重试」区域；重试清除错误并回到加载中，成功后回到已加载。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemConfigLoadState {
+    /// 尚未成功加载（初始或重试请求已发出）。
+    Loading,
+    /// 快照已成功加载并应用。
+    Loaded,
+    /// 最近一次加载失败，携带页内错误文案。
+    Failed(String),
+}
+
+impl SystemConfigLoadState {
+    /// 创建初始「加载中」状态。
+    pub fn new() -> Self {
+        Self::Loading
+    }
+
+    /// 是否已有可用快照；仅已加载状态允许编辑与保存。
+    pub fn is_loaded(&self) -> bool {
+        matches!(self, Self::Loaded)
+    }
+
+    /// 返回页内错误文案；加载中与已加载状态返回 `None`。
+    pub fn error_text(&self) -> Option<&str> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::Loading | Self::Loaded => None,
+        }
+    }
+
+    /// 记录加载失败并保存页内错误文案。
+    ///
+    /// 形参 `error`：可直接展示给用户的错误文案。
+    pub fn mark_failed(&mut self, error: impl Into<String>) {
+        *self = Self::Failed(error.into());
+    }
+
+    /// 标记快照加载成功。
+    pub fn mark_loaded(&mut self) {
+        *self = Self::Loaded;
+    }
+
+    /// 开始一次重试：清除错误文案并回到加载中。
+    pub fn begin_retry(&mut self) {
+        *self = Self::Loading;
+    }
+}
+
+impl Default for SystemConfigLoadState {
+    /// 默认从「加载中」开始。
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 系统配置页控制器：持有卡片 1 的最近监控目录、监控状态与串行操作门，
 /// 以及各卡片后台加载的候选列表与进程级请求令牌。
 pub struct SystemConfigPage {
     /// 启动流控制器弱引用，避免与控制器形成引用环。
     controller: Weak<StartupController>,
-    /// 是否已成功加载并应用首次配置快照（加载失败保持 `false`）。
-    snapshot_loaded: Cell<bool>,
+    /// 配置快照加载状态（加载中/已就绪/失败可重试）。
+    load_state: RefCell<SystemConfigLoadState>,
     /// 是否已有在途配置快照加载任务（避免重复提交，并在失败后恢复可重试）。
     load_in_flight: Cell<bool>,
     /// 配置快照加载请求令牌。
@@ -511,7 +569,50 @@ pub struct SystemConfigPage {
 impl SystemConfigPage {
     /// 判断配置快照是否已成功加载；未就绪时禁止编辑与保存，避免误写或晚到快照覆盖。
     fn is_snapshot_ready(&self) -> bool {
-        self.snapshot_loaded.get()
+        self.load_state.borrow().is_loaded()
+    }
+
+    /// 记录快照加载失败：更新页面状态并写入页内错误条。
+    ///
+    /// 形参 `window`：主窗口实例；
+    /// 形参 `error`：可直接展示给用户的错误文案。
+    fn fail_load(&self, window: &AppWindow, error: String) {
+        self.load_state.borrow_mut().mark_failed(error);
+        // 页内错误条直接读取状态中的失败文案，保证状态与界面一致。
+        let message = self
+            .load_state
+            .borrow()
+            .error_text()
+            .unwrap_or_default()
+            .to_owned();
+        let global = window.global::<SystemConfigState>();
+        global.set_config_ready(false);
+        global.set_load_error(message.into());
+    }
+
+    /// 启动一次配置快照加载：清空旧错误、锁定编辑并在后台读取快照。
+    ///
+    /// 形参 `controller`：启动流控制器；
+    /// 形参 `window`：主窗口实例。
+    fn begin_load(&self, controller: &Rc<StartupController>, window: &AppWindow) {
+        let global = window.global::<SystemConfigState>();
+        // 每次加载期间锁住全部编辑与保存，避免晚到快照覆盖用户输入。
+        global.set_config_ready(false);
+        self.load_state.borrow_mut().begin_retry();
+        global.set_load_error("".into());
+        let Some(service) = controller.context.system_config.get().cloned() else {
+            self.fail_load(window, CONFIG_SERVICES_NOT_READY.to_owned());
+            return;
+        };
+        let pool = controller.context.db_pool.get().cloned();
+        let lister = Arc::clone(&controller.context.printer_lister);
+        let token = next_request_token();
+        self.load_token.set(token);
+        self.load_in_flight.set(true);
+        controller.spawn_task(
+            move || load_snapshot(&service, pool.as_ref(), lister.as_ref()),
+            move |controller, result| deliver_snapshot(controller, token, result),
+        );
     }
 
     /// 尝试占用卡片 1 操作门；空闲时返回 `true` 并置忙。
@@ -535,23 +636,10 @@ impl PageController for SystemConfigPage {
             return;
         };
         refresh_watching(&controller, &window, self);
-        if !can_start_snapshot_load(self.snapshot_loaded.get(), self.load_in_flight.get()) {
+        if !can_start_snapshot_load(self.is_snapshot_ready(), self.load_in_flight.get()) {
             return;
         }
-        // 每次加载期间锁住全部编辑与保存，避免晚到快照覆盖用户输入。
-        window.global::<SystemConfigState>().set_config_ready(false);
-        let Some(service) = system_config_service(&controller) else {
-            return;
-        };
-        let pool = controller.context.db_pool.get().cloned();
-        let lister = Arc::clone(&controller.context.printer_lister);
-        let token = next_request_token();
-        self.load_token.set(token);
-        self.load_in_flight.set(true);
-        controller.spawn_task(
-            move || load_snapshot(&service, pool.as_ref(), lister.as_ref()),
-            move |controller, result| deliver_snapshot(controller, token, result),
-        );
+        self.begin_load(&controller, &window);
     }
 
     /// 以 `&dyn Any` 暴露自身，供当前页下转型访问。
@@ -653,7 +741,7 @@ enum WatchToggleOutcome {
 pub fn create(controller: &Rc<StartupController>) -> Rc<SystemConfigPage> {
     Rc::new(SystemConfigPage {
         controller: Rc::downgrade(controller),
-        snapshot_loaded: Cell::new(false),
+        load_state: RefCell::new(SystemConfigLoadState::new()),
         load_in_flight: Cell::new(false),
         load_token: Cell::new(0),
         watch_gate: RefCell::new(OperationGate::new()),
@@ -736,6 +824,10 @@ pub fn bind(controller: &Rc<StartupController>) {
         let controller = Rc::clone(controller);
         global.on_close_action_save(move || close_action_save(&controller));
     }
+    {
+        let controller = Rc::clone(controller);
+        global.on_retry_load(move || retry_snapshot_load(&controller));
+    }
 }
 
 /// 重置系统配置页全局状态，供会话结束/切换时清理旧会话数据。
@@ -761,7 +853,27 @@ pub fn reset_page_globals(window: &AppWindow) {
     global.set_close_action_prompt(CLOSE_ACTION_PROMPT.into());
     global.set_qr_sanitize_help(QR_SANITIZE_HELP.into());
     global.set_close_action_help(CLOSE_ACTION_HELP.into());
+    global.set_load_error("".into());
     global.set_config_ready(false);
+}
+
+/// 处理页内「重试」：清除错误文案并复用首次加载流程重新读取配置快照。
+///
+/// 形参 `controller`：启动流控制器。
+fn retry_snapshot_load(controller: &Rc<StartupController>) {
+    let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        // 已有在途加载时忽略重复点击，避免重复提交。
+        if page.load_in_flight.get() {
+            return;
+        }
+        page.load_state.borrow_mut().begin_retry();
+        if let Some(window) = controller.window.upgrade() {
+            window
+                .global::<SystemConfigState>()
+                .set_load_error("".into());
+        }
+        page.activate();
+    });
 }
 
 /// 取得系统配置服务；服务尚未就绪时提示错误并返回 `None`。
@@ -1052,11 +1164,16 @@ fn deliver_snapshot(
         };
         match result {
             Ok(snapshot) => {
-                // 仅在成功应用快照后才视为就绪；失败时保持未就绪，等待再次激活重试。
-                page.snapshot_loaded.set(true);
+                page.load_state.borrow_mut().mark_loaded();
                 apply_snapshot(controller, &window, page, snapshot);
             }
-            Err(error) => notify_service_error(controller, "加载系统配置", &error),
+            Err(error) => {
+                // 页内错误条 + 重试取代整页锁死；内部故障额外记录告警日志。
+                if matches!(error, AppError::Internal(_)) {
+                    warn!("加载系统配置失败：{error}");
+                }
+                page.fail_load(&window, error.to_string());
+            }
         }
     });
 }
@@ -1127,6 +1244,7 @@ fn apply_snapshot(
     global.set_close_action_index(close_index);
     global.set_close_action_combo_index(close_index - 1);
     global.set_close_action_prompt(CLOSE_ACTION_PROMPT.into());
+    global.set_load_error("".into());
     global.set_config_ready(true);
 }
 
@@ -2210,7 +2328,7 @@ mod tests {
     fn test_page() -> SystemConfigPage {
         SystemConfigPage {
             controller: Weak::new(),
-            snapshot_loaded: Cell::new(false),
+            load_state: RefCell::new(SystemConfigLoadState::new()),
             load_in_flight: Cell::new(false),
             load_token: Cell::new(0),
             watch_gate: RefCell::new(OperationGate::new()),
@@ -2646,8 +2764,24 @@ mod tests {
         assert!(!can_start_snapshot_load(true, false));
         let page = test_page();
         assert!(!page.is_snapshot_ready());
-        page.snapshot_loaded.set(true);
+        page.load_state.borrow_mut().mark_loaded();
         assert!(page.is_snapshot_ready());
+        // 加载失败后清除就绪标志，重试成功恢复。
+        page.load_state.borrow_mut().mark_failed("boom");
+        assert!(!page.is_snapshot_ready());
+        page.load_state.borrow_mut().begin_retry();
+        assert!(!page.is_snapshot_ready());
+        page.load_state.borrow_mut().mark_loaded();
+        assert!(page.is_snapshot_ready());
+    }
+
+    #[test]
+    fn should_expose_load_error_and_clear_on_retry() {
+        let mut state = SystemConfigLoadState::Loaded;
+        state.mark_failed("boom");
+        assert_eq!(state.error_text(), Some("boom"));
+        state.begin_retry();
+        assert_eq!(state.error_text(), None);
     }
 
     #[test]
@@ -2903,5 +3037,42 @@ mod tests {
         // 表单已清空输入时同样不回写。
         assert!(!should_write_back_archive("", "C:\\watch\\ocred_images"));
         assert!(should_write_back_archive("", ""));
+    }
+
+    #[test]
+    fn should_keep_system_config_and_shared_dialog_visual_contract() {
+        let page = include_str!("../../ui/pages/system_config.slint").replace("\r\n", "\n");
+        assert!(page.contains("PageContainer {"));
+        assert!(page.contains("full-size: false"));
+        assert!(page.contains("Theme.font-title-4"));
+        assert!(page.contains("PopupWindow"));
+        assert!(page.contains("FeatherIcons.help_circle"));
+        assert!(page.contains("FeatherIcons.folder"));
+        assert!(page.contains("FeatherIcons.save"));
+        assert!(page.contains("FeatherIcons.refresh_cw"));
+        assert!(page.contains("SystemConfigState.load-error"));
+        assert!(page.contains("SystemConfigState.retry-load"));
+        assert!(!page.contains("Tooltip"));
+
+        let message = include_str!("../../ui/dialogs/message_dialog.slint").replace("\r\n", "\n");
+        assert!(message.contains("drop-shadow-blur: Theme.shadow-blur-3"));
+        assert!(message.contains("FeatherIcons.alert_triangle"));
+        assert!(message.contains("FeatherIcons.alert_octagon"));
+        assert!(!message.contains("⚠"));
+        assert!(!message.contains("alignment: start"));
+
+        let about = include_str!("../../ui/dialogs/about_dialog.slint").replace("\r\n", "\n");
+        assert!(about.contains("FeatherIcons.x"));
+        assert!(about.contains("FeatherIcons.info"));
+        assert!(about.contains("Theme.font-title-4"));
+        assert!(about.contains("drop-shadow-blur: Theme.shadow-blur-3"));
+        assert!(about.contains("small: true"));
+
+        let preview =
+            include_str!("../../ui/dialogs/image_preview_dialog.slint").replace("\r\n", "\n");
+        assert!(preview.contains("FeatherIcons.x"));
+        assert!(preview.contains("Theme.radius-card"));
+        assert!(preview.contains("drop-shadow-blur: Theme.shadow-blur-3"));
+        assert!(preview.contains("close-button.take-focus"));
     }
 }

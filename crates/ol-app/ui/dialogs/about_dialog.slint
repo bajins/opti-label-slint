@@ -1,8 +1,11 @@
 // 关于弹窗（宽 420）：展示应用名称、版本、操作系统、Rust 版本、授权状态、到期时间与首次启动。
-// 底部单「关闭」按钮；Esc/Enter 等价点击关闭，Tab 焦点保持在关闭按钮上。
+// 标题带 info 图标、卡片 6px 圆角与阴影，右上 X 与底部「关闭」为同义关闭入口；
+// 两者纳入 Tab 焦点循环（默认焦点在底部关闭按钮），Esc/Enter 关闭。
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcon, IconButton } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { DialogState } from "../widgets/dialog_host.slint";
 
 // 关于信息行：左侧弱化标签、右侧可换行取值。
@@ -44,10 +47,14 @@ export component AboutDialog inherits Rectangle {
         accessible-label: "关于";
 
         // 捕获阶段拦截 Tab/Shift+Tab：Windows 上 Shift+Tab 以 Key.Tab + modifiers.shift 到达，
-        // 与 Key.Backtab 一并处理，焦点始终保持在关闭按钮上。
+        // 与 Key.Backtab 一并处理，焦点在底部关闭按钮与右上 X 之间循环。
         capture-key-pressed(event) => {
             if event.text == Key.Tab || event.text == Key.Backtab {
-                close-button.take-focus();
+                if x-button.has-focus {
+                    close-button.take-focus();
+                } else {
+                    x-button.take-focus();
+                }
                 return accept;
             }
             return reject;
@@ -69,7 +76,11 @@ export component AboutDialog inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            // 弹窗三级阴影：12px 模糊 + 2px 偏移。
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             about-layout := VerticalLayout {
                 x: 20px;
@@ -78,11 +89,31 @@ export component AboutDialog inherits Rectangle {
                 height: parent.height - 40px;
                 spacing: Theme.spacing-10;
 
-                Text {
-                    text: "关于";
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
+                // 标题行：info 图标 + 标题；右侧为右上角 X 预留宽度。
+                HorizontalLayout {
+                    spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
+
+                    FeatherIcon {
+                        glyph: FeatherIcons.info;
+                        icon-size: Theme.icon-size;
+                        icon-color: Theme.accent-fg;
+                    }
+
+                    Text {
+                        text: "关于";
+                        color: Theme.text;
+                        font-size: Theme.font-title-4;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                    }
+
+                    // 关闭图标的占位（宽 26 + 8px 间隔）。
+                    Rectangle {
+                        width: Theme.control-height-sm + Theme.spacing-8;
+                        height: Theme.spacing-1;
+                        background: transparent;
+                    }
                 }
 
                 AboutRow {
@@ -125,10 +156,23 @@ export component AboutDialog inherits Rectangle {
 
                     close-button := Button {
                         text: "关闭";
+                        small: true;
                         clicked => {
                             DialogState.about-close();
                         }
                     }
+                }
+            }
+
+            // 右上角关闭 X：与底部「关闭」/Esc 同义，进入 Tab 焦点循环。
+            x-button := IconButton {
+                x: card.width - Theme.spacing-20 - Theme.control-height-sm;
+                y: Theme.spacing-20;
+                glyph: FeatherIcons.x;
+                label: "关闭";
+                size: 0;
+                clicked => {
+                    DialogState.about-close();
                 }
             }
         }
