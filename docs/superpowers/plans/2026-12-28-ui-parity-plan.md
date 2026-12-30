@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-28-ui-parity-design.md`
 
-> **收口状态（2026-12-30，Task 15）：** Tasks 0–15 全部完成；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（2225 passed / 0 failed / 11 ignored）。截图证据、代表性并排核对、键盘/暗色/缩放走查与已知限制见 `docs/build-notes.md` §6；有意/未解差异登记 `docs/parity/README.md` P-296～P-315。Task 15 的截图步骤以既有任务最终目录清点 + 抽检代替全量重采（无交互桌面，缺口见 P-310）。
+> **收口状态（2026-12-31，Task 15）：** Tasks 0–14 完成；Task 15 除 Step 2（全量新截图/50%/150% 未执行，保持未勾选）外完成。质量门全绿：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（2225 passed / 0 failed / 11 ignored）。截图证据、代表性并排核对、键盘/暗色/缩放走查与已知限制见 `docs/build-notes.md` §6；有意/未解差异登记 `docs/parity/README.md` P-296～P-320（含订正：源与 Rust 表格排序同为服务端）。
 
 **参考审计（本会话可用）：** `%TEMP%/optilabel-ui-audit/{designer,pm,experience,ux,architect}.md`。页面任务先读对应页面的审计条目，再读源页面与 Rust 页面；审计与源码冲突时以源项目实测为准。
 
@@ -87,9 +87,11 @@ KEY(ID) VALUES (1, 'admin', '$2a$10$2kHvNqxF1aGf5adVCBroEuc2XP1C8VOwraMgzsn0Wd8d
 
 `cd "$WORK" && java -jar opti-label-1.0.0.jar`，DPI-aware `PrintWindow` 捕获；用户名 `admin`、密码 `Admin123!` 登录。
 
-- [x] **Step 4: 采集页面截图**
+- [ ] **Step 4: 采集页面截图**
 
 按侧栏坐标/键盘依次进入 16 个页面，每个页面用 DPI-aware `PrintWindow` 保存到 `%TEMP%/optilabel-ui-baseline/<name>.png`（窗口 2400×1600）。另采集主题弹窗、搜索弹窗、关闭行为弹窗、用户弹层，以及 150% 缩放一张代表页。
+
+> 部分完成：搜索弹窗/用户弹层未捕获、无 developer 页与 150% 缩放，且 `ocr_log.png`/`field.png`/`login_check.png` 存在错标或重复（见 parity P-310 与基线 INDEX.md）。
 
 - [x] **Step 5: 停止源应用并记录索引**
 
@@ -939,9 +941,11 @@ PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH" PERL="$T
 
 Expected: 全绿；记录测试数量。
 
-- [x] **Step 2: 全量截图与键盘/缩放/暗色走查**
+- [ ] **Step 2: 全量截图与键盘/缩放/暗色走查**
 
 按 `%TEMP%/optilabel-ui-baseline/` 逐页并排；50/100/150/200% 代表页；浅/深主题；Tab 全链路；无缺图/溢出/不可见焦点。截图存 `%TEMP%/optilabel-ui-after/`。
+
+> 未完成：未生成 `%TEMP%/optilabel-ui-after/` 全量新截图，50%/150% 无截图证据；以各任务最终截图目录清点 + 代表性抽检代替，developer/暗色/150% 基线缺口与基线错标/重复见 parity P-310 与 `docs/build-notes.md` §6。
 
 - [x] **Step 3: 更新规格**
 
@@ -950,6 +954,8 @@ Expected: 全绿；记录测试数量。
 - [x] **Step 4: 更新 parity**
 
 `docs/parity/README.md` 从 P-296 起登记：源/渲染差异、窗口按钮焦点、主题简化、Snap/Splash 排除、图标字体来源与许可、表格排序实现差异；订正 P-42/P-257/P-260/P-261/P-262/P-294。
+
+> 已登记 P-296～P-320，订正 P-42/P-43/P-51/P-91/P-93/P-197/P-252/P-256/P-261/P-262/P-276/P-290/P-294；源与 Rust 表格排序均为服务端（P-299 已按源码订正），补登系统配置滚动条/工作台 Tooltip/OCR 列宽/数据库查询残留/200% 侧栏裁切（P-316～P-320）。
 
 - [x] **Step 5: 提交**
 

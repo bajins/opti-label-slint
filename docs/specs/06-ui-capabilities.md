@@ -44,7 +44,7 @@
 | Tag / Badge / StatusDot / Card / TitledPanel | 展示类 |
 
 - 所有可交互控件支持键盘焦点与 `accessibility-role`/`accessibility-label`；焦点环可见。
-- 图标：Ikonli 字体承载 72 个源图标（Feather MIT + Material Icons Outlined Apache-2.0，随仓库打包于 `ui/fonts/icons/`，映射在 `ui/icons/`）；窗口控制/置顶图标与品牌 Logo 使用源 SVG/PNG 资产（`ui/assets/`）；不再使用字体内嵌 SVG 图标集。Material 家族源 Filled/Sharp 字形以 Outlined 字重替换（parity P-296）。
+- 图标：Ikonli 字体承载 72 个源图标（Feather MIT + Material Icons Outlined Apache-2.0，随仓库打包于 `ui/fonts/icons/`，映射在 `ui/icons/`）；窗口控制/置顶图标与品牌 Logo 使用源 SVG/PNG 资产（`ui/assets/`）；不再使用字体内嵌 SVG 图标集。源 Material Filled 字形（搜索、主题、chevron、展开、回车）以 Outlined 字重替换（parity P-296）。
 - `PopupMenu`（表格右键菜单、数据库查询右键菜单等）在根内以绝对定位 overlay 呈现，不使用 `PopupWindow` 定位。
 
 ## 4. 表格（PaginatedTableView）
@@ -56,7 +56,7 @@
 - 行：固定行高默认 42px（识别日志 32px）；斑马纹、行 hover、单击选中（`current-row`）、手型光标；双击=查看；右键=编辑/复制（可空）；截断文本悬停 0.5 秒 Tooltip。
 - 列类型：文本、时间（`yyyy-MM-dd HH:mm:ss`）、启用（已启用/已禁用）、状态（成功绿/失败红居中）、数字居中。
 - 空态占位文案；加载中 Skeleton。
-- 识别日志页状态/审计/业务列全部可排序（状态、创建/更新时间与审计人、识别号、图像路径、OCR 结果、二维码结果、匹配数据、打印时间）；服务端按白名单重查，源为 JavaFX 表头客户端排序（差异见 parity P-42/P-299）。
+- 识别日志页状态/审计/业务列全部可排序（状态、创建/更新时间与审计人、识别号、图像路径、OCR 结果、二维码结果、匹配数据、打印时间）；源与 Rust 均为服务端分页排序（源 `setSortPolicy` no-op + Spring Data Sort 重查，Rust 服务端白名单重查），排序键映射与同值次序差异见 parity P-42/P-299。
 - 单元格使用 7px 水平内边距；源 JavaFX 表格的纵向网格线与可变行高不复制（数据库查询字段表另以独立表格实现折行，parity P-300）。
 
 ## 5. 弹窗栈（DialogHost）

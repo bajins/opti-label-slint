@@ -707,14 +707,14 @@ cargo fmt --all -- --check      # exit 0
 ... cargo test --workspace      # exit 0
 ```
 
-- 测试汇总：**2225 passed / 0 failed / 11 ignored**（工作区全部单元、集成与文档测试；ignored 为既有真实引擎/打印机/数据库门控用例）。
+- 测试汇总：**2225 passed / 0 failed / 11 ignored**（工作区全部单元、集成与文档测试；11 ignored 为既有 `#[ignore]` 组成：MySQL/PostgreSQL 本地实例 2 项、实体打印机 RAW 1 项、Windows 指纹 1 项、真实 OneOCR/Paddle 引擎与整管线 6 项、`ol-server::state` 文档测试 1 项）。
 - 日志：`%TEMP%/ol-task15-fmt.log`、`ol-task15-clippy.log`、`ol-task15-test.log`、`ol-task15-gate-summary.txt`。
 
 **截图证据清点（未在 Task 15 重新采集全量页面；以各任务最终目录为准）**
 
 | 目录 | PNG 数 | 覆盖 |
 | --- | --- | --- |
-| `%TEMP%/optilabel-ui-baseline/` | 19 | 源项目实机基线（INDEX.md；缺 developer/暗色/150%，且 `ocr_log.png` 实为目标字段页、`field.png` 与 `sup_mtrl.png` 重复，见 parity P-310） |
+| `%TEMP%/optilabel-ui-baseline/` | 19 | 源项目实机基线（INDEX.md；缺 developer/暗色/150%，且 `ocr_log.png` 实为目标字段页、`field.png` 与 `sup_mtrl.png` 重复、`login_check.png` 与 `ocr_match.png` 重复，见 parity P-310） |
 | `%TEMP%/ol-task5-shots`、`ol-task5-shots3` | 10 + 4 | 侧栏/导航 100% 与 200% 缩放、焦点滚动 |
 | `%TEMP%/ol-task6-shots` | 12 | 顶栏、窗口按钮焦点/hover、用户弹层、页面淡入 |
 | `%TEMP%/ol-task7-shots` | 22 | 搜索空态/结果、主题弹窗浅/深、关闭/退出焦点、诊断、Popover |
@@ -743,8 +743,8 @@ cargo fmt --all -- --check      # exit 0
 
 **已知限制与残余**
 
-- 未生成 `%TEMP%/optilabel-ui-after/` 全量新截图：各任务截图钩子已在提交前移除，本机为锁屏/无交互桌面，无法在不改产品代码的前提下补采；本轮以清点既有证据 + 代表性并排核对代替，缺口如实登记（P-310）。
-- 源基线缺 developer/暗色/150% 与多数对话框；基线文件存在错标/重复（P-310）。
+- 未生成 `%TEMP%/optilabel-ui-after/` 全量新截图：各任务截图钩子已在提交前移除，本机为锁屏/无交互桌面，无法在不改产品代码的前提下补采；本轮以清点既有证据 + 代表性并排核对代替，计划中 Task 15 Step 2 保持未勾选，缺口如实登记（P-310）。
+- 源基线缺 developer/暗色/150% 与多数对话框；基线文件存在错标/重复（`ocr_log.png` 实为目标字段、`field.png`/`sup_mtrl.png` 重复、`login_check.png`/`ocr_match.png` 重复，P-310）。
 - 非蓝色强调色、50% 缩放、剪贴板成功路径、开发者隐藏手势无运行期截图（令牌/逻辑单测覆盖）。
-- 收口走查发现的产品视觉残余已登记 P-296～P-315（Material Filled→Outlined、标题栏背景、窗口按钮焦点、表格网格线、FormRow 标签框、下拉/设计器 Unicode 字形、ImagePreview 宿主、长表单焦点滚动、SubTable 行高、主题 520px@200%、×/✕ 字形、证据与测试缺口等），本轮按范围未改产品代码。
+- 收口走查发现的产品视觉残余已登记 P-296～P-320（Material Filled→Outlined、标题栏背景、窗口按钮焦点、表格网格线、FormRow 标签框、下拉/设计器 Unicode 字形、ImagePreview 宿主、长表单焦点滚动、SubTable 行高、主题 520px@200%、×/✕ 字形、系统配置无滚动条、规则工作台 Tooltip、OCR/字段表等宽 stretch、数据库查询残留、200% 侧栏裁切、证据与测试缺口等），本轮按范围未改产品代码。
 - 质量门未覆盖 GUI 运行期布局/焦点回归（P-311/P-312）；上线前建议按人工清单复跑键盘/缩放冒烟。
