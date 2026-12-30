@@ -11,6 +11,7 @@ import { ComboBox } from "../widgets/combo_box.slint";
 import { IconButton } from "../widgets/icon.slint";
 import { Input } from "../widgets/input.slint";
 import { SearchableComboBox } from "../widgets/searchable_combo.slint";
+import { TableScrollBar } from "../widgets/paginated_table.slint";
 import { Spinner } from "../widgets/spinner.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboItem } from "../widgets/types.slint";
@@ -238,15 +239,19 @@ export global RuleGenMessageState {
 }
 
 // 下划线标签页头（源 genrule-tab-button）：选中 bg-subtle + 2px accent 下划线 + 加粗，
-// 支持鼠标、Enter/Space 与可见焦点环；标签条底部 1px 分割线由所在行绘制。
+// 支持鼠标、Enter/Space、左右方向键切换与可见焦点环；标签条底部 1px 分割线由所在行绘制。
 component RuleGenTab inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
+    // 标签序号与总数（读屏 tab 语义）；左右方向键按序号请求切换相邻标签。
+    in property <int> index: 0;
+    in property <int> count: 2;
     out property <bool> has-focus: tab-focus.has-focus;
     callback clicked();
+    callback switch-requested(int);
 
     // 把键盘焦点移动到标签。
-    function take-focus() {
+    public function take-focus() {
         tab-focus.focus();
     }
 
@@ -254,11 +259,13 @@ component RuleGenTab inherits Rectangle {
     height: 100%;
     background: root.selected
         ? Theme.bg-subtle
-        : (tab-touch.has-hover ? Theme.bg-subtle : transparent);
+        : (tab-touch.has-hover ? Theme.neutral-muted : transparent);
     border-radius: Theme.radius-md;
 
     accessible-role: tab;
     accessible-label: root.label;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
     accessible-item-selected: root.selected;
     accessible-action-default => {
         tab-focus.focus();
@@ -271,7 +278,7 @@ component RuleGenTab inherits Rectangle {
         width: parent.width - Theme.spacing-24;
         height: parent.height - Theme.spacing-2;
         text: root.label;
-        color: root.selected ? Theme.accent-fg : Theme.text;
+        color: Theme.text;
         font-size: Theme.font-size-md;
         font-weight: root.selected ? 600 : 400;
         horizontal-alignment: center;
@@ -312,6 +319,14 @@ component RuleGenTab inherits Rectangle {
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
                 root.clicked();
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.switch-requested(Math.max(0, root.index - 1));
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.switch-requested(Math.min(root.count - 1, root.index + 1));
                 return accept;
             }
             return reject;
@@ -542,7 +557,9 @@ component RuleGenSegmentView inherits Rectangle {
     width: 100%;
     height: 48px;
     border-radius: Theme.radius-md;
-    background: Theme.surface;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border-muted;
 
     HorizontalLayout {
         x: 6px;
@@ -694,7 +711,9 @@ component RuleGenIgnoredView inherits Rectangle {
     width: 100%;
     height: 32px;
     border-radius: Theme.radius-md;
-    background: Theme.surface;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.border-muted;
 
     HorizontalLayout {
         x: 6px;
@@ -1008,6 +1027,15 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             : cancel-button.has-focus;
     }
 
+    // 段配置内容最小宽：源 35/10/15/10/30 比例在窄面板下档位/字段/引用/格式转换不可读，
+    // 内容宽不足时改为横向滚动；宽面板仍按源比例铺满。
+    property <length> segment-min-content-width: 720px;
+
+    // 当前标签轨是否识别中：遮罩期间 Tab 只在标签行/工具栏/footer 间循环，主体控件不可达。
+    property <bool> body-loading: RuleGenState.active-tab == 0
+        ? RuleGenState.lines-loading
+        : RuleGenState.qr-loading;
+
     // 默认按钮：编辑态「确认」（回车提交确认链），查看态「测试」（只读回测入口）；
     // target=1 时固定回到「测试」按钮（测试弹窗关闭后回到触发入口）。
     function focus-default-control(target: int) {
@@ -1015,6 +1043,85 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
             test-button.take-focus();
         } else {
             confirm-button.take-focus();
+        }
+    }
+
+    // 切换标签并聚焦目标标签（左右方向键与点击共用）。
+    function select-tab(index: int) {
+        let next = Math.max(0, Math.min(1, index));
+        if next != RuleGenState.active-tab {
+            RuleGenState.tab-changed(next);
+        }
+        if next == 0 {
+            text-tab.take-focus();
+        } else {
+            qr-tab.take-focus();
+        }
+    }
+
+    // 识别中焦点循环：顺序 关闭 X → 识别文本 → 二维码文本 → [忽略通配] → 参考图 → 测试
+    // → [查看:关闭 / 编辑:确认 → 取消] → 关闭 X；跳过被遮罩覆盖的主体控件。
+    function cycle-loading-focus(backwards: bool) {
+        if !backwards {
+            if close-button.has-focus {
+                text-tab.take-focus();
+            } else if text-tab.has-focus {
+                qr-tab.take-focus();
+            } else if qr-tab.has-focus {
+                if !RuleGenState.view-only {
+                    ignored-toggle-button.take-focus();
+                } else {
+                    reference-button.take-focus();
+                }
+            } else if !RuleGenState.view-only && ignored-toggle-button.has-focus {
+                reference-button.take-focus();
+            } else if reference-button.has-focus {
+                test-button.take-focus();
+            } else if test-button.has-focus {
+                if RuleGenState.view-only {
+                    close-footer-button.take-focus();
+                } else {
+                    confirm-button.take-focus();
+                }
+            } else if RuleGenState.view-only && close-footer-button.has-focus {
+                close-button.take-focus();
+            } else if !RuleGenState.view-only && confirm-button.has-focus {
+                cancel-button.take-focus();
+            } else if !RuleGenState.view-only && cancel-button.has-focus {
+                close-button.take-focus();
+            } else {
+                close-button.take-focus();
+            }
+        } else {
+            if close-button.has-focus {
+                if RuleGenState.view-only {
+                    close-footer-button.take-focus();
+                } else {
+                    cancel-button.take-focus();
+                }
+            } else if text-tab.has-focus {
+                close-button.take-focus();
+            } else if qr-tab.has-focus {
+                text-tab.take-focus();
+            } else if !RuleGenState.view-only && ignored-toggle-button.has-focus {
+                qr-tab.take-focus();
+            } else if reference-button.has-focus {
+                if !RuleGenState.view-only {
+                    ignored-toggle-button.take-focus();
+                } else {
+                    qr-tab.take-focus();
+                }
+            } else if test-button.has-focus {
+                reference-button.take-focus();
+            } else if RuleGenState.view-only && close-footer-button.has-focus {
+                test-button.take-focus();
+            } else if !RuleGenState.view-only && confirm-button.has-focus {
+                test-button.take-focus();
+            } else if !RuleGenState.view-only && cancel-button.has-focus {
+                confirm-button.take-focus();
+            } else {
+                close-button.take-focus();
+            }
         }
     }
 
@@ -1030,6 +1137,10 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                     return reject;
                 }
                 let backwards = event.text == Key.Backtab || event.modifiers.shift;
+                if root.body-loading {
+                    root.cycle-loading-focus(backwards);
+                    return accept;
+                }
                 if !backwards && root.last-control-focused() {
                     close-button.take-focus();
                     return accept;
@@ -1119,25 +1230,52 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                         spacing: Theme.spacing-8;
                         cross-axis-alignment: center;
 
-                        text-tab := RuleGenTab {
-                            label: "识别文本";
-                            selected: RuleGenState.active-tab == 0;
-                            clicked => {
-                                RuleGenState.tab-changed(0);
-                            }
-                        }
+                        tabs-list := Rectangle {
+                            width: tabs-row.preferred-width;
+                            height: 100%;
+                            background: transparent;
+                            accessible-role: tab-list;
+                            accessible-orientation: Orientation.horizontal;
 
-                        qr-tab := RuleGenTab {
-                            label: "二维码文本";
-                            selected: RuleGenState.active-tab == 1;
-                            clicked => {
-                                RuleGenState.tab-changed(1);
+                            tabs-row := HorizontalLayout {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                spacing: Theme.spacing-4;
+
+                                text-tab := RuleGenTab {
+                                    label: "识别文本";
+                                    index: 0;
+                                    count: 2;
+                                    selected: RuleGenState.active-tab == 0;
+                                    switch-requested(index) => {
+                                        root.select-tab(index);
+                                    }
+                                    clicked => {
+                                        RuleGenState.tab-changed(0);
+                                    }
+                                }
+
+                                qr-tab := RuleGenTab {
+                                    label: "二维码文本";
+                                    index: 1;
+                                    count: 2;
+                                    selected: RuleGenState.active-tab == 1;
+                                    switch-requested(index) => {
+                                        root.select-tab(index);
+                                    }
+                                    clicked => {
+                                        RuleGenState.tab-changed(1);
+                                    }
+                                }
                             }
                         }
 
                         Rectangle { horizontal-stretch: 1; }
 
-                        if !RuleGenState.view-only : Button {
+                        ignored-toggle-button := Button {
+                            visible: !RuleGenState.view-only;
                             small: true;
                             text: "忽略通配";
                             variant: (RuleGenState.active-tab == 0
@@ -1322,13 +1460,17 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                     }
                                 }
 
-                                // 识别文本标签页：左全文拖选 + 右匹配规则/段配置。
-                                if RuleGenState.active-tab == 0 : HorizontalLayout {
+                                // 识别文本标签页：左全文拖选 + 右匹配规则/段配置（Rectangle 撑满剩余高度，
+                                // 两列按位置铺满，避免嵌套 HorizontalLayout 高度塌缩）。
+                                if RuleGenState.active-tab == 0 : Rectangle {
                                     vertical-stretch: 1;
-                                    spacing: Theme.spacing-8;
+                                    background: transparent;
 
                                     VerticalLayout {
+                                        x: 0;
+                                        y: 0;
                                         width: 46%;
+                                        height: parent.height;
                                         spacing: Theme.spacing-6;
 
                                         HorizontalLayout {
@@ -1403,7 +1545,10 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                     }
 
                                     VerticalLayout {
-                                        horizontal-stretch: 1;
+                                        x: parent.width * 0.46 + Theme.spacing-8;
+                                        y: 0;
+                                        width: parent.width * 0.54 - Theme.spacing-8;
+                                        height: parent.height;
                                         spacing: Theme.spacing-6;
 
                                         RuleGenMasterRow {
@@ -1416,30 +1561,61 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                             read-only: RuleGenState.view-only;
                                         }
 
-                                        Flickable {
+                                        line-config-scroll := Rectangle {
                                             vertical-stretch: 1;
-                                            interactive: true;
-                                            content-width: parent.width;
-                                            content-height: line-config-layout.preferred-height;
+                                            background: transparent;
+                                            // 视口窄于最小内容宽时显示横向滚动条（按自身宽判定，避免与 Flickable 高度成环）。
+                                            property <bool> hbar-visible: self.width
+                                                < root.segment-min-content-width;
 
-                                            line-config-layout := VerticalLayout {
-                                                width: parent.width;
-                                                spacing: Theme.spacing-4;
+                                            line-config-flick := Flickable {
+                                                x: 0;
+                                                y: 0;
+                                                width: 100%;
+                                                height: parent.height - (line-config-scroll.hbar-visible
+                                                    ? Theme.spacing-10
+                                                    : Theme.spacing-0);
+                                                interactive: true;
+                                                content-width: max(
+                                                    self.width,
+                                                    root.segment-min-content-width
+                                                );
+                                                content-height: line-config-layout.preferred-height;
 
-                                                for segment in RuleGenState.line-segments : RuleGenSegmentView {
-                                                    segment: segment;
-                                                    read-only: RuleGenState.view-only;
+                                                line-config-layout := VerticalLayout {
+                                                    width: parent.content-width;
+                                                    spacing: Theme.spacing-4;
+
+                                                    for segment in RuleGenState.line-segments : RuleGenSegmentView {
+                                                        segment: segment;
+                                                        read-only: RuleGenState.view-only;
+                                                    }
+
+                                                    if RuleGenState.line-segments.length > 0
+                                                        && RuleGenState.line-ignored.length > 0 : Rectangle {
+                                                        height: 1px;
+                                                        background: Theme.border;
+                                                    }
+
+                                                    for ignored in RuleGenState.line-ignored : RuleGenIgnoredView {
+                                                        ignored: ignored;
+                                                        read-only: RuleGenState.view-only;
+                                                    }
                                                 }
+                                            }
 
-                                                if RuleGenState.line-segments.length > 0
-                                                    && RuleGenState.line-ignored.length > 0 : Rectangle {
-                                                    height: 1px;
-                                                    background: Theme.border;
-                                                }
-
-                                                for ignored in RuleGenState.line-ignored : RuleGenIgnoredView {
-                                                    ignored: ignored;
-                                                    read-only: RuleGenState.view-only;
+                                            line-config-hbar := TableScrollBar {
+                                                x: Theme.spacing-2;
+                                                y: parent.height - Theme.spacing-10 + Theme.spacing-2;
+                                                width: parent.width - Theme.spacing-4;
+                                                height: Theme.spacing-6;
+                                                vertical: false;
+                                                viewport: line-config-flick.width / 1px;
+                                                content: line-config-flick.content-width / 1px;
+                                                position: (-line-config-flick.content-x) / 1px;
+                                                label: "段配置水平滚动条";
+                                                scroll-to(offset) => {
+                                                    line-config-flick.content-x = -offset * 1px;
                                                 }
                                             }
                                         }
@@ -1467,15 +1643,30 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                         }
                                     }
 
-                                    Flickable {
+                                    qr-list-scroll := Rectangle {
                                         vertical-stretch: 1;
-                                        interactive: true;
-                                        content-width: parent.width;
-                                        content-height: qr-layout.preferred-height;
+                                        background: transparent;
+                                        // 视口窄于最小内容宽时显示横向滚动条（按自身宽判定，避免与 Flickable 高度成环）。
+                                        property <bool> hbar-visible: self.width
+                                            < root.segment-min-content-width;
 
-                                        qr-layout := VerticalLayout {
-                                            width: parent.width;
-                                            spacing: Theme.spacing-8;
+                                        qr-list-flick := Flickable {
+                                            x: 0;
+                                            y: 0;
+                                            width: 100%;
+                                            height: parent.height - (qr-list-scroll.hbar-visible
+                                                ? Theme.spacing-10
+                                                : Theme.spacing-0);
+                                            interactive: true;
+                                            content-width: max(
+                                                self.width,
+                                                root.segment-min-content-width
+                                            );
+                                            content-height: qr-layout.preferred-height;
+
+                                            qr-layout := VerticalLayout {
+                                                width: parent.content-width;
+                                                spacing: Theme.spacing-8;
 
                                             for qr-card in RuleGenState.qr-cards : RuleGenQrCardView {
                                                 data: qr-card;
@@ -1511,6 +1702,22 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
                                                 release(x, y) => {
                                                     RuleGenState.qr-release(x, y);
                                                 }
+                                            }
+                                        }
+                                        }
+
+                                        qr-list-hbar := TableScrollBar {
+                                            x: Theme.spacing-2;
+                                            y: parent.height - Theme.spacing-10 + Theme.spacing-2;
+                                            width: parent.width - Theme.spacing-4;
+                                            height: Theme.spacing-6;
+                                            vertical: false;
+                                            viewport: qr-list-flick.width / 1px;
+                                            content: qr-list-flick.content-width / 1px;
+                                            position: (-qr-list-flick.content-x) / 1px;
+                                            label: "二维码列表水平滚动条";
+                                            scroll-to(offset) => {
+                                                qr-list-flick.content-x = -offset * 1px;
                                             }
                                         }
                                     }
@@ -1784,6 +1991,13 @@ export component RuleGenWorkbenchDialog inherits Rectangle {
         }
 
         if RuleGenState.sub-dialog == 5 : RuleGenQrContentDialog {
+        }
+    }
+
+    // 识别中开始（含从主体「重试」触发）：把焦点移回 footer 默认按钮，避免焦点滞留在遮罩下控件。
+    changed body-loading => {
+        if (root.body-loading) {
+            root.focus-default-control(0);
         }
     }
 

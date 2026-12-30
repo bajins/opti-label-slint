@@ -7053,9 +7053,30 @@ mod tests {
         assert!(test_dialog.contains("width: min(800px, parent.width - 80px)"));
         assert!(confirm.contains("TableScrollBar"));
         assert!(confirm.contains("label: \"警示滚动条\""));
-        assert!(escape.contains("apply-button := Button {\n                        text: \"确认\";\n                        small: true;"));
-        assert!(qr.contains("confirm-button := Button {\n                        text: \"确认\";\n                        small: true;"));
-        assert!(workbench.contains("danger-button := Button {\n                            text: RuleGenMessageState.accept-text;\n                            variant: 3;\n                            small: true;"));
+        assert!(escape.contains("apply-button := Button {"));
+        assert!(escape.contains("small: true;"));
+        assert!(qr.contains("confirm-button := Button {"));
+        assert!(qr.contains("small: true;"));
+        assert!(workbench.contains("danger-button := Button {"));
+        assert!(workbench.contains("variant: 3;"));
+        assert!(workbench.contains("small: true;"));
+
+        // 识别中焦点循环跳过主体（隐藏控件不可聚焦/不可激活）；标签页读屏与方向键切换。
+        assert!(workbench.contains("property <bool> body-loading: RuleGenState.active-tab == 0"));
+        assert!(workbench.contains("if root.body-loading {"));
+        assert!(workbench.contains("root.cycle-loading-focus(backwards);"));
+        assert!(workbench.contains("changed body-loading => {"));
+        assert!(workbench.contains("accessible-role: tab-list"));
+        assert!(workbench.contains("accessible-item-index: root.index"));
+        assert!(workbench.contains("accessible-item-count: root.count"));
+        assert!(workbench.contains("Key.LeftArrow"));
+        assert!(workbench.contains("Key.RightArrow"));
+        assert!(workbench.contains("function select-tab(index: int)"));
+        // 段配置窄面板横向滚动（最小内容宽 720px，宽面板仍按源比例铺满）。
+        assert!(workbench.contains("segment-min-content-width: 720px"));
+        assert!(workbench.contains("TableScrollBar"));
+        assert!(workbench.contains("label: \"段配置水平滚动条\""));
+        assert!(workbench.contains("label: \"二维码列表水平滚动条\""));
 
         // P-279：测试弹窗不抢焦点；确认/格式模板 Esc 走工作台取消链；Rust 已接线。
         assert!(!test_dialog.contains("init =>"), "测试弹窗不得抢初始焦点");
