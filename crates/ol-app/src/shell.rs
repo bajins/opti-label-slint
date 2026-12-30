@@ -1452,7 +1452,11 @@ fn take_screenshot(controller: &Rc<StartupController>) {
     };
     let fullscreen = window.get_shell_fullscreen_active();
     let scale = window.window().scale_factor();
-    let Some((x, y, crop_w, crop_h)) = page_snapshot_rect(width, height, scale, fullscreen) else {
+    // 侧栏宽度随 UI 缩放（Theme.sidebar-width = 270 × ui_scale），裁剪时需一并折算。
+    let ui_scale_percent = controller.preferences.borrow().scale;
+    let Some((x, y, crop_w, crop_h)) =
+        page_snapshot_rect(width, height, scale, ui_scale_percent, fullscreen)
+    else {
         error!("截图区域超出窗口范围");
         return;
     };
@@ -1477,22 +1481,27 @@ fn take_screenshot(controller: &Rc<StartupController>) {
 ///
 /// 形参 `width`/`height`：窗口快照像素尺寸；
 /// 形参 `scale`：窗口缩放因子（逻辑像素 → 物理像素）；
+/// 形参 `ui_scale_percent`：界面缩放百分比（按支持档位归一，决定侧栏宽度令牌）；
 /// 形参 `fullscreen`：是否全屏（全屏时顶栏隐藏）。
 ///
-/// 内容区 = 去掉左侧 270px 侧边栏与 40px 顶栏后的区域；超出窗口时返回 `None`。
+/// 内容区 = 去掉左侧 270px × UI 缩放 的侧边栏与 40px 顶栏后的区域；超出窗口时返回 `None`。
 fn page_snapshot_rect(
     width: u32,
     height: u32,
     scale: f32,
+    ui_scale_percent: u32,
     fullscreen: bool,
 ) -> Option<(u32, u32, u32, u32)> {
-    const SIDEBAR_WIDTH: f32 = 270.0;
-    const HEADER_HEIGHT: f32 = 40.0;
+    const SIDEBAR_WIDTH: f64 = 270.0;
+    const HEADER_HEIGHT: f64 = 40.0;
     if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let left = ((SIDEBAR_WIDTH * scale).round() as i64).clamp(0, i64::from(width)) as u32;
-    let top = ((if fullscreen { 0.0 } else { HEADER_HEIGHT } * scale).round() as i64)
+    let ui_scale = f64::from(theme::clamp_scale(ui_scale_percent)) / 100.0;
+    let window_scale = f64::from(scale);
+    let left = ((SIDEBAR_WIDTH * ui_scale * window_scale).round() as i64).clamp(0, i64::from(width))
+        as u32;
+    let top = ((if fullscreen { 0.0 } else { HEADER_HEIGHT } * window_scale).round() as i64)
         .clamp(0, i64::from(height)) as u32;
     let crop_w = width.checked_sub(left)?;
     let crop_h = height.checked_sub(top)?;
@@ -1627,22 +1636,42 @@ mod tests {
 
     #[test]
     fn should_crop_screenshot_to_page_content_area() {
+        // 100% UI 缩放保持既有行为：侧栏 270 逻辑像素 × 窗口 DPI 缩放。
         assert_eq!(
-            page_snapshot_rect(1920, 1080, 1.0, false),
+            page_snapshot_rect(1920, 1080, 1.0, 100, false),
             Some((270, 40, 1650, 1040))
         );
         assert_eq!(
-            page_snapshot_rect(1920, 1080, 1.0, true),
+            page_snapshot_rect(1920, 1080, 1.0, 100, true),
             Some((270, 0, 1650, 1080))
         );
         assert_eq!(
-            page_snapshot_rect(2880, 1620, 1.5, false),
+            page_snapshot_rect(2880, 1620, 1.5, 100, false),
             Some((405, 60, 2475, 1560))
         );
+        // UI 缩放作用于侧栏宽度令牌：150% → 405，200% → 540（与显示 DPI 独立）。
+        assert_eq!(
+            page_snapshot_rect(1920, 1080, 1.0, 150, false),
+            Some((405, 40, 1515, 1040))
+        );
+        assert_eq!(
+            page_snapshot_rect(1920, 1080, 1.0, 200, false),
+            Some((540, 40, 1380, 1040))
+        );
+        // UI 200% + 150% DPI：侧栏 540 × 1.5 = 810，顶栏 40 × 1.5 = 60。
+        assert_eq!(
+            page_snapshot_rect(2880, 1620, 1.5, 200, false),
+            Some((810, 60, 2070, 1560))
+        );
+        // 非标准档位按支持档位向下归一（如 240 → 200）。
+        assert_eq!(
+            page_snapshot_rect(1920, 1080, 1.0, 240, false),
+            Some((540, 40, 1380, 1040))
+        );
         // 窗口小于侧边栏/顶栏时没有可截内容区。
-        assert_eq!(page_snapshot_rect(200, 100, 1.0, false), None);
-        assert_eq!(page_snapshot_rect(1920, 1080, 0.0, false), None);
-        assert_eq!(page_snapshot_rect(0, 1080, 1.0, false), None);
+        assert_eq!(page_snapshot_rect(200, 100, 1.0, 100, false), None);
+        assert_eq!(page_snapshot_rect(1920, 1080, 0.0, 100, false), None);
+        assert_eq!(page_snapshot_rect(0, 1080, 1.0, 100, false), None);
     }
     use crate::dialog::{DialogLayer, DialogUiState};
     use crate::image_preview::PreviewState;

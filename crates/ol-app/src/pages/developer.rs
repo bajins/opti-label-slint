@@ -125,4 +125,61 @@ mod tests {
         assert!(!verify_developer_password(&format!("{password}x")));
         assert!(!verify_developer_password(""));
     }
+
+    /// 开发者页必须只有一个整页焦点域：右上返回按钮与表单控件同处其中，
+    /// Tab/Backtab 在两个状态的完整控件环内首尾回绕，不得自锁或逃逸到标题栏。
+    #[test]
+    fn should_keep_developer_page_in_single_focus_trap_cycle() {
+        let source = include_str!("../../ui/pages/developer.slint").replace("\r\n", "\n");
+        // 只有一个 FocusScope（整页），状态分支不再各自捕获按键。
+        assert_eq!(source.matches("FocusScope {").count(), 1);
+        assert!(!source.contains("if root.verified : FocusScope"));
+        assert!(!source.contains("if !root.verified : FocusScope"));
+        let scope = source.find("FocusScope {").expect("整页焦点域缺失");
+        let back = source
+            .find("back-button := IconButton")
+            .expect("返回按钮缺失");
+        assert!(back > scope, "返回按钮必须位于整页焦点域内");
+        // 两种状态区块常驻组件树（visible 切换），整页焦点域才能统一引用其控件 id。
+        assert!(source.contains("visible: root.verified;"));
+        assert!(source.contains("visible: !root.verified;"));
+        assert!(source.contains("property <bool> verified-state: root.verified;"));
+        assert!(source.contains("changed verified-state => {"));
+        // Esc 在焦点域顶层处理（含返回按钮聚焦时），先于 Tab 分支。
+        let escape = source
+            .find("if (event.text == Key.Escape) {")
+            .expect("Esc 分支缺失");
+        let tab = source
+            .find("if (event.text == Key.Tab || event.text == Key.Backtab) {")
+            .expect("Tab 分支缺失");
+        assert!(escape > scope && escape < tab);
+        assert!(source[escape..escape + 120].contains("root.back();"));
+        // 验证态正向：密码 → 验证 → 返回箭头 → 密码。
+        for needle in [
+            "} else if (password-input.has-focus) {\n                    verify-button.take-focus();",
+            "} else if (verify-button.has-focus) {\n                    back-button.take-focus();",
+            "} else {\n                    password-input.take-focus();",
+        ] {
+            assert!(source.contains(needle), "验证态 Tab 环缺少：{needle}");
+        }
+        // 验证态反向：验证 → 密码；返回箭头 → 验证；密码 → 返回箭头（回绕）。
+        for needle in [
+            "if (verify-button.has-focus) {\n                        password-input.take-focus();",
+            "} else if (back-button.has-focus) {\n                        verify-button.take-focus();",
+            "} else {\n                        back-button.take-focus();",
+        ] {
+            assert!(source.contains(needle), "验证态 Shift+Tab 环缺少：{needle}");
+        }
+        // 已通过态：返回登录与返回箭头互为首尾。
+        for needle in [
+            "if (return-button.has-focus) {\n                            back-button.take-focus();",
+            "} else if (back-button.has-focus) {\n                            return-button.take-focus();",
+        ] {
+            assert!(source.contains(needle), "已通过态焦点环缺少：{needle}");
+        }
+        // 旧实现的自锁分支必须不复存在。
+        assert!(!source.contains("if backwards && password-input.has-focus"));
+        assert!(!source.contains("if !backwards && back-button.has-focus"));
+        assert!(!source.contains("if backwards && back-button.has-focus"));
+    }
 }
