@@ -693,3 +693,58 @@ powershell -NoProfile -File scripts\gen-p3c-goldens.ps1 -Verify
 - SQLCipher vendored OpenSSL 构建失败：应用层加密 + 普通 SQLite（需重新评审；不使用 libsql，其 encryption 非 SQLCipher 兼容）。
 - PDF 渲染：pdfium 动态库放在 `data/pdfium/` 或程序目录；若不便分发，可评估纯 Rust PDF 渲染（功能受限，需另行评审）。
 - OneOCR 上游 API 不足：workspace vendor patched oneocr-rs；若仍不满足，自写 FFI 封装（按完整路径加载 DLL，避免同名 DLL 冲突）。
+
+## 6. UI/UX 对齐收口验证（Task 15，2026-12-30）
+
+**质量门（环境同 §4）**
+
+```bash
+PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH" \
+PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe" \
+LIBCLANG_PATH="$TEMP/optilabel-tools/libclang/clang/native" \
+cargo fmt --all -- --check      # exit 0
+... cargo clippy --workspace --all-targets -- -D warnings   # exit 0
+... cargo test --workspace      # exit 0
+```
+
+- 测试汇总：**2225 passed / 0 failed / 11 ignored**（工作区全部单元、集成与文档测试；ignored 为既有真实引擎/打印机/数据库门控用例）。
+- 日志：`%TEMP%/ol-task15-fmt.log`、`ol-task15-clippy.log`、`ol-task15-test.log`、`ol-task15-gate-summary.txt`。
+
+**截图证据清点（未在 Task 15 重新采集全量页面；以各任务最终目录为准）**
+
+| 目录 | PNG 数 | 覆盖 |
+| --- | --- | --- |
+| `%TEMP%/optilabel-ui-baseline/` | 19 | 源项目实机基线（INDEX.md；缺 developer/暗色/150%，且 `ocr_log.png` 实为目标字段页、`field.png` 与 `sup_mtrl.png` 重复，见 parity P-310） |
+| `%TEMP%/ol-task5-shots`、`ol-task5-shots3` | 10 + 4 | 侧栏/导航 100% 与 200% 缩放、焦点滚动 |
+| `%TEMP%/ol-task6-shots` | 12 | 顶栏、窗口按钮焦点/hover、用户弹层、页面淡入 |
+| `%TEMP%/ol-task7-shots` | 22 | 搜索空态/结果、主题弹窗浅/深、关闭/退出焦点、诊断、Popover |
+| `%TEMP%/ol-task8-shots` | 15 | 加载/许可证/数据库/登录/开发者/启动错误、到期守卫、重启 |
+| `%TEMP%/ol-task9-final` | 32 | 识别中心/识别日志/目标字段、排序、详情 Tab 字段、暗色 |
+| `%TEMP%/ol-task10-evidence` | 13 | 供应商/物料列表与表单、标签模板列表/详情/帮助/折叠 |
+| `%TEMP%/ol-task11-final` | 13 | 工作台识别遮罩、窄窗段配置滚动、测试/确认弹窗与焦点 |
+| `%TEMP%/ol-task12-final` | 35 | 打印模板/设计器/属性模式/打印机查询、暗色、200% 查询页 |
+| `%TEMP%/ol-task13-final` | 55 | 用户管理与数据库查询、表单/错误/菜单/键盘/暗色 |
+| `%TEMP%/ol-task14-final` | 67 | 系统配置错误/加载态、帮助 Popover、消息/关于/图片预览浅暗色、200% |
+
+**抽查结论（并排核对）**
+
+- 识别中心（`ocr_match.png` vs `ol-task9-final/01-match-light-full.png`）：工具栏/左右分栏/二维码区/匹配数据行结构与密度一致；下拉箭头为文本回退字形（P-302）。
+- 系统配置（`system_config.png` vs `ol-task14-final/21-sysconfig-loaded-light.png`）：50px+800px 居中、五卡标题/阴影/帮助图标、错误条与重试一致；表单标签无源 InputGroup 边框（P-301）。
+- 用户管理（`user.png` vs `ol-task13-final/20-user-list-light.png`）：表头 40/行 42、勾选/分页/滚动条/焦点一致；无源纵向网格线（P-300）。
+- 打印机查询（`printer_query.png` vs `ol-task12-final/24-light-query-final.png`，200%）：双表/刷新/占位文案一致；网格线与 Toast 时点差异。
+- 主题弹窗（`theme_light.png` vs `ol-task7-shots/fix-theme-focus-light.png`）：标题「选择主题」、无 footer、3 列网格、点击即应用；内容按 P-04 简化。
+- 识别日志：源基线 `ocr_log.png` 实为目标字段页，改以规格/源 CSS 与 `ol-task9-final/02-log-light-full.png` 核对 32px 紧凑行、全列排序与筛选栏。
+
+**键盘/暗色/缩放**
+
+- 键盘焦点证据：`ol-task5-shots*`（导航）、`ol-task7-shots/close-dialog-tab*`/`fix-popover-*`、`ol-task8-shots/login-trial-tab*`、`ol-task9-final/07..11-detail-tab-*`、`ol-task11-final/02/09/11`、`ol-task12-final/17/18-23`、`ol-task13-final/13`、`ol-task14-final/22..24/31..36/41..49`；焦点环均可见。
+- 暗色：`ol-task9-final/14..16-*-dark`、`ol-task12-final/12..14-dark-*`、`ol-task13-final/30..58-*-dark`、`ol-task14-final/50..54-*-dark`。
+- 缩放：200% 有 `ol-task5-shots3`、Task 7（2400×1600@200%）、`ol-task12-final/24-light-query-final.png`、Task 14 全部（1200×800 逻辑）；50%/150% 仅有 `theme.rs` 令牌单测（`scale_metric`/spacing/字号），**无截图**（P-310）。
+
+**已知限制与残余**
+
+- 未生成 `%TEMP%/optilabel-ui-after/` 全量新截图：各任务截图钩子已在提交前移除，本机为锁屏/无交互桌面，无法在不改产品代码的前提下补采；本轮以清点既有证据 + 代表性并排核对代替，缺口如实登记（P-310）。
+- 源基线缺 developer/暗色/150% 与多数对话框；基线文件存在错标/重复（P-310）。
+- 非蓝色强调色、50% 缩放、剪贴板成功路径、开发者隐藏手势无运行期截图（令牌/逻辑单测覆盖）。
+- 收口走查发现的产品视觉残余已登记 P-296～P-315（Material Filled→Outlined、标题栏背景、窗口按钮焦点、表格网格线、FormRow 标签框、下拉/设计器 Unicode 字形、ImagePreview 宿主、长表单焦点滚动、SubTable 行高、主题 520px@200%、×/✕ 字形、证据与测试缺口等），本轮按范围未改产品代码。
+- 质量门未覆盖 GUI 运行期布局/焦点回归（P-311/P-312）；上线前建议按人工清单复跑键盘/缩放冒烟。

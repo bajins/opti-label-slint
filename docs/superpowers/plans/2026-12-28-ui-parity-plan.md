@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-28-ui-parity-design.md`
 
+> **收口状态（2026-12-30，Task 15）：** Tasks 0–15 全部完成；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（2225 passed / 0 failed / 11 ignored）。截图证据、代表性并排核对、键盘/暗色/缩放走查与已知限制见 `docs/build-notes.md` §6；有意/未解差异登记 `docs/parity/README.md` P-296～P-315。Task 15 的截图步骤以既有任务最终目录清点 + 抽检代替全量重采（无交互桌面，缺口见 P-310）。
+
 **参考审计（本会话可用）：** `%TEMP%/optilabel-ui-audit/{designer,pm,experience,ux,architect}.md`。页面任务先读对应页面的审计条目，再读源页面与 Rust 页面；审计与源码冲突时以源项目实测为准。
 
 ## Global Constraints
@@ -60,7 +62,7 @@
 **Interfaces:**
 - Produces：`%TEMP%/optilabel-ui-baseline/<page>.png`，命名：`loading`、`license`、`db_setup`、`login`、`developer`、`ocr_match`、`label_tpl`、`sup`、`sup_mtrl`、`field`、`ocr_log`、`printer_tpl`、`printer_query`、`user`、`database_query`、`system_config`，以及 `theme_light`、`theme_dark`、`scale_150`。
 
-- [ ] **Step 1: 准备临时工作区**
+- [x] **Step 1: 准备临时工作区**
 
 ```bash
 WORK="$TEMP/optilabel-source-capture"
@@ -70,7 +72,7 @@ cp E:/projects/opti-label/data/license.lic "$WORK/data/"
 cp E:/projects/opti-label/data/optilabel.yml "$WORK/data/"
 ```
 
-- [ ] **Step 2: 初始化已知管理员数据库**
+- [x] **Step 2: 初始化已知管理员数据库**
 
 在 `$WORK` 启动一次源应用让 H2 建库；停止后连接 `data/optilabel.mv.db`（URL `jdbc:h2:file:<work>/data/optilabel;CIPHER=AES`，用户 `sa`，密码 `optilabel `），执行：
 
@@ -81,19 +83,19 @@ KEY(ID) VALUES (1, 'admin', '$2a$10$2kHvNqxF1aGf5adVCBroEuc2XP1C8VOwraMgzsn0Wd8d
 
 用同目录 `v2:` 格式 `.dbpass` 写入 `{"dbName":"optilabel","dbUser":"sa","dbPassword":"","filePassword":"optilabel","firstInstallDate":"...","lastBootTime":"..."}`（AES-256-GCM，密钥派生与源 `SecurityKey` 一致）。
 
-- [ ] **Step 3: 启动并登录**
+- [x] **Step 3: 启动并登录**
 
 `cd "$WORK" && java -jar opti-label-1.0.0.jar`，DPI-aware `PrintWindow` 捕获；用户名 `admin`、密码 `Admin123!` 登录。
 
-- [ ] **Step 4: 采集页面截图**
+- [x] **Step 4: 采集页面截图**
 
 按侧栏坐标/键盘依次进入 16 个页面，每个页面用 DPI-aware `PrintWindow` 保存到 `%TEMP%/optilabel-ui-baseline/<name>.png`（窗口 2400×1600）。另采集主题弹窗、搜索弹窗、关闭行为弹窗、用户弹层，以及 150% 缩放一张代表页。
 
-- [ ] **Step 5: 停止源应用并记录索引**
+- [x] **Step 5: 停止源应用并记录索引**
 
 停止所有命令行含 `opti-label-1.0.0.jar` 的 Java 进程；写 `%TEMP%/optilabel-ui-baseline/INDEX.md`，列出页面、截图路径、分辨率、主题/缩放。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 无仓库文件变更，不提交。
 
@@ -131,7 +133,7 @@ KEY(ID) VALUES (1, 'admin', '$2a$10$2kHvNqxF1aGf5adVCBroEuc2XP1C8VOwraMgzsn0Wd8d
   - `IconButton`：`in property <string> glyph; in property <int> family: 0; in property <string> label; in property <int> size: 0; in property <bool> enabled: true; callback clicked();`
 - Produces Rust：`crate::icons` 无；图标码点只在 `ui/icons/*.slint`。
 
-- [ ] **Step 1: 写失败测试（映射完整性）**
+- [x] **Step 1: 写失败测试（映射完整性）**
 
 在 `crates/ol-app/src/theme.rs` 测试模块增加：
 
@@ -147,28 +149,28 @@ fn should_embed_all_source_icons() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `... cargo test -p ol-app should_embed_all_source_icons`
 Expected: FAIL（文件不存在）。
 
-- [ ] **Step 3: 生成字体与映射**
+- [x] **Step 3: 生成字体与映射**
 
 用 `scripts/extract-ikonli-icons.py` 读取 `~/.m2/repository/org/kordamp/ikonli/ikonli-{feather,material2}-pack/12.4.0/*.jar` 与对应 sources jar，输出两套字体、许可证和 `ui/icons/*.slint`（56/16 个源图标；名称用 snake_case）。
 
-- [ ] **Step 4: 复制品牌资产并建 Icon 控件**
+- [x] **Step 4: 复制品牌资产并建 Icon 控件**
 
 从源 `src/main/resources/assets/images/logo/` 复制 PNG/ICO；窗口控制 SVG 用源 `HeaderBarConfigurator` 的 `MINIMIZE_PATH`/`MAXIMIZE_PATH`/`RESTORE_PATH`/`CLOSE_PATH`/`PIN_PATH` 生成 10×10（图钉 18×18）viewBox 文件。实现 `FeatherIcon`/`MaterialIcon`/`IconButton`，`Text` 设 `font-family`、`font-size`、`vertical-alignment: center`、`accessible-role: none`；`IconButton` 提供 `accessible-role: button`、`accessible-label`、`Enter/Space`。
 
-- [ ] **Step 5: 接入字体与窗口图标**
+- [x] **Step 5: 接入字体与窗口图标**
 
 `app.slint` 顶部 `import "fonts/icons/feather.ttf";` 与 Material；`AppWindow` 增加 `icon: @image-url("assets/logo/icon-rounded-256.png");`。`tray.rs` 用 `image::load_from_memory(include_bytes!(...))` 转 RGBA 调 `tray_icon::Icon::from_rgba`，tooltip 用 `config.app.name`。
 
-- [ ] **Step 6: 运行测试与构建**
+- [x] **Step 6: 运行测试与构建**
 
 Run: `... cargo test -p ol-app should_embed_all_source_icons` → PASS；`... cargo build -p ol-app` → 成功。启动应用确认任务栏/托盘图标不再是蓝点（可用 `cargo run -p ol-app` 与截图）。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add crates/ol-app/ui/fonts/icons crates/ol-app/ui/icons crates/ol-app/ui/assets crates/ol-app/ui/widgets/icon.slint crates/ol-app/ui/app.slint crates/ol-app/src/tray.rs crates/ol-app/src/theme.rs scripts/extract-ikonli-icons.py
@@ -190,7 +192,7 @@ git commit -m "feat(ui): add ikonli icon fonts and brand assets"
 - 保留现有字段名；`primary = accent_emphasis`、`surface = bg_subtle`、`text = fg`、`muted = fg_muted`。
 - `apply_preferences` 设置全部新令牌。
 
-- [ ] **Step 1: 写失败测试（精确色值与缩放）**
+- [x] **Step 1: 写失败测试（精确色值与缩放）**
 
 在 `theme.rs` 增加：
 
@@ -222,24 +224,24 @@ fn should_scale_all_component_metrics() {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `... cargo test -p ol-app should_use_primer_light_and_dark_tokens should_scale_all_component_metrics`
 Expected: FAIL（字段/方法不存在）。
 
-- [ ] **Step 3: 实现令牌**
+- [x] **Step 3: 实现令牌**
 
 按设计文档 §5.1 的 Light/Dark 表扩展 `Palette` 与 `ThemeTokens`；所有长度用 `scale_metric`（圆角/阴影/字号/控件高度/行高/工具栏）。`theme.slint` 增加同名 `in-out property`，默认值按 100% 浅色。
 
-- [ ] **Step 4: 注入全部令牌**
+- [x] **Step 4: 注入全部令牌**
 
 `apply_preferences` 逐个 `theme.set_*`；新增令牌不得遗漏。`theme.slint` 保持旧令牌别名，避免一次性改完全部组件。
 
-- [ ] **Step 5: 迁移主色文字用法并运行测试**
+- [x] **Step 5: 迁移主色文字用法并运行测试**
 
 在 `ui/**` 中把“文字/图标颜色”使用 `Theme.primary` 的位置改为 `Theme.accent-fg`（填充按钮背景仍用 `primary`/`accent-emphasis`）；至少覆盖侧栏选中、链接、Tab 选中、表头排序、状态文字。同步把 `icon.slint` 的 26/32px、14/16px、2px 字面量改为主题令牌，并把按下反馈层移到字形之下（与 `button.slint` 一致）。运行 `... cargo test -p ol-app theme::tests`、`... cargo clippy -p ol-app --all-targets -- -D warnings`。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add crates/ol-app/ui crates/ol-app/src/theme.rs
@@ -279,7 +281,7 @@ git commit -m "feat(theme): align primer tokens and scale metrics"
 - `ContextMenu`：菜单项支持 `icon` 字段（Feather），键盘上下/Enter/Esc 不变。
 - `Input` 密码模式：显示/隐藏改用 `FeatherIcon eye/eye_off`，不再用“显示/隐藏”文字。
 
-- [ ] **Step 1: 写失败测试（令牌使用审计）**
+- [x] **Step 1: 写失败测试（令牌使用审计）**
 
 在 `crates/ol-app/src/theme.rs` 增加一个静态检查测试：
 
@@ -295,24 +297,24 @@ fn should_not_use_legacy_literal_heights_in_base_widgets() {
 
 （若测试读取路径不便，改为在 `scripts/check-ui-tokens.sh` 中 grep，步骤相同。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `... cargo test -p ol-app should_not_use_legacy_literal_heights_in_base_widgets`
 Expected: FAIL。
 
-- [ ] **Step 3: 实现控件**
+- [x] **Step 3: 实现控件**
 
 按 Interfaces 实现；所有交互控件保留 `accessible-role`/`accessible-label`/焦点环；按钮/输入/标签页新增 `take-focus()`。`FormRow` 的错误文本在控件下方占位，不改变行高。新增 `shadow-offset-y-lg`（4px，按缩放）令牌；登录/数据库配置卡使用 lg，普通卡片使用 2px。
 
-- [ ] **Step 4: 更新 Toast/Dialog/菜单基线**
+- [x] **Step 4: 更新 Toast/Dialog/菜单基线**
 
 Toast 引入 `FeatherIcon`（info/check-circle/alert-triangle/x-circle），正文可读；DialogFrame 右上 `FeatherIcon` X 按钮，footer 使用 `Theme.control_height_sm`；`ContextMenu` 菜单项渲染图标；`Input` 密码切换改眼睛图标。
 
-- [ ] **Step 5: 编译与视觉冒烟**
+- [x] **Step 5: 编译与视觉冒烟**
 
 Run: `... cargo build -p ol-app`；启动登录页/系统配置页，确认输入框高度、按钮高度、Tab 下划线、Toast（可临时触发）无裁切。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add crates/ol-app/ui/widgets crates/ol-app/ui/theme.slint crates/ol-app/ui/dialogs/form_dialog_frame.slint crates/ol-app/src/theme.rs
@@ -338,7 +340,7 @@ git commit -m "feat(ui): align base layout and form controls"
 - 表头在纵向 Flickable 之外；表体 `content-x` 同步表头 `x`；纵向/横向滚动条可见。
 - 分页四键使用 `FeatherIcon` chevrons，26px；每键 `accessible-label`。
 
-- [ ] **Step 1: 写失败测试（列模型/排序契约）**
+- [x] **Step 1: 写失败测试（列模型/排序契约）**
 
 在 `crates/ol-app/src/table.rs` 测试模块增加：
 
@@ -353,28 +355,28 @@ fn should_keep_min_width_and_stretch_separate() {
 
 再在 `ocr_log.rs` 的列测试中保持现有排序断言不变（I9 的排序扩展在 Task 9 完成；本任务只固定列模型接口）。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `... cargo test -p ol-app should_keep_min_width_and_stretch_separate`
 Expected: FAIL（字段不存在）。
 
-- [ ] **Step 3: 实现表头固定与横向同步**
+- [x] **Step 3: 实现表头固定与横向同步**
 
 把表头移出纵向 `Flickable`：外层 `VerticalLayout` 上放 `Rectangle` 表头（高 `Theme.table_header_height`，clip），下放表体 `Flickable`；表头内容 `x: body.content-x`。表体 `content-width: max(body.width, header-row.preferred-width)`，列宽 `min-width: column.min-width * 1px; horizontal-stretch: column.stretch;`。同步给所有 `TableColumn` 构造器补 `stretch`（普通文本列 1，固定宽度列 0），保持现有 `min_width` 数值以确保工作区编译通过。
 
-- [ ] **Step 4: 行状态/斑马纹/滚动条/分页图标**
+- [x] **Step 4: 行状态/斑马纹/滚动条/分页图标**
 
 行背景：`current-row == index` → `Theme.table-row-selected`；`striped && index % 2 == 1` → `Theme.bg-subtle`；hover → `Theme.bg-subtle`。`TouchArea.clicked` 设置 `current-row` 并触发 `row-activated`。用自绘 `ScrollBar`（纵向/横向）绑定 Flickable 的 `content-y`/`content-x` 与视口比例。分页四键改 `IconButton`，标签“首页/上一页/下一页/末页”。`PopupMenu` 增加 `menu-icon(id)` 映射（`edit`/`copy`/`copy-table` → Feather），Rust `ContextMenuState` 只传 id。
 
-- [ ] **Step 5: 用一个页面做视觉验证**
+- [x] **Step 5: 用一个页面做视觉验证**
 
 在 `ui/pages/user.slint` 临时接入新表格属性（`row-height: Theme.table_row_height`、`striped: true`），运行应用截图确认表头滚动不丢失、窄窗 1024×680 下列不消失；该页其余视觉由 WP5 完成。
 
-- [ ] **Step 6: 运行测试/构建**
+- [x] **Step 6: 运行测试/构建**
 
 Run: `... cargo test -p ol-app`；`... cargo clippy --workspace --all-targets -- -D warnings`。
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add crates/ol-app/ui/widgets/paginated_table.slint crates/ol-app/ui/widgets/types.slint crates/ol-app/src/table.rs crates/ol-app/src/pages crates/ol-app/ui/pages/user.slint
@@ -400,7 +402,7 @@ git commit -m "feat(table): fix header scrolling and column sizing"
 **已确认缺陷（Task 4 发现，必须本任务修复）：**
 - `shell.slint` 的 `page-fade-timer` 以 `running: false` 常量绑定；`changed current-page` 只调用 `restart()`，首次翻页后 `page-opacity` 停在 0，所有页面白屏。修复：新增 `page-fade-pending` 布尔属性，`changed current-page` 置 true，`Timer.running` 绑定该属性，`triggered` 里置 false 并恢复 opacity=1/fade-enabled=true；截图验证切页后页面可见。
 
-- [ ] **Step 1: 写失败测试（分组图标）**
+- [x] **Step 1: 写失败测试（分组图标）**
 
 ```rust
 #[test]
@@ -412,23 +414,23 @@ fn should_map_group_icons() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `... cargo test -p ol-app should_map_group_icons` → FAIL。
 
-- [ ] **Step 3: 实现侧栏视觉**
+- [x] **Step 3: 实现侧栏视觉**
 
 品牌区：`Image` 32px `app-icon.png` + 应用名 21px bolder；主题/诊断改圆形 `IconButton`（`wb_sunny`/`developer_mode`），进入 Tab 环；搜索入口加 `search` 图标与快捷键提示；导航分组行加图标、右侧 `expand_more/chevron_right`、页面行左侧竖线、选中 `accent-subtle` + `accent-fg` 600、hover `accent-subtle`、new 标签；页脚 11.2px bold subtle + Tooltip。侧栏 header padding 20/10、间距 20；页面行 29.4px、分组行 35px（按 100% 基准，随缩放折算）。
 
-- [ ] **Step 4: 导航键盘与滚动**
+- [x] **Step 4: 导航键盘与滚动**
 
 方向键移动时调用 `nav-list.viewport-y`/Flickable `content-y` 使焦点行进入视口；焦点环仅在 `nav-scope.has-focus` 时显示；鼠标点击同时更新 `nav-focus` 与 Rust 焦点行（避免单向绑定被赋值破坏）。同时修复 `page-fade-timer`：新增 `page-fade-pending` 布尔属性，`changed current-page` 置 true，`Timer.running` 绑定该属性，`triggered` 里置 false 并恢复 `page-opacity=1`/`page-fade-enabled=true`；切页截图确认不白屏。
 
-- [ ] **Step 5: 截图对照**
+- [x] **Step 5: 截图对照**
 
 运行应用，与 `%TEMP%/optilabel-ui-baseline/ocr_match.png` 并排：Logo、分组图标、行高、选中态、搜索入口、页脚一致。
 
-- [ ] **Step 6: 运行测试/静态检查并提交**
+- [x] **Step 6: 运行测试/静态检查并提交**
 
 ```bash
 ... cargo test -p ol-app nav::tests
@@ -458,7 +460,7 @@ git commit -m "feat(ui): align sidebar and navigation"
 - `AppWindow` 增加 `in property <string> app-name`；`main.rs` 在首帧前 `set_app_name(config.app.name)`，标题栏/登录/加载/关闭确认/托盘均读它。
 - DWM：`native_window.rs` 新增 `set_rounded_corners(hwnd)`，调用 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)`，失败只记录不 panic。
 
-- [ ] **Step 1: 写失败测试（窗口尺寸）**
+- [x] **Step 1: 写失败测试（窗口尺寸）**
 
 ```rust
 #[test]
@@ -468,21 +470,21 @@ fn should_size_window_to_source_ratio() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败** → `... cargo test -p ol-app should_size_window_to_source_ratio` FAIL。
+- [x] **Step 2: 运行确认失败** → `... cargo test -p ol-app should_size_window_to_source_ratio` FAIL。
 
-- [ ] **Step 3: 实现窗口尺寸/图标/应用名**
+- [x] **Step 3: 实现窗口尺寸/图标/应用名**
 
 `main.rs` 在 `ui.show()` 前取 `ui.window().current_monitor()`（不可用则回退 1200×800），计算并 `set_size`/居中；`app.slint` 的 `title`/`TitleBar.title` 绑定 `app-name`；`AppWindow.icon` 已由 Task 1 设置。
 
-- [ ] **Step 4: 顶栏视觉与交互**
+- [x] **Step 4: 顶栏视觉与交互**
 
 用户区：`account_circle` 16px + 用户名 `accent-fg`，hover `neutral-muted`；倒计时 11.2px；标题 13px muted。右侧窗口按钮：46×38，`window-pin/minimize/maximize/restore/close.svg` + `Image.colorize`，500ms Tooltip，pressed/hover；关闭 hover `danger-emphasis` + 白图标。保留窗口按钮 Tab 可达（有意差异）。
 
-- [ ] **Step 5: 用户弹层、DWM 与页面转场**
+- [x] **Step 5: 用户弹层、DWM 与页面转场**
 
 `logout-focus` 移入 `if user-popover-visible`；打开时聚焦退出、Tab 圈闭、Esc 关闭、关闭归还用户按钮。`native_window.rs` 在 `install` 后调用 DWM 圆角；`tray.rs` tooltip 用 `app.name`。页面切换恢复 500ms 淡入（`app.slint` 页面容器 opacity/动画），主题切换保持即时。
 
-- [ ] **Step 6: 截图对照并提交**
+- [x] **Step 6: 截图对照并提交**
 
 与 `ocr_match.png` 顶栏并排核对；运行 `cargo test -p ol-app`、clippy。
 
@@ -510,7 +512,7 @@ git commit -m "feat(ui): align header window shell and tray"
 - 关闭行为/退出确认：Tab/Backtab 捕获；初始焦点取消；危险按钮在左；登出/到期 `reset_dialogs` 清空所有应用级弹窗可见性。
 - 用户弹层（Task 6 遗留）：弹层根吞掉非交互区点击，避免落到 Shell 关闭层；点击顶栏窗口按钮/拖动区导致焦点移出时关闭弹层；「退出登录」按源使用整宽 danger 填充按钮 + 白字（danger-emphasis），或登记 parity。
 
-- [ ] **Step 1: 写失败测试（搜索空态/会话复位）**
+- [x] **Step 1: 写失败测试（搜索空态/会话复位）**
 
 在 `shell.rs` 测试模块增加：
 
@@ -527,21 +529,21 @@ fn should_clear_dialogs_on_session_reset() {
 
 （若已有等价测试，改为断言新弹窗可见性字段全部复位。）
 
-- [ ] **Step 2: 运行确认失败** → FAIL（字段不存在/断言不成立）。
+- [x] **Step 2: 运行确认失败** → FAIL（字段不存在/断言不成立）。
 
-- [ ] **Step 3: 实现搜索与主题**
+- [x] **Step 3: 实现搜索与主题**
 
 按 Interfaces 修改 `SearchDialog`/`ThemeDialog`；主题选项用 `FocusScope` + `focus-on-tab-navigation`，`take-focus()` 供打开时聚焦；色块 `accessible-label` 用「强调色 N」而非同名。
 
-- [ ] **Step 4: 实现诊断、关闭弹窗与用户弹层**
+- [x] **Step 4: 实现诊断、关闭弹窗与用户弹层**
 
 诊断 `IconButton`/按钮打开信息页；关闭行为/退出确认根 `FocusScope` 捕获 `Key.Tab`/`Key.Backtab` 在按钮间循环；`I4` 在 `clear_session_state`/`reset_dialogs` 中清空 `DialogState.kind` 与 `about/ocr-log/rulegen/close` 可见性。`I13`：关闭行为选择后先写配置再执行；托盘不可用回退退出确认时同样持久化选择。用户弹层：根加吞点击层；焦点移出（顶栏按钮/拖动）时关闭；退出登录改整宽 danger 填充按钮。
 
-- [ ] **Step 5: 键盘走查与截图**
+- [x] **Step 5: 键盘走查与截图**
 
 Tab 遍历侧栏主题/诊断/搜索 → 弹窗 → Esc 归还；截图搜索空态/主题弹窗/关闭弹窗，与源基线并排。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/shell.slint crates/ol-app/src/shell.rs crates/ol-app/ui/app.slint crates/ol-app/ui/dialogs/message_dialog.slint
@@ -577,7 +579,7 @@ git commit -m "feat(ui): align search theme diagnostics and close dialogs"
 - 应用名：`login.slint:96`、`loading.slint:54` 的硬编码「图码通」改为 AppWindow 的 `app-name`（Task 6 已注入），与窗口/标题栏/退出确认/托盘同源（P-290）。
 - 重试与单实例：`InstanceGuard` 需从 `main.rs` 移入可访问的持有者（如 `AppContext` 的 `Mutex<Option<InstanceGuard>>` 或专用 restart handle）；重试前显式 `take()`/drop 释放文件锁，再 `Command::new(current_exe()).spawn()` 并退出当前进程；spawn 失败保留错误页并提示日志路径。不得在仍持锁时启动新进程。
 
-- [ ] **Step 1: 写失败测试（启动到期）**
+- [x] **Step 1: 写失败测试（启动到期）**
 
 在 `pages/mod.rs` 测试模块增加（使用 FakeClock/测试 LicenseValidator 现有夹具）：
 
@@ -591,21 +593,21 @@ fn should_enforce_expiry_from_startup_countdown() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败** → FAIL。
+- [x] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现启动守卫与许可证刷新**
+- [x] **Step 3: 实现启动守卫与许可证刷新**
 
 实现 `enforce_startup_expiry`；`refresh_startup_countdown` 到期调用；`license::show` 拆出 `refresh_state` 并每秒调用；试用按钮在到期时 `enabled=false`。
 
-- [ ] **Step 4: 启动页视觉**
+- [x] **Step 4: 启动页视觉**
 
 加载页 96px Logo + spinner；许可证/登录/数据库页 card 12px 圆角/阴影、标题 24.5px、按钮 33px、输入 33px；数据库修复页独立标题/原因/预填/重试；登录页返回按钮可聚焦；开发者页焦点/密码眼睛图标。
 
-- [ ] **Step 5: 启动错误页**
+- [x] **Step 5: 启动错误页**
 
 新建 `startup_error.slint`；`app.rs` 接线「重试」→ 释放单实例锁、`std::process::Command::new(current_exe()).spawn()`、退出当前进程；失败保留页面并 toast/文案提示日志路径；「打开日志目录」用 `open` crate；「退出」走统一退出。
 
-- [ ] **Step 6: 截图/测试/提交**
+- [x] **Step 6: 截图/测试/提交**
 
 与 `loading/license/db_setup/login/developer.png` 并排；`cargo test -p ol-app pages::`；clippy。
 
@@ -638,7 +640,7 @@ git commit -m "feat(ui): align startup flow and license guards"
 - 识别日志：仅“打印时间”可排序（P-42）、详情弹窗正文 360px 且 Tab 恒回关闭（P-51）、行高 32。
 - 目标字段：工具栏图标、表格 42px、表单 130px 标签。
 
-- [ ] **Step 1: 写失败测试（排序白名单）**
+- [x] **Step 1: 写失败测试（排序白名单）**
 
 把 `ocr_log.rs` 的列测试改为断言全部源可排序列：
 
@@ -654,17 +656,17 @@ fn should_mark_all_source_columns_sortable() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败** → FAIL。
+- [x] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现 OCR 页视觉**
+- [x] **Step 3: 实现 OCR 页视觉**
 
 识别中心：40px 工具栏 + 图标（图片/重识别/打印/复制）、TitledPane/卡片阴影、左右分栏、二维码输入 select-all、字段标签/帮助图标；识别日志：表头/行高 32px、排序指示、斑马纹、详情弹窗正文可滚动且字段可 Tab；目标字段：工具栏图标、表格 42px、表单 FormRow。
 
-- [ ] **Step 4: 截图对照**
+- [x] **Step 4: 截图对照**
 
 与 `ocr_match.png`、`ocr_log.png`、`field.png` 并排；检查 1024×680 与深色。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/ocr_match.slint crates/ol-app/ui/pages/ocr_log.slint crates/ol-app/ui/pages/field.slint crates/ol-app/ui/dialogs/ocr_log_detail_dialog.slint crates/ol-app/src/pages/ocr_match.rs crates/ol-app/src/pages/ocr_log.rs crates/ol-app/src/pages/field.rs
@@ -694,11 +696,11 @@ git commit -m "feat(ui): align ocr core pages"
 - 标签模板：帮助入口 3 处、卡片折叠 2 处、子表三态全选、子表排序、待选图完整路径（P-32/P-269 已登记部分）；SubTable 仍按旧 min-width 权重布局。
 - 供应商/物料：导入中按钮禁用、导入长错误无滚动、表单标签在上而非 130px 左标签。
 
-- [ ] **Step 0: 验证 FormRow（R13）**
+- [x] **Step 0: 验证 FormRow（R13）**
 
 在供应商表单中放入一个 FormRow + Input，运行/截图检查 Input 是否横向撑满右侧剩余宽度。若否，修 `form_row.slint`（水平伸展/首选宽）并增加布局契约测试；若是，记录证据并继续。
 
-- [ ] **Step 1: 写失败测试（折叠/帮助状态）**
+- [x] **Step 1: 写失败测试（折叠/帮助状态）**
 
 在 `label_tpl.rs` 增加纯状态测试：
 
@@ -714,17 +716,17 @@ fn should_toggle_detail_cards_independently() {
 
 （若状态在 Slint 侧，改为在 `label_tpl.rs` 增加 `card_expanded` 字段与测试。）
 
-- [ ] **Step 2: 运行确认失败** → FAIL。
+- [x] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现页面视觉与交互**
+- [x] **Step 3: 实现页面视觉与交互**
 
 按测试点 + 设计 §5.5 清单；帮助图标可点击/键盘聚焦并打开 Popover；子表全选三态；排序失败时保持原序并 toast（若源排序能力无法等价实现，登记 P-296+）。
 
-- [ ] **Step 4: 截图对照**
+- [x] **Step 4: 截图对照**
 
 与 `label_tpl.png`、`sup.png`、`sup_mtrl.png` 并排；检查表格列宽、表单标签、导入错误滚动。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/label_tpl.slint crates/ol-app/ui/pages/sup.slint crates/ol-app/ui/pages/sup_mtrl.slint crates/ol-app/ui/dialogs/sup_form_dialog.slint crates/ol-app/ui/dialogs/sup_mtrl_form_dialog.slint crates/ol-app/ui/dialogs/field_form_dialog.slint crates/ol-app/ui/dialogs/tpl_sup_rel_dialog.slint crates/ol-app/ui/dialogs/tpl_rule_view_dialog.slint crates/ol-app/src/pages/label_tpl.rs crates/ol-app/src/pages/sup.rs crates/ol-app/src/pages/sup_mtrl.rs
@@ -746,19 +748,19 @@ git commit -m "feat(ui): align label template and supplier pages"
 **已确认缺口（来自审计）：**
 - 识别中仅“识别中…”文本（P-252），需遮罩+spinner；工具栏/按钮无图标；确认弹窗警示区固定 120px 可滚动；二级弹窗初始焦点/Esc 归属（P-279）。
 
-- [ ] **Step 1: 截图前先做视觉清单**
+- [x] **Step 1: 截图前先做视觉清单**
 
 对照源 `RuleGenWorkbenchDialog` 与 `%TEMP%/optilabel-ui-baseline/` 中工作台截图，列出 10 项差异（工具栏/遮罩/字符网格/弹窗 footer/按钮尺寸）。
 
-- [ ] **Step 2: 实现**
+- [x] **Step 2: 实现**
 
 替换图标、统一 40px 工具栏/26px 按钮/表单行；识别遮罩覆盖工作台内容并显示 spinner；确认弹窗正文 Flickable；保留现有拖选/键盘逻辑。
 
-- [ ] **Step 3: 截图/键盘走查**
+- [x] **Step 3: 截图/键盘走查**
 
 打开工作台 → 测试 → 确认 → 格式模板；Esc 链/焦点归还；与源截图并排。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add crates/ol-app/ui/dialogs/rulegen_workbench_dialog.slint crates/ol-app/ui/dialogs/rulegen_test_dialog.slint crates/ol-app/ui/dialogs/rulegen_confirm_dialog.slint crates/ol-app/ui/dialogs/rulegen_escape_template_dialog.slint crates/ol-app/ui/dialogs/rulegen_qr_content_dialog.slint crates/ol-app/src/pages/rulegen.rs
@@ -786,7 +788,7 @@ git commit -m "feat(ui): align rulegen workbench"
 - 打印模板：工具栏 8 个动作无图标、只读提示文字化；设计器工具箱 19 个符号字形；属性面板缺标题/分类-字母模式/搜索防抖（P-197）；设计器/打印/模板弹窗表单仍为纵向标签。
 - 打印机查询：表头/行高 32、无斑马纹/选中主色底、滚动条自绘已有但样式未对齐；行容器与 TouchArea 双重无障碍节点。
 
-- [ ] **Step 1: 写失败测试（属性模式语义）**
+- [x] **Step 1: 写失败测试（属性模式语义）**
 
 在 `printer_designer.rs` 增加（`sample_item` 可复用现有 `items_for` 夹具或构造最小 `PropertyItem`；按源 NAME 模式验证扁平且保持输入顺序）：
 
@@ -808,17 +810,17 @@ fn should_flatten_property_items_in_input_order_in_name_mode() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败** → FAIL。
+- [x] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现页面/设计器视觉与表单**
+- [x] **Step 3: 实现页面/设计器视觉与表单**
 
 按源截图替换工具栏/工具箱/属性面板图标与尺寸；恢复「属性」标题与分类/字母按钮；字母模式扁平渲染（不显示分类标题、不排序）；属性搜索防抖 400ms；设计器画布/标尺/状态栏保留现有逻辑，仅换令牌/图标。设计器/打印/模板弹窗表单改用 FormRow 130px 标签与字段错误态；打印机查询合并重复无障碍节点。
 
-- [ ] **Step 4: 截图对照**
+- [x] **Step 4: 截图对照**
 
 与 `printer_tpl.png`、`printer_query.png` 及设计器截图并排；检查工具箱 19 图标、属性面板模式、打印弹窗。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/printer_tpl.slint crates/ol-app/ui/pages/printer_query.slint crates/ol-app/ui/widgets/designer_*.slint crates/ol-app/ui/dialogs/designer_*.slint crates/ol-app/ui/dialogs/printer_*.slint crates/ol-app/src/pages/printer_tpl.rs crates/ol-app/src/pages/printer_designer.rs crates/ol-app/src/pages/printer_query.rs
@@ -843,19 +845,19 @@ git commit -m "feat(ui): align printer pages and designer"
 - 用户管理：表单标签在上（源 130px 左标签）、表格 32/32（源 40/42）、工具栏无图标。
 - 数据库查询：字段表列头不可排序、长文本省略号而非折行、类型列无长度、右键菜单无图标。
 
-- [ ] **Step 1: 视觉清单**
+- [x] **Step 1: 视觉清单**
 
 对照 `user.png`、`database_query.png` 列出差异（工具栏/表格/表单/右键菜单）。
 
-- [ ] **Step 2: 实现**
+- [x] **Step 2: 实现**
 
 替换图标/令牌；字段表用 `TableColumn` 新模型并支持排序回调；长文本单元格 `wrap: word-wrap` + 行高自适应（该表独立实现，不改 `PaginatedTableView`）。
 
-- [ ] **Step 3: 截图/键盘走查**
+- [x] **Step 3: 截图/键盘走查**
 
 表格 Tab/方向键、右键菜单外点关闭、复制动作；与源截图并排。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/user.slint crates/ol-app/ui/pages/database_query.slint crates/ol-app/ui/dialogs/user_form_dialog.slint crates/ol-app/src/pages/user.rs crates/ol-app/src/pages/database_query.rs
@@ -882,7 +884,7 @@ git commit -m "feat(ui): align user and database query pages"
 - 系统配置：全宽 16px（源 800px 居中 + 50px）、卡片无阴影/标题 14px、帮助仅 hover Tooltip、加载失败整页禁用。
 - 通用弹窗：MessageDialog 正文无滚动（Task 10 已补限高滚动，本任务统一）；footer 按钮因 `alignment: start` 贴左而非右对齐（R13 同类 stretch 失效）；About/ImagePreview 无右上 X/图标/阴影；表单 footer 32px（源 26px）。
 
-- [ ] **Step 1: 写失败测试（重试状态）**
+- [x] **Step 1: 写失败测试（重试状态）**
 
 在 `system_config.rs` 增加纯状态辅助：
 
@@ -897,17 +899,17 @@ fn should_expose_load_error_and_clear_on_retry() {
 }
 ```
 
-- [ ] **Step 2: 运行确认失败** → FAIL。
+- [x] **Step 2: 运行确认失败** → FAIL。
 
-- [ ] **Step 3: 实现系统配置与弹窗**
+- [x] **Step 3: 实现系统配置与弹窗**
 
 `PageContainer` 受限模式；卡片标题/阴影/帮助；加载失败页内错误条 + 重试按钮（调用现有 reload）；MessageDialog 正文 `Flickable` + 固定 footer；所有弹窗右上 X、footer 26px。
 
-- [ ] **Step 4: 截图对照**
+- [x] **Step 4: 截图对照**
 
 与 `system_config.png` 并排；检查 800px 居中、卡片阴影、帮助 Popover、错误态。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/ol-app/ui/pages/system_config.slint crates/ol-app/ui/dialogs/about_dialog.slint crates/ol-app/ui/dialogs/message_dialog.slint crates/ol-app/ui/dialogs/image_preview_dialog.slint crates/ol-app/ui/dialogs/form_dialog_frame.slint crates/ol-app/src/pages/system_config.rs crates/ol-app/src/shell.rs
@@ -927,7 +929,7 @@ git commit -m "feat(ui): align system config and shared dialogs"
 **Interfaces:**
 - 无新接口；只更新文档与补漏。
 
-- [ ] **Step 1: 全量质量门**
+- [x] **Step 1: 全量质量门**
 
 ```bash
 PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH" PERL="$TEMP/optilabel-tools/strawberry/perl/bin/perl.exe" cargo fmt --all
@@ -937,19 +939,19 @@ PATH="$TEMP/optilabel-tools/cmake/bin:$TEMP/optilabel-tools/nasm:$PATH" PERL="$T
 
 Expected: 全绿；记录测试数量。
 
-- [ ] **Step 2: 全量截图与键盘/缩放/暗色走查**
+- [x] **Step 2: 全量截图与键盘/缩放/暗色走查**
 
 按 `%TEMP%/optilabel-ui-baseline/` 逐页并排；50/100/150/200% 代表页；浅/深主题；Tab 全链路；无缺图/溢出/不可见焦点。截图存 `%TEMP%/optilabel-ui-after/`。
 
-- [ ] **Step 3: 更新规格**
+- [x] **Step 3: 更新规格**
 
 `docs/specs/06-ui-capabilities.md`：表格行高默认 42（OcrLog 32）、图标体系为 Ikonli 字体、页面容器 5/50+800、主题保持简化、窗口按钮键盘可达等有意差异；删除“assets/icons SVG”旧描述。
 
-- [ ] **Step 4: 更新 parity**
+- [x] **Step 4: 更新 parity**
 
 `docs/parity/README.md` 从 P-296 起登记：源/渲染差异、窗口按钮焦点、主题简化、Snap/Splash 排除、图标字体来源与许可、表格排序实现差异；订正 P-42/P-257/P-260/P-261/P-262/P-294。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add docs/specs/06-ui-capabilities.md docs/parity/README.md docs/build-notes.md docs/superpowers/plans/2026-12-28-ui-parity-plan.md

@@ -4,7 +4,8 @@
 
 ## 1. 窗口与无边框
 
-- Slint 主窗口 `no-frame: true`，自绘标题栏 40px（左：用户/倒计时；中：应用名；右：置顶/最小化/最大化/关闭，46×38 按钮）。
+- Slint 主窗口 `no-frame: true`，自绘标题栏 40px（左：用户/倒计时；中：应用名；右：置顶/最小化/最大化/关闭，46×38 按钮）。窗口控制按钮可 Tab 聚焦，Enter/Space 等价点击；源系统按钮不可聚焦，属有声明的有意差异（parity P-297）。
+- 初始窗口按屏幕 75%×80% 居中，最小 1024×680；应用名由配置 `app.name` 注入窗口标题、标题栏、登录/加载/关闭确认与托盘（P-290）。
 - **拖动**：标题栏 TouchArea 触发 `window.drag_window()`（Slint 1.19 Window API；底层 winit）。无该 API 时回退 Win32 `ReleaseCapture + SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`（`windows` crate）。
 - **边缘缩放**：主窗口用 `windows` crate `SetWindowSubclass` 处理 `WM_NCHITTEST`，在非最大化时对 8px 边缘返回 `HTLEFT/HTRIGHT/HTTOP/...` 实现原生缩放；`WM_GETMINMAXINFO` 约束最小 1024×680。
 - **双击标题栏**：切换最大化/还原（Slint `window.set_maximized`）。
@@ -25,7 +26,9 @@
 
 | 控件 | 契约 |
 |---|---|
-| Button / IconButton | variant：primary/secondary/outline/danger/ghost；small(26px) 与常规(32px)；hover/pressed/disabled/focus-ring；手型光标 |
+| Button / IconButton | variant：primary/secondary/outline/danger/ghost；small(26px) 与常规(33px)；hover/pressed/disabled/focus-ring；手型光标 |
+| PageContainer | 全尺寸页 padding 5px；受限页 padding 50px、内容最大宽 800px 居中（仅系统配置） |
+| ListToolbar / FormRow | 工具栏 40px、控件 26px、图标 14px、小字号 11.2px；表单标签 130px 左对齐 11.2px muted，右侧控件拉伸 |
 | Input / PasswordInput / TextArea | 占位符、错误红框、眼睛切换（PasswordInput）、Enter 提交回调、`accessible-label` |
 | ComboBox | 可搜索变体（过滤下拉）、`label (value)` 项渲染、自定义提示项、空值 |
 | CheckBox / Switch / Radio | 标准 |
@@ -41,33 +44,35 @@
 | Tag / Badge / StatusDot / Card / TitledPanel | 展示类 |
 
 - 所有可交互控件支持键盘焦点与 `accessibility-role`/`accessibility-label`；焦点环可见。
-- 图标：内嵌 SVG 图标集（`assets/icons/`）。
+- 图标：Ikonli 字体承载 72 个源图标（Feather MIT + Material Icons Outlined Apache-2.0，随仓库打包于 `ui/fonts/icons/`，映射在 `ui/icons/`）；窗口控制/置顶图标与品牌 Logo 使用源 SVG/PNG 资产（`ui/assets/`）；不再使用字体内嵌 SVG 图标集。Material 家族源 Filled/Sharp 字形以 Outlined 字重替换（parity P-296）。
 - `PopupMenu`（表格右键菜单、数据库查询右键菜单等）在根内以绝对定位 overlay 呈现，不使用 `PopupWindow` 定位。
 
 ## 4. 表格（PaginatedTableView）
 
-- 首列勾选（40px；表头三态全选）；业务列按 `minWidth` 比例平铺、禁止拖拽调宽；横向滚动。
+- 首列勾选（40px；表头三态全选）；业务列使用「像素最小宽 + 伸展权重」模型，禁止拖拽调宽；窄窗不再压缩或省列，改为横向滚动。
+- 表头 40px、加粗，固定在纵向滚动区之外；表体 `content-x` 与表头同步，可见横向/纵向滚动条；排序指示在表头。
 - 服务端分页：`PageQuery{pageIndex 0-based, pageSize∈{10,20,50,100}, sort(单列, key, asc/desc), filters}`；默认 `updated_at DESC`；底栏：左「未选中/已选中 N 项」；右「共 N 条 每页[..] 首页/上页 第 X/Y 页 下页/尾页 页码输入跳转」。
 - 翻页/改页大小/排序 → 清空选中并重查；**当前页删空且非首页 → 自动回退重查**（页码减一）。
-- 行：固定行高（默认 32，OcrLog 一致）；双击=查看；右键=编辑/复制（可空）；截断文本悬停 0.5 秒 Tooltip。
+- 行：固定行高默认 42px（识别日志 32px）；斑马纹、行 hover、单击选中（`current-row`）、手型光标；双击=查看；右键=编辑/复制（可空）；截断文本悬停 0.5 秒 Tooltip。
 - 列类型：文本、时间（`yyyy-MM-dd HH:mm:ss`）、启用（已启用/已禁用）、状态（成功绿/失败红居中）、数字居中。
 - 空态占位文案；加载中 Skeleton。
-- P2 识别日志页仅「打印时间」列可排序（源状态与审计列也可排序，见 `docs/parity/README.md` P-42）；其余列点击表头不改变排序。
+- 识别日志页状态/审计/业务列全部可排序（状态、创建/更新时间与审计人、识别号、图像路径、OCR 结果、二维码结果、匹配数据、打印时间）；服务端按白名单重查，源为 JavaFX 表头客户端排序（差异见 parity P-42/P-299）。
+- 单元格使用 7px 水平内边距；源 JavaFX 表格的纵向网格线与可变行高不复制（数据库查询字段表另以独立表格实现折行，parity P-300）。
 
 ## 5. 弹窗栈（DialogHost）
 
-- 实现：主窗口最上层 overlay（Stack）；每个弹窗为独立 Slint 组件实例，通过 Rust `DialogState` 驱动；嵌套/多层后开在上，关闭销毁该层。
+- 实现：内容区最上层 overlay（Stack；非全屏时避开 40px 顶栏，标题栏关闭按钮仍可点；全屏覆盖整窗）；每个弹窗为独立 Slint 组件实例，通过 Rust `DialogState` 驱动；嵌套/多层后开在上，关闭销毁该层。
 - 模态遮罩；默认持久弹窗（`persistent=true`）点击遮罩不关闭，Esc 触发取消/关闭按钮动作；仅 ImagePreviewDialog 不响应 Esc/遮罩、仅头部关闭按钮可关闭；SearchDialog/ThemeDialog 保留点击遮罩/Esc 关闭规则。
 - 按钮区右下对齐，顺序从左到右：确认/编辑在前、取消/关闭在后；默认按钮 Enter 触发、取消按钮 Esc 触发；危险确认（DANGER_CONFIRM）危险按钮在左、取消在右，**取消为默认且初始焦点**，Enter/Esc 均触发取消，红色按钮非默认，带警示横幅；查看可编辑弹窗 Enter=编辑；单行 `Input.accepted` 与默认动作/Enter 一致。
 - 初始焦点、焦点陷阱（Tab 圈闭）、关闭后焦点归还。
 - 类型：
   - `FormDialog`：标题+表单+「确认」「取消」；查看模式「编辑」「关闭」（编辑在前、关闭在后，可切编辑）；宽 480 可配（Sup 480、SupMtrl 480、User 560、关联供应商 600、规则查看 600、模板 520）。
   - `MessageDialog`：ERROR/WARNING（单「关闭」）/CONFIRM（「确认」「取消」）/DANGER_CONFIRM（危险按钮在左、「取消」在右）；可折叠 detail。
-  - `SearchDialog`（600×600）：输入即过滤，匹配标题、简单类名（如 `OcrMatchView`）、关键词（如 `sys`）与拼音全拼/首字母；结果 `父分组 › 页面名`，↓/Enter/双击/「打开」导航。
-  - `ImagePreviewDialog`：标题=文件名，无 footer；`persistent=true` 仅头部关闭按钮可关闭，Esc/遮罩不关闭。
-  - `OcrLogDetailDialog`（识别日志只读详情，宽 600）：仅「关闭」按钮；初始焦点与 Tab 焦点均落在「关闭」（只读字段不参与 Tab 遍历），Esc/Enter 关闭；可见性由 `DialogState.kind == 11` 控制，`OcrLogDetailState.visible` 仅为状态镜像（P-51）。
+  - `SearchDialog`（600×600）：输入即过滤，匹配标题、简单类名（如 `OcrMatchView`）、关键词（如 `sys`）与拼音全拼/首字母；空关键字不返回结果（显示「您的搜索结果将显示在此处」）；结果 `父分组 › 页面名`，单击仅选中，双击/结果列表 Enter/「打开」导航；输入框 Enter 不直接打开（P-255）。
+  - `ImagePreviewDialog`：标题=文件名，无 footer；`persistent=true` 仅头部关闭按钮可关闭，Esc/遮罩不关闭；弹窗宿主覆盖内容区（含侧栏，不含标题栏），预览卡按整窗居中，源挂载于 `#app-body`（parity P-303）。
+  - `OcrLogDetailDialog`（识别日志只读详情，宽 600）：初始焦点「关闭」；Tab 依次遍历只读字段与「关闭」/右上 X（字段可聚焦复制，P-51 已修复）；Esc/Enter 关闭；可见性由 `DialogState.kind == 11` 控制，`OcrLogDetailState.visible` 仅为状态镜像。
   - `AboutDialog`（宽 420）：应用名、版本、OS、Rust 版本、授权状态、到期时间、首次启动。
-  - 专用：CloseActionDialog、ThemeDialog（3 列缩略图）、PrintDialog（Chrome 式：左参数 300px + 右预览 544×420，防抖 300ms）、RuleGen 工作台（全幅 90%）。
+  - 专用：CloseActionDialog、ThemeDialog（标题「选择主题」、无 footer、3 列视觉网格：浅/深 2 卡 + 5 强调色 + 界面缩放，点击即应用，P-04）、PrintDialog（Chrome 式：左参数 300px + 右预览 544×420，防抖 300ms）、RuleGen 工作台（全幅 90%）。
 
 ## 6. 外部能力 crate
 
@@ -97,11 +102,11 @@
 
 ## 8. 主题与缩放
 
-- 主题 token 全局结构 `Theme`（`ui/theme.slint`）：colors（bg/surface/border/text/muted/primary/primary-hover/on-primary/scrim/danger/warning/success）、radius、spacing-0/1/2/4/6/8/10/12/14/16/20/24/32、font-size、row-height；设计器另有 paper-fill 等专用令牌；组件仅引用 token，UI 中已无 spacing/padding 字面量（parity P-86）。
-- 浅色/深色 + 强调色 + 内置主题（Primer Light/Dark、Nord Light/Dark、Dracula、Cupertino Light/Dark）；持久化到 `data/preferences.json`（或配置目录），启动应用；ThemeDialog 点击即切换。
-- UI 缩放：离散档 50/75/80/90/100/110/125/150/175/200，在主题弹窗「界面缩放」选择，作用于全局字号、表格行高与 spacing 间距令牌（Rust 计算 scale 注入 Theme），即时生效并持久化，无需重启。
+- 主题 token 全局结构 `Theme`（`ui/theme.slint`）：Primer Light/Dark 色阶（bg/bg-subtle/bg-inset/fg/fg-muted/fg-subtle/border/accent-fg/accent-emphasis/accent-subtle/neutral-muted/danger/danger-fg/success*/warning*/shadow/table-row-selected）、radius、spacing-0/1/2/4/6/8/10/12/14/16/20/24/32、字号、控件高度、工具栏/表头/表格行高、阴影；设计器另有 paper-fill 等专用令牌；组件仅引用 token，UI 中已无 spacing/padding 字面量（parity P-86）。
+- 主题模型保持简化：浅色/深色 + 5 个强调色（蓝/紫/绿/橙/红）+ 离散界面缩放，持久化到 `data/preferences.json`（或配置目录），启动应用；不恢复源项目约 30 套命名主题库及外部 CSS 导入（P-04 已签收）。
+- UI 缩放：离散档 50/75/80/90/100/110/125/150/175/200，在主题弹窗「界面缩放」选择，作用于全局字号、控件高度、圆角、图标、表格行高与 spacing 间距令牌（Rust 计算 scale 注入 Theme），即时生效并持久化，无需重启。
 - UI 字体：Inter 全字重随仓库打包于 `crates/ol-app/ui/fonts/Inter`（OFL 授权），Slint 编译期嵌入并设为窗口默认字体；打印字体目录为 `data/fonts`（见打印规格）。
-- 页面切换淡入 150–300ms（实现 200ms）；登录页/主窗口切换允许简化为 150–300ms 淡入（当前直接切换，未做专用转场）；不要求与源慢动画一致。
+- 页面切换保留 500ms 淡入（源 `MainLayer`）；主题切换为即时应用，不恢复源 750ms 淡出。
 
 ## 9. 会话域与页面缓存
 
@@ -112,10 +117,10 @@
 ## 10. P2 识别页面实现补充（2026-12-21）
 
 - 识别中心图片预览：`Flickable` + `Image(image-fit: contain)` 按面板宽度等比换算高度，过高时可在框内纵向拖动；不实现缩放（源 ScrollPane 亦无缩放）。
-- 二维码输入：`TextArea(submit-on-enter)` 回车提交并阻止换行；P2 不在提交后/识别回填后全选输入框（P-43）。
+- 二维码输入：`TextArea(submit-on-enter)` 回车提交并阻止换行；入框（聚焦后）、提交与识别回填后均全选输入框（P-43 已修复）。
 - 「识别内容」默认收起；展开后显示识别元信息、只读 OCR 原文与「复制原文」按钮；「未识别到任何模板」/「识别失败: 原因」文案逐字对齐 02 规格。
 - 目标字段输入行带 `accessible-label`，编辑即时更新模型、失焦提交最终值；无字段显示「无目标字段」；供应商候选少于 2 家或历史恢复时下拉禁用。
-- 识别日志：匹配方式为「全部」时关键字输入清空并禁用；Enter 触发查询；筛选、分页、排序经服务端重查；双击行打开只读详情，删除前确认并在成功后清选中刷新。
+- 识别日志：匹配方式为「全部」时关键字输入清空并禁用；Enter 触发查询；筛选、分页与全列排序经服务端重查；双击行打开只读详情，删除前确认并在成功后清选中刷新。
 
 ## 11. 2026-12-28 交互对齐补充
 
