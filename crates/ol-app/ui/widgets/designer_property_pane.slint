@@ -70,15 +70,21 @@ export global DesignerPropertyState {
     in-out property <[DesignerPropertyRow]> rows;
     // 扁平下拉选项。
     in-out property <[DesignerPropertyOption]> options;
-    // 搜索关键字（回车/失焦提交过滤）。
+    // 搜索关键字（输入即写入；Rust 侧 400ms 防抖后应用过滤）。
     in-out property <string> search;
+    // 排列模式：0 分类、1 字母（Rust 侧按模式排序同分类内属性行）。
+    in-out property <int> mode: 0;
     // VIEW 只读整体禁用。
     in-out property <bool> view-mode: false;
 
     // 切换分类展开（分类显示名）。
     callback toggle-group(string);
-    // 搜索关键字变化（回车/失焦）。
+    // 搜索输入变化（Rust 侧 400ms 防抖）。
+    callback search-edited(string);
+    // 搜索关键字立即生效（回车/失焦）。
     callback search-changed(string);
+    // 切换排列模式（0 分类、1 字母）。
+    callback mode-changed(int);
     // 文本值提交（属性键、输入文本）。
     callback commit-text(string, string);
     // 布尔值提交（属性键、勾选状态）。
@@ -91,6 +97,86 @@ export global DesignerPropertyState {
     callback pick-image(string);
     // 执行批量动作（属性键）。
     callback run-action(string);
+}
+
+// 排列模式按钮：分类/字母互斥切换，紧凑分段样式（源 .designer-property-mode）。
+component DesignerModeButton inherits Rectangle {
+    // 按钮文案。
+    in property <string> text;
+    // 是否选中。
+    in property <bool> selected: false;
+    // 是否可用（VIEW 模式禁用）。
+    in property <bool> enabled: true;
+    // 点击切换。
+    callback clicked();
+
+    width: 46px;
+    height: 24px;
+    border-radius: Theme.designer-radius-md;
+    background: !root.enabled
+        ? Theme.surface
+        : (mode-touch.has-hover ? Theme.neutral-muted : Theme.surface);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent-emphasis : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.55;
+
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    forward-focus: mode-scope;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.font-small;
+        font-weight: root.selected ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    // 焦点环：选中描边之外再叠 2px 主色内描边。
+    if mode-scope.has-focus && root.enabled : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.designer-radius-md;
+        border-width: Theme.focus-ring-width;
+        border-color: Theme.accent-emphasis;
+        background: transparent;
+        accessible-role: none;
+    }
+
+    mode-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            mode-scope.focus();
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    mode-scope := FocusScope {
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
 }
 
 // 属性行：标签 + 按编辑器形态渲染的控件。
@@ -604,19 +690,59 @@ export component DesignerPropertyPane inherits Rectangle {
     accessible-role: list;
     accessible-label: "属性";
 
-    // 搜索框：回车/失焦提交关键字（源 400ms 防抖的等价收敛点）。
+    // 头部：标题 + 分类/字母模式切换（源标题 TEXT_BOLD，按钮小号）。
+    Text {
+        x: 8px;
+        y: 4px;
+        width: parent.width - 116px;
+        height: 24px;
+        text: "属性";
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        font-weight: 600;
+        vertical-alignment: center;
+        accessible-role: text;
+    }
+
+    mode-category := DesignerModeButton {
+        x: parent.width - 102px;
+        y: 4px;
+        text: "分类";
+        selected: DesignerPropertyState.mode == 0;
+        enabled: !DesignerPropertyState.view-mode;
+        clicked => {
+            DesignerPropertyState.mode-changed(0);
+        }
+    }
+
+    mode-name := DesignerModeButton {
+        x: parent.width - 52px;
+        y: 4px;
+        text: "字母";
+        selected: DesignerPropertyState.mode == 1;
+        enabled: !DesignerPropertyState.view-mode;
+        clicked => {
+            DesignerPropertyState.mode-changed(1);
+        }
+    }
+
+    // 搜索框：输入即经 Rust 400ms 防抖应用，回车/失焦立即应用。
     search-input := Input {
         x: 6px;
-        y: 6px;
+        y: 32px;
         width: parent.width - 12px;
-        height: 30px;
+        height: 26px;
         text <=> DesignerPropertyState.search;
         placeholder: "搜索属性…";
         label: "搜索属性";
+        font-size: Theme.font-small;
         swallow-escape: true;
         enabled: !DesignerPropertyState.view-mode;
         focus-changed(focused) => {
             DesignerPaneState.text-focus-changed(focused);
+        }
+        edited(text) => {
+            DesignerPropertyState.search-edited(text);
         }
         accepted => {
             DesignerPropertyState.search-changed(search-input.text);
@@ -629,7 +755,7 @@ export component DesignerPropertyPane inherits Rectangle {
     // 无匹配行提示。
     if DesignerPropertyState.rows.length == 0 : Text {
         x: 8px;
-        y: 44px;
+        y: 66px;
         width: parent.width - 16px;
         text: "无匹配属性";
         color: Theme.muted;
@@ -640,9 +766,9 @@ export component DesignerPropertyPane inherits Rectangle {
 
     Flickable {
         x: 0;
-        y: 42px;
+        y: 64px;
         width: 100%;
-        height: parent.height - 42px;
+        height: parent.height - 64px;
         content-width: self.width;
         content-height: Math.max(group-stack.preferred-height, self.height);
         content-y <=> DesignerPaneState.property-scroll-y;

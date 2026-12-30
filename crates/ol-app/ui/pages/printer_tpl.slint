@@ -7,7 +7,11 @@
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboItem } from "../widgets/types.slint";
+import { ListToolbar } from "../widgets/list_toolbar.slint";
+import { PageContainer } from "../widgets/page_container.slint";
 import { PaginatedTableView, TableColumn, TableRow } from "../widgets/paginated_table.slint";
+import { FeatherIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { PrinterDesignerPane } from "printer_designer.slint";
 
 // 打印模板分页表格全局状态：与 Rust PagedTableState 一一对应。
@@ -176,259 +180,278 @@ export component PrinterTplPage inherits Rectangle {
     height: 100%;
     background: Theme.bg;
 
-    // 列表视图：工具栏 + 分页表格。
-    if !PrinterTplPageState.detail-visible : VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    // 全尺寸页面容器：外边距 5px（源全尺寸页），列表/详情共用。
+    PageContainer {
+        full-size: true;
 
-        // 顶部工具栏：新增、删除、测试打印与弹性空白。
-        HorizontalLayout {
-            height: 32px;
+        // 列表视图：40px 图标工具栏 + 分页表格。
+        if !PrinterTplPageState.detail-visible : VerticalLayout {
             spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
 
-            Button {
-                text: "新增";
-                small: true;
-                clicked => {
-                    PrinterTplPageState.add-clicked();
+            // 顶部工具栏：新增（主）/删除（危险）/测试打印（描边），图标对齐源 Feather。
+            ListToolbar {
+                search-visible: false;
+                actions: [
+                    {
+                        id: "add",
+                        label: "新增",
+                        glyph: FeatherIcons.plus,
+                        family: 0,
+                        enabled: true,
+                        variant: 0,
+                    },
+                    {
+                        id: "delete",
+                        label: "删除",
+                        glyph: FeatherIcons.trash,
+                        family: 0,
+                        enabled: PrinterTplPageState.can-delete,
+                        variant: 3,
+                    },
+                    {
+                        id: "test-print",
+                        label: "测试打印",
+                        glyph: FeatherIcons.printer,
+                        family: 0,
+                        enabled: PrinterTplPageState.can-test-print,
+                        variant: 2,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "add" {
+                        PrinterTplPageState.add-clicked();
+                    } else if id == "delete" {
+                        PrinterTplPageState.delete-clicked();
+                    } else if id == "test-print" {
+                        PrinterTplPageState.test-print-clicked();
+                    }
                 }
             }
 
-            Button {
-                text: "删除";
-                small: true;
-                variant: 3;
-                enabled: PrinterTplPageState.can-delete;
-                clicked => {
-                    PrinterTplPageState.delete-clicked();
-                }
-            }
+            // 分页表格：勾选列内置 40px，双击查看、右键编辑/复制。
+            PaginatedTableView {
+                vertical-stretch: 1;
+                columns: PrinterTplPageState.columns;
+                rows: PrinterTplPageState.rows;
+                total-elements: PrinterTplPageState.total-elements;
+                page-index: PrinterTplPageState.page-index;
+                page-size: PrinterTplPageState.page-size;
+                total-pages: PrinterTplPageState.total-pages;
+                selection-text: PrinterTplPageState.selection-text;
+                select-all-state: PrinterTplPageState.select-all-state;
+                sort-key: PrinterTplPageState.sort-key;
+                sort-asc: PrinterTplPageState.sort-asc;
+                loading: PrinterTplPageState.loading;
+                allow-edit: true;
+                allow-copy: true;
+                edit-label: "编辑";
+                copy-label: "复制";
 
-            Button {
-                text: "测试打印";
-                small: true;
-                variant: 2;
-                enabled: PrinterTplPageState.can-test-print;
-                clicked => {
-                    PrinterTplPageState.test-print-clicked();
+                select-row(id) => {
+                    PrinterTplPageState.select-row(id);
                 }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
+                select-all => {
+                    PrinterTplPageState.select-all();
+                }
+                sort-requested(key) => {
+                    PrinterTplPageState.sort-requested(key);
+                }
+                page-requested(page) => {
+                    PrinterTplPageState.page-requested(page);
+                }
+                page-size-changed(size) => {
+                    PrinterTplPageState.page-size-changed(size);
+                }
+                jump-requested(text) => {
+                    PrinterTplPageState.jump-requested(text);
+                }
+                row-view(id) => {
+                    PrinterTplPageState.row-view(id);
+                }
+                row-edit(id) => {
+                    PrinterTplPageState.row-edit(id);
+                }
+                row-copy(id) => {
+                    PrinterTplPageState.row-copy(id);
+                }
             }
         }
 
-        // 分页表格：勾选列内置 40px，双击查看、右键编辑/复制。
-        PaginatedTableView {
-            vertical-stretch: 1;
-            columns: PrinterTplPageState.columns;
-            rows: PrinterTplPageState.rows;
-            total-elements: PrinterTplPageState.total-elements;
-            page-index: PrinterTplPageState.page-index;
-            page-size: PrinterTplPageState.page-size;
-            total-pages: PrinterTplPageState.total-pages;
-            selection-text: PrinterTplPageState.selection-text;
-            select-all-state: PrinterTplPageState.select-all-state;
-            sort-key: PrinterTplPageState.sort-key;
-            sort-asc: PrinterTplPageState.sort-asc;
-            loading: PrinterTplPageState.loading;
-            allow-edit: true;
-            allow-copy: true;
-            edit-label: "编辑";
-            copy-label: "复制";
+        // 详情视图：40px 图标工具栏 + VIEW 只读提示条 + 可滚动设计器五区布局。
+        if PrinterTplPageState.detail-visible : VerticalLayout {
+            spacing: Theme.spacing-0;
 
-            select-row(id) => {
-                PrinterTplPageState.select-row(id);
-            }
-            select-all => {
-                PrinterTplPageState.select-all();
-            }
-            sort-requested(key) => {
-                PrinterTplPageState.sort-requested(key);
-            }
-            page-requested(page) => {
-                PrinterTplPageState.page-requested(page);
-            }
-            page-size-changed(size) => {
-                PrinterTplPageState.page-size-changed(size);
-            }
-            jump-requested(text) => {
-                PrinterTplPageState.jump-requested(text);
-            }
-            row-view(id) => {
-                PrinterTplPageState.row-view(id);
-            }
-            row-edit(id) => {
-                PrinterTplPageState.row-edit(id);
-            }
-            row-copy(id) => {
-                PrinterTplPageState.row-copy(id);
-            }
-        }
-    }
-
-    // 详情视图：工具栏 + VIEW 只读提示条 + 可滚动设计器五区布局。
-    if PrinterTplPageState.detail-visible : VerticalLayout {
-        spacing: Theme.spacing-0;
-
-        // 详情工具栏：[新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]。
-        Rectangle {
-            width: 100%;
-            height: 36px;
-            background: Theme.surface;
-
+            // 详情工具栏：[新增][复制][编辑][保存][放弃][删除] Spacer [打印] | [返回]。
             Rectangle {
-                y: parent.height - 1px;
                 width: 100%;
-                height: 1px;
-                background: Theme.border;
-            }
-
-            HorizontalLayout {
-                x: 12px;
-                y: 0;
-                width: parent.width - 24px;
-                height: parent.height - 1px;
-                spacing: Theme.spacing-8;
-                cross-axis-alignment: center;
-
-                Button {
-                    text: "新增";
-                    small: true;
-                    enabled: PrinterTplPageState.add-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-add-clicked();
-                    }
-                }
-
-                Button {
-                    text: "复制";
-                    small: true;
-                    variant: 2;
-                    enabled: PrinterTplPageState.copy-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-copy-clicked();
-                    }
-                }
-
-                Button {
-                    text: "编辑";
-                    small: true;
-                    variant: 2;
-                    enabled: PrinterTplPageState.edit-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-edit-clicked();
-                    }
-                }
-
-                Button {
-                    text: "保存";
-                    small: true;
-                    enabled: PrinterTplPageState.save-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-save-clicked();
-                    }
-                }
-
-                Button {
-                    text: "放弃";
-                    small: true;
-                    variant: 2;
-                    enabled: PrinterTplPageState.revert-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-revert-clicked();
-                    }
-                }
-
-                Button {
-                    text: "删除";
-                    small: true;
-                    variant: 3;
-                    enabled: PrinterTplPageState.delete-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-delete-clicked();
-                    }
-                }
+                height: Theme.toolbar-height;
+                background: Theme.bg;
 
                 Rectangle {
-                    horizontal-stretch: 1;
-                }
-
-                Button {
-                    text: "打印";
-                    small: true;
-                    variant: 2;
-                    enabled: PrinterTplPageState.print-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-print-clicked();
-                    }
-                }
-
-                // 竖直分割线隔离打印（模板操作）与返回（视图导航）。
-                Rectangle {
-                    width: 1px;
-                    height: 18px;
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
                     background: Theme.border;
-                    accessible-role: none;
                 }
 
-                Button {
-                    text: "返回";
-                    small: true;
-                    variant: 2;
-                    enabled: PrinterTplPageState.back-enabled;
-                    clicked => {
-                        PrinterTplPageState.detail-back();
+                HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 1px;
+                    spacing: Theme.spacing-8;
+                    cross-axis-alignment: center;
+
+                    Button {
+                        text: "新增";
+                        small: true;
+                        icon-glyph: FeatherIcons.plus;
+                        enabled: PrinterTplPageState.add-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-add-clicked();
+                        }
+                    }
+
+                    Button {
+                        text: "复制";
+                        small: true;
+                        variant: 2;
+                        icon-glyph: FeatherIcons.copy;
+                        enabled: PrinterTplPageState.copy-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-copy-clicked();
+                        }
+                    }
+
+                    Button {
+                        text: "编辑";
+                        small: true;
+                        variant: 2;
+                        icon-glyph: FeatherIcons.edit;
+                        enabled: PrinterTplPageState.edit-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-edit-clicked();
+                        }
+                    }
+
+                    Button {
+                        text: "保存";
+                        small: true;
+                        icon-glyph: FeatherIcons.save;
+                        enabled: PrinterTplPageState.save-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-save-clicked();
+                        }
+                    }
+
+                    Button {
+                        text: "放弃";
+                        small: true;
+                        variant: 2;
+                        icon-glyph: FeatherIcons.rotate_ccw;
+                        enabled: PrinterTplPageState.revert-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-revert-clicked();
+                        }
+                    }
+
+                    Button {
+                        text: "删除";
+                        small: true;
+                        variant: 3;
+                        icon-glyph: FeatherIcons.trash;
+                        enabled: PrinterTplPageState.delete-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-delete-clicked();
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    Button {
+                        text: "打印";
+                        small: true;
+                        variant: 2;
+                        icon-glyph: FeatherIcons.printer;
+                        enabled: PrinterTplPageState.print-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-print-clicked();
+                        }
+                    }
+
+                    // 竖直分割线隔离打印（模板操作）与返回（视图导航）。
+                    Rectangle {
+                        width: 1px;
+                        height: 20px;
+                        background: Theme.border;
+                        accessible-role: none;
+                    }
+
+                    Button {
+                        text: "返回";
+                        small: true;
+                        variant: 2;
+                        icon-glyph: FeatherIcons.arrow_left;
+                        enabled: PrinterTplPageState.back-enabled;
+                        clicked => {
+                            PrinterTplPageState.detail-back();
+                        }
                     }
                 }
             }
-        }
 
-        // VIEW 只读提示条：位于设计器外层，不随设计器整体禁用变灰。
-        if PrinterTplPageState.readonly-hint-visible : Rectangle {
-            width: 100%;
-            height: 28px;
-            background: Theme.surface;
-
-            Rectangle {
-                y: parent.height - 1px;
+            // VIEW 只读提示条：位于设计器外层，不随设计器整体禁用变灰；锁图标对齐源提示条。
+            if PrinterTplPageState.readonly-hint-visible : Rectangle {
                 width: 100%;
-                height: 1px;
-                background: Theme.border;
-            }
+                height: 28px;
+                background: Theme.surface;
 
-            HorizontalLayout {
-                x: 12px;
-                y: 0;
-                width: parent.width - 24px;
-                height: parent.height - 1px;
-                spacing: Theme.spacing-6;
-                cross-axis-alignment: center;
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border;
+                }
 
-                Text {
-                    text: "只读模式：点击工具栏「编辑」后可修改模板";
-                    color: Theme.muted;
-                    font-size: Theme.font-size-sm;
-                    vertical-alignment: center;
-                    accessible-role: text;
+                HorizontalLayout {
+                    x: Theme.spacing-8;
+                    y: 0;
+                    width: parent.width - 16px;
+                    height: parent.height - 1px;
+                    spacing: Theme.spacing-6;
+                    cross-axis-alignment: center;
+
+                    FeatherIcon {
+                        glyph: FeatherIcons.lock;
+                        icon-size: Theme.icon-size-sm;
+                        icon-color: Theme.muted;
+                    }
+
+                    Text {
+                        text: "只读模式：点击工具栏「编辑」后可修改模板";
+                        color: Theme.muted;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                    }
                 }
             }
-        }
 
-        // 可滚动设计器：小窗口下按设计器默认尺寸（1100×640）滚动，大窗口下填满视口
-        // （等价源 ScrollPane fitToWidth/fitToHeight 与内容最小尺寸）。
-        detail-flick := Flickable {
-            width: 100%;
-            vertical-stretch: 1;
-            interactive: true;
-            content-width: max(self.width, Theme.designer-default-width);
-            content-height: max(self.height, Theme.designer-default-height);
+            // 可滚动设计器：小窗口下按设计器默认尺寸（1100×640）滚动，大窗口下填满视口
+            // （等价源 ScrollPane fitToWidth/fitToHeight 与内容最小尺寸）。
+            detail-flick := Flickable {
+                width: 100%;
+                vertical-stretch: 1;
+                interactive: true;
+                content-width: max(self.width, Theme.designer-default-width);
+                content-height: max(self.height, Theme.designer-default-height);
 
-            PrinterDesignerPane {
-                width: detail-flick.content-width;
-                height: detail-flick.content-height;
+                PrinterDesignerPane {
+                    width: detail-flick.content-width;
+                    height: detail-flick.content-height;
+                }
             }
         }
     }

@@ -867,55 +867,68 @@ fn count_to_slint(value: u32) -> i32 {
 /// 构建打印模板列表列定义（不含表格内置勾选列）。
 ///
 /// 列顺序与源列表一致：模板名称、引擎类型、纸张宽度(mm)、纸张高度(mm)、备注与四列审计；
-/// 全部列可排序，排序键与仓储白名单一致。
+/// 全部列可排序，排序键与仓储白名单一致。最小宽取源 `TableUtils` 像素值
+/// （业务列字符数 × 15 + 40；审计用户 110、时间 170），`stretch` 取同值复现源按最小宽平铺。
 fn table_columns() -> Vec<TableColumn> {
     let column =
         |key: &str, title: &str, min_width: i32, align: CellAlign, kind: CellKind| TableColumn {
             key: key.into(),
             title: title.into(),
             min_width,
-            stretch: 1,
+            stretch: min_width,
             align: align.index(),
             kind: kind.index(),
             sortable: true,
         };
     vec![
-        column("name", "模板名称", 4, CellAlign::Left, CellKind::Text),
+        column("name", "模板名称", 100, CellAlign::Left, CellKind::Text),
         column(
             "engine_type",
             "引擎类型",
-            4,
+            100,
             CellAlign::Center,
             CellKind::Text,
         ),
         column(
             "paper_width",
             "纸张宽度(mm)",
-            6,
+            130,
             CellAlign::Center,
             CellKind::Number,
         ),
         column(
             "paper_height",
             "纸张高度(mm)",
-            6,
+            130,
             CellAlign::Center,
             CellKind::Number,
         ),
-        column("remark", "备注", 2, CellAlign::Left, CellKind::Text),
-        column("created_by", "创建人", 3, CellAlign::Center, CellKind::Text),
+        column("remark", "备注", 70, CellAlign::Left, CellKind::Text),
+        column(
+            "created_by",
+            "创建人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
         column(
             "created_at",
             "创建时间",
-            3,
+            170,
             CellAlign::Center,
             CellKind::DateTime,
         ),
-        column("updated_by", "更新人", 3, CellAlign::Center, CellKind::Text),
+        column(
+            "updated_by",
+            "更新人",
+            110,
+            CellAlign::Center,
+            CellKind::Text,
+        ),
         column(
             "updated_at",
             "更新时间",
-            3,
+            170,
             CellAlign::Center,
             CellKind::DateTime,
         ),
@@ -3420,6 +3433,54 @@ mod tests {
         assert!(columns.iter().all(|column| column.sortable));
         assert_eq!(columns[0].key.to_string(), "name");
         assert_eq!(columns[8].key.to_string(), "updated_at");
+    }
+
+    #[test]
+    fn should_build_printer_tpl_columns_with_pixel_min_widths() {
+        let columns = table_columns();
+        let widths: Vec<i32> = columns.iter().map(|column| column.min_width).collect();
+        assert_eq!(
+            widths,
+            vec![100, 100, 130, 130, 70, 110, 170, 110, 170],
+            "列宽应为源 TableUtils 像素下限（字符数 × 15 + 40；审计用户 110、时间 170）"
+        );
+        assert!(
+            columns
+                .iter()
+                .all(|column| column.stretch == column.min_width),
+            "伸展权重应取像素宽，复现源按最小宽平铺"
+        );
+    }
+
+    #[test]
+    fn should_keep_printer_tpl_page_and_dialog_icon_contract() {
+        let page = include_str!("../../ui/pages/printer_tpl.slint");
+        for needle in [
+            "PageContainer {",
+            "ListToolbar {",
+            "FeatherIcons.plus",
+            "FeatherIcons.trash",
+            "FeatherIcons.printer",
+            "FeatherIcons.copy",
+            "FeatherIcons.edit",
+            "FeatherIcons.save",
+            "FeatherIcons.rotate_ccw",
+            "FeatherIcons.arrow_left",
+            "FeatherIcons.lock",
+            "height: Theme.toolbar-height",
+        ] {
+            assert!(page.contains(needle), "打印模板页缺少视觉契约：{needle}");
+        }
+        let create = include_str!("../../ui/dialogs/printer_tpl_create_dialog.slint");
+        assert!(
+            create.contains("icon-glyph: FeatherIcons.upload"),
+            "新建模板弹窗「选择文件」应带上传图标"
+        );
+        let file = include_str!("../../ui/dialogs/printer_tpl_file_dialog.slint");
+        assert!(
+            file.contains("icon-glyph: FeatherIcons.upload"),
+            "文件弹窗「选择文件」应带上传图标"
+        );
     }
 
     #[test]

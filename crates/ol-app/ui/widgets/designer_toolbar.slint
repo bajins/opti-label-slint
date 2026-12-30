@@ -9,6 +9,8 @@ import { ComboBox } from "combo_box.slint";
 import { Input } from "input.slint";
 import { ComboItem } from "types.slint";
 import { DesignerPaneState } from "designer_state.slint";
+import { FeatherIcons } from "../icons/feather.slint";
+import { MaterialIcons } from "../icons/material.slint";
 
 // 设计器工具栏共享状态与回调。
 export global DesignerToolbarState {
@@ -71,10 +73,10 @@ component ToolbarSeparator inherits Rectangle {
     accessible-role: none;
 }
 
-// 字形/文字窄按钮：覆盖通用按钮 72px 最小宽度。
+// 图标窄按钮：覆盖通用按钮 72px 最小宽度，图标 14px（源 SMALL 图标按钮）。
 component ToolbarButton inherits Button {
-    min-width: 28px;
-    preferred-width: 28px;
+    min-width: 30px;
+    preferred-width: 30px;
     height: 26px;
     small: true;
     variant: 2;
@@ -111,7 +113,7 @@ export component DesignerToolbar inherits Rectangle {
             cross-axis-alignment: center;
 
             ToolbarButton {
-                text: "↶";
+                icon-glyph: FeatherIcons.rotate_ccw;
                 accessible-text: "撤销 (Ctrl+Z)";
                 enabled: DesignerPaneState.editable && DesignerToolbarState.undo-enabled;
                 clicked => {
@@ -119,7 +121,7 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
             ToolbarButton {
-                text: "↷";
+                icon-glyph: FeatherIcons.refresh_cw;
                 accessible-text: "重做 (Ctrl+Y)";
                 enabled: DesignerPaneState.editable && DesignerToolbarState.redo-enabled;
                 clicked => {
@@ -130,7 +132,7 @@ export component DesignerToolbar inherits Rectangle {
             ToolbarSeparator { }
 
             ToolbarButton {
-                text: "复";
+                icon-glyph: FeatherIcons.copy;
                 accessible-text: "复制 (Ctrl+C)";
                 enabled: DesignerPaneState.editable && DesignerToolbarState.copy-enabled;
                 clicked => {
@@ -138,7 +140,7 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
             ToolbarButton {
-                text: "粘";
+                icon-glyph: FeatherIcons.download;
                 accessible-text: "粘贴 (Ctrl+V)";
                 enabled: DesignerPaneState.editable && DesignerToolbarState.paste-enabled;
                 clicked => {
@@ -146,7 +148,7 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
             ToolbarButton {
-                text: "删";
+                icon-glyph: FeatherIcons.trash;
                 accessible-text: "删除 (Delete)";
                 enabled: DesignerPaneState.editable && DesignerToolbarState.delete-enabled;
                 clicked => {
@@ -178,7 +180,7 @@ export component DesignerToolbar inherits Rectangle {
             cross-axis-alignment: center;
 
             ToolbarButton {
-                text: "B";
+                icon-glyph: FeatherIcons.bold;
                 accessible-text: "加粗";
                 variant: DesignerToolbarState.bold ? 0 : 2;
                 enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
@@ -187,7 +189,7 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
             ToolbarButton {
-                text: "I";
+                icon-glyph: FeatherIcons.italic;
                 accessible-text: "斜体";
                 variant: DesignerToolbarState.italic ? 0 : 2;
                 enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
@@ -196,7 +198,7 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
             ToolbarButton {
-                text: "U";
+                icon-glyph: FeatherIcons.underline;
                 accessible-text: "下划线";
                 variant: DesignerToolbarState.underline ? 0 : 2;
                 enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
@@ -266,33 +268,64 @@ export component DesignerToolbar inherits Rectangle {
                 }
             }
 
-            // 水平对齐 左/中/右。
-            for h-align-label[index] in ["左", "中", "右"] : Button {
-                text: h-align-label;
-                small: true;
-                variant: DesignerToolbarState.font-align == index ? 0 : 2;
-                height: 26px;
-                min-width: 28px;
-                preferred-width: 30px;
+            // 水平对齐 左/中/右（源 Feather 图标切换组）。
+            ToolbarButton {
+                icon-glyph: FeatherIcons.align_left;
+                accessible-text: "文本左对齐";
+                variant: DesignerToolbarState.font-align == 0 ? 0 : 2;
                 enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
-                accessible-text: "文本" + h-align-label + "对齐";
                 clicked => {
-                    DesignerToolbarState.text-align-changed(index);
+                    DesignerToolbarState.text-align-changed(0);
+                }
+            }
+            ToolbarButton {
+                icon-glyph: FeatherIcons.align_center;
+                accessible-text: "文本居中";
+                variant: DesignerToolbarState.font-align == 1 ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-align-changed(1);
+                }
+            }
+            ToolbarButton {
+                icon-glyph: FeatherIcons.align_right;
+                accessible-text: "文本右对齐";
+                variant: DesignerToolbarState.font-align == 2 ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-align-changed(2);
                 }
             }
 
-            // 垂直对齐 顶/中/底。
-            for v-align-label[index] in ["顶", "中", "底"] : Button {
-                text: v-align-label;
-                small: true;
-                variant: DesignerToolbarState.font-valign == index ? 0 : 2;
-                height: 26px;
-                min-width: 28px;
-                preferred-width: 30px;
+            // 垂直对齐 顶/中/底（源 Material Outlined 图标切换组）。
+            ToolbarButton {
+                icon-family: 1;
+                icon-glyph: MaterialIcons.vertical_align_top;
+                accessible-text: "文本顶端对齐";
+                variant: DesignerToolbarState.font-valign == 0 ? 0 : 2;
                 enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
-                accessible-text: "文本" + v-align-label + "对齐";
                 clicked => {
-                    DesignerToolbarState.text-valign-changed(index);
+                    DesignerToolbarState.text-valign-changed(0);
+                }
+            }
+            ToolbarButton {
+                icon-family: 1;
+                icon-glyph: MaterialIcons.vertical_align_center;
+                accessible-text: "文本垂直居中";
+                variant: DesignerToolbarState.font-valign == 1 ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-valign-changed(1);
+                }
+            }
+            ToolbarButton {
+                icon-family: 1;
+                icon-glyph: MaterialIcons.vertical_align_bottom;
+                accessible-text: "文本底端对齐";
+                variant: DesignerToolbarState.font-valign == 2 ? 0 : 2;
+                enabled: DesignerPaneState.editable && DesignerToolbarState.text-enabled;
+                clicked => {
+                    DesignerToolbarState.text-valign-changed(2);
                 }
             }
 

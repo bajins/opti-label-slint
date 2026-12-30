@@ -9,6 +9,7 @@ import { Input } from "../widgets/input.slint";
 import { Button } from "../widgets/button.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { ComboItem } from "../widgets/types.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 
 // 数据源弹窗共享状态与回调。
 export global DesignerSourceDialogState {
@@ -380,6 +381,7 @@ export component DesignerSourceDialog inherits Rectangle {
 
                         browse-button := Button {
                             text: "浏览";
+                            icon-glyph: FeatherIcons.folder;
                             variant: 2;
                             clicked => {
                                 DesignerSourceDialogState.browse-excel();
@@ -426,6 +428,7 @@ export component DesignerSourceDialog inherits Rectangle {
 
                     test-button := Button {
                         text: "测试连接";
+                        icon-glyph: FeatherIcons.play;
                         variant: 2;
                         small: true;
                         enabled: !DesignerSourceDialogState.testing;

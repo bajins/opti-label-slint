@@ -5,6 +5,7 @@
 
 import { Theme } from "../theme.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { DesignerPaneState, DesignerTick } from "designer_state.slint";
 
 // 水平标尺：10mm 大刻度（长线 + 标签）、5mm 中刻度、1mm 小刻度。
@@ -78,7 +79,9 @@ component VerticalRuler inherits Rectangle {
 // 画布工作区：标尺网格 + 视口（网格线、纸张位图、选中/框选/参考线/手柄）+ 指针事件。
 export component DesignerCanvasView inherits Rectangle {
     width: 100%;
-    height: 100%;
+    // 高度由父 VerticalLayout 分配（画布占剩余空间，状态栏固定 28px），不得写死 100%，
+    // 否则状态栏会被挤出设计器底部。
+    vertical-stretch: 1;
     background: Theme.bg;
 
     VerticalLayout {
@@ -507,11 +510,11 @@ export component DesignerStatusBar inherits Rectangle {
         }
 
         Button {
-            text: "−";
+            icon-glyph: FeatherIcons.minus;
             small: true;
             variant: 2;
-            min-width: 26px;
-            preferred-width: 26px;
+            min-width: 30px;
+            preferred-width: 30px;
             enabled: DesignerPaneState.editable;
             accessible-label: DesignerPaneState.zoom-out-accessible;
             clicked => {
@@ -519,11 +522,11 @@ export component DesignerStatusBar inherits Rectangle {
             }
         }
         Button {
-            text: "+";
+            icon-glyph: FeatherIcons.plus;
             small: true;
             variant: 2;
-            min-width: 26px;
-            preferred-width: 26px;
+            min-width: 30px;
+            preferred-width: 30px;
             enabled: DesignerPaneState.editable;
             accessible-label: DesignerPaneState.zoom-in-accessible;
             clicked => {

@@ -5,14 +5,16 @@
 
 import { Theme } from "../theme.slint";
 
-// 工具箱条目：显示名、打印引擎 classify 与单字图标。
+// 工具箱条目：显示名、打印引擎 classify、单字图标与 Feather 图标标识。
 export struct DesignerToolItem {
     // 打印引擎 classify。
     classify: string,
     // 界面显示名（源控件库文案）。
     label: string,
-    // 简洁矢量图标（单字/符号）。
+    // 简洁矢量图标（单字/符号，图层行使用）。
     glyph: string,
+    // Feather 图标稳定标识（控件库映射为图标字体码点）。
+    icon: string,
 }
 
 // 选中框/框选矩形（视口像素）。

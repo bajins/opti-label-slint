@@ -7,6 +7,7 @@ import { FormDialogFrame } from "form_dialog_frame.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { PrinterTplFileState } from "../pages/printer_tpl.slint";
 
 export component PrinterTplFileDialog inherits Rectangle {
@@ -273,6 +274,7 @@ export component PrinterTplFileDialog inherits Rectangle {
 
                         select-file-button := Button {
                             text: "选择文件";
+                            icon-glyph: FeatherIcons.upload;
                             variant: 2;
                             enabled: !root.view-mode;
                             clicked => {

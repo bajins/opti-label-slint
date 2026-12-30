@@ -78,6 +78,9 @@ use crate::print_services::map_print_error;
 use crate::shell;
 use crate::toast::ToastKind;
 
+/// 属性搜索防抖时长（对齐源 `DesignerPropertyPane.SEARCH_DEBOUNCE_MS`）。
+const PROPERTY_SEARCH_DEBOUNCE: Duration = Duration::from_millis(400);
+
 /// 把打印模板内容加载为设计器文档：空白内容创建空白文档（纸张取模板宽高），
 /// 非空内容按模板 JSON 解析（失败返回业务错误供宿主提示）。
 ///
@@ -304,6 +307,12 @@ pub struct DesignerController {
     layer_model: RefCell<Option<Rc<VecModel<DesignerLayerItem>>>>,
     /// 属性搜索关键字。
     property_search: RefCell<String>,
+    /// 属性搜索防抖期间的最新输入（400ms 到期后应用）。
+    property_search_pending: RefCell<String>,
+    /// 属性面板排列模式（分类/字母）。
+    property_mode: Cell<property::PropertyMode>,
+    /// 属性搜索防抖定时器（单次 400ms，每次输入重置）。
+    property_search_timer: Timer,
     /// 属性展开分类（空串表示全部收起）。
     property_expanded: RefCell<Option<String>>,
     /// 属性分类模型缓存（值提交时原位更新，保留行组件与输入焦点）。
@@ -366,6 +375,9 @@ impl DesignerController {
             layer_collapsed: Cell::new(false),
             layer_model: RefCell::new(None),
             property_search: RefCell::new(String::new()),
+            property_search_pending: RefCell::new(String::new()),
+            property_mode: Cell::new(property::PropertyMode::Category),
+            property_search_timer: Timer::default(),
             property_expanded: RefCell::new(None),
             property_groups_model: RefCell::new(None),
             property_rows_model: RefCell::new(None),
@@ -424,6 +436,9 @@ impl DesignerController {
         self.layer_collapsed.set(false);
         *self.layer_model.borrow_mut() = None;
         self.property_search.borrow_mut().clear();
+        self.property_search_pending.borrow_mut().clear();
+        self.property_search_timer.stop();
+        self.property_mode.set(property::PropertyMode::Category);
         *self.property_expanded.borrow_mut() = None;
         *self.property_groups_model.borrow_mut() = None;
         *self.property_rows_model.borrow_mut() = None;
@@ -448,6 +463,11 @@ impl DesignerController {
                 global.set_right_tab(0);
                 self.sync_static(global);
                 self.sync_all(global);
+            });
+            self.with_window(|window| {
+                let property = window.global::<DesignerPropertyState>();
+                property.set_search("".into());
+                property.set_mode(0);
             });
         }
         self.request_render();
@@ -1291,9 +1311,15 @@ impl DesignerController {
     fn sync_property_pane(&self) {
         let keyword = self.property_search.borrow().clone();
         let expanded = self.property_expanded.borrow().clone();
+        let mode = self.property_mode.get();
         let model = {
             let ctx = self.ctx.borrow();
-            let groups = property::items_for(ctx.doc(), ctx.selection());
+            let mut groups = property::items_for(ctx.doc(), ctx.selection());
+            // 字母模式在同一分类内按显示名排序；分类顺序仍由 `items_for` 固定。
+            for group in &mut groups {
+                let items = std::mem::take(&mut group.items);
+                group.items = property::arrange_items(items, mode);
+            }
             panes::build_property_model(&groups, &keyword, expanded.as_deref())
         };
         // 记录解析后的展开分类，供下次重建按名恢复；显式全部收起（空串）不被 None 覆盖。
@@ -1308,7 +1334,10 @@ impl DesignerController {
             }
         }
         let readonly = !self.editable();
-        let keyword_state = keyword.clone();
+        let mode_code = match mode {
+            property::PropertyMode::Category => 0,
+            property::PropertyMode::Name => 1,
+        };
         let groups: Vec<DesignerPropertyGroup> = model
             .groups
             .iter()
@@ -1351,7 +1380,9 @@ impl DesignerController {
         self.with_window(|window| {
             let state = window.global::<DesignerPropertyState>();
             state.set_view_mode(readonly);
-            state.set_search(keyword_state.into());
+            state.set_mode(mode_code);
+            // 搜索框文本由用户输入持有（双向绑定），不在此回写：避免防抖到期前
+            // 其他面板同步把已输入文本恢复成上次应用的关键字。
             // 分类/行/选项结构未变时原位更新，保留编辑器组件与键盘焦点；
             // 结构变化（选中集切换/搜索过滤）时替换模型。
             sync_model_cache(
@@ -1398,10 +1429,64 @@ impl DesignerController {
         self.sync_property_pane();
     }
 
-    /// 属性搜索关键字变化后重建行模型。
+    /// 属性面板排列模式切换后重建行模型。
+    ///
+    /// 形参 `index`：模式编码（0 分类、1 字母）。
+    fn property_mode_changed(&self, index: i32) {
+        let mode = if index == 1 {
+            property::PropertyMode::Name
+        } else {
+            property::PropertyMode::Category
+        };
+        if self.property_mode.get() == mode {
+            return;
+        }
+        self.property_mode.set(mode);
+        self.sync_property_pane();
+    }
+
+    /// 属性搜索输入变化：记录待应用关键字并重置 400ms 防抖。
+    ///
+    /// 形参 `keyword`：用户输入的关键字。
+    fn property_search_edited(&self, keyword: &str) {
+        *self.property_search_pending.borrow_mut() = keyword.to_owned();
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        self.property_search_timer.start(
+            TimerMode::SingleShot,
+            PROPERTY_SEARCH_DEBOUNCE,
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.flush_property_search();
+                }
+            },
+        );
+    }
+
+    /// 应用防抖期间最后一次输入的关键字并重建属性行模型。
+    fn flush_property_search(&self) {
+        if !self.open.get() {
+            // 设计器已关闭（切回列表）：丢弃迟到的防抖结果，避免隐藏面板重建。
+            return;
+        }
+        let pending = self.property_search_pending.borrow().clone();
+        if *self.property_search.borrow() == pending {
+            return;
+        }
+        *self.property_search.borrow_mut() = pending;
+        self.sync_property_pane();
+    }
+
+    /// 属性搜索关键字立即生效（回车/失焦），同时取消未触发的防抖。
     ///
     /// 形参 `keyword`：搜索关键字。
     fn property_search_changed(&self, keyword: &str) {
+        self.property_search_timer.stop();
+        *self.property_search_pending.borrow_mut() = keyword.to_owned();
+        if *self.property_search.borrow() == keyword {
+            return;
+        }
         *self.property_search.borrow_mut() = keyword.to_owned();
         self.sync_property_pane();
     }
@@ -4517,6 +4602,22 @@ fn bind_pane_globals(window: &AppWindow, weak: Weak<DesignerController>) {
     }
     {
         let weak = weak.clone();
+        property.on_mode_changed(move |mode| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_mode_changed(mode);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        property.on_search_edited(move |keyword| {
+            if let Some(controller) = weak.upgrade() {
+                controller.property_search_edited(keyword.as_str());
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
         property.on_search_changed(move |keyword| {
             if let Some(controller) = weak.upgrade() {
                 controller.property_search_changed(keyword.as_str());
@@ -5003,6 +5104,7 @@ fn tool_items() -> ModelRc<DesignerToolItem> {
                 classify: entry.classify.into(),
                 label: entry.label.into(),
                 glyph: entry.glyph.into(),
+                icon: entry.icon.into(),
             })
             .collect::<Vec<_>>(),
     ))
@@ -5111,6 +5213,7 @@ pub fn reset_page_globals(window: &AppWindow) {
     let property = window.global::<DesignerPropertyState>();
     property.set_view_mode(false);
     property.set_search("".into());
+    property.set_mode(0);
     property.set_groups(ModelRc::new(VecModel::from(
         Vec::<DesignerPropertyGroup>::new(),
     )));
@@ -5164,16 +5267,206 @@ pub fn reset_page_globals(window: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use std::rc::Weak;
+    use std::time::Duration;
 
     use ol_core::model::{PrinterTpl, PrtToolType};
     use ol_core::print::model::PrintModel;
     use ol_core::print::validate::ValidationTarget;
 
-    use super::{load_designer_doc, shortcut_key, validate_designer_doc};
+    use super::{PROPERTY_SEARCH_DEBOUNCE, load_designer_doc, shortcut_key, validate_designer_doc};
     use crate::designer::model::{
         DEFAULT_PAPER_HEIGHT, DEFAULT_PAPER_WIDTH, DesignerDoc, LOAD_ERROR_PREFIX,
     };
+    use crate::designer::property::{
+        PropertyCategory, PropertyItem, PropertyMode, PropertyValue, PropertyValueType,
+        arrange_items,
+    };
     use crate::designer::shortcuts::ShortcutKey;
+
+    /// 构造最小属性项夹具（文本编辑器、基础分类、无可选项）。
+    ///
+    /// 形参 `label`：属性显示名（同时充当稳定键）。
+    fn sample_property_item(label: &str) -> PropertyItem {
+        PropertyItem {
+            key: label.to_owned(),
+            label: label.to_owned(),
+            category: PropertyCategory::Basic,
+            value_type: PropertyValueType::Text,
+            number_kind: None,
+            value: PropertyValue::Text(String::new()),
+            options: Vec::new(),
+            combo_editable: false,
+            readonly: false,
+            description: String::new(),
+            expression: false,
+            image_file: false,
+            action: None,
+        }
+    }
+
+    #[test]
+    fn should_sort_property_items_by_label_in_name_mode() {
+        let items = vec![
+            PropertyItem {
+                label: "边框".into(),
+                ..sample_property_item("边框")
+            },
+            PropertyItem {
+                label: "布局".into(),
+                ..sample_property_item("布局")
+            },
+        ];
+        let arranged = arrange_items(items, PropertyMode::Name);
+        let labels: Vec<_> = arranged.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["布局", "边框"]);
+    }
+
+    #[test]
+    fn should_keep_category_order_when_arranging_in_category_mode() {
+        let labels = ["宽", "高", "X"];
+        let items = labels
+            .iter()
+            .map(|label| sample_property_item(label))
+            .collect::<Vec<_>>();
+        let arranged = arrange_items(items, PropertyMode::Category);
+        let arranged_labels: Vec<_> = arranged.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(arranged_labels, labels);
+    }
+
+    #[test]
+    fn should_keep_property_pane_title_mode_and_search_debounce_contract() {
+        let pane = include_str!("../../ui/widgets/designer_property_pane.slint");
+        for needle in [
+            "text: \"属性\"",
+            "text: \"分类\"",
+            "text: \"字母\"",
+            "mode-changed(0)",
+            "mode-changed(1)",
+            "search-edited(text)",
+            "in-out property <int> mode: 0",
+            "content-y <=> DesignerPaneState.property-scroll-y",
+            "font-size: Theme.font-small",
+        ] {
+            assert!(pane.contains(needle), "属性面板缺少视觉契约：{needle}");
+        }
+        assert_eq!(PROPERTY_SEARCH_DEBOUNCE, Duration::from_millis(400));
+        let controller = include_str!("printer_designer.rs");
+        assert!(
+            controller.contains("property::arrange_items(items, mode)"),
+            "属性面板应按模式对同分类属性排序"
+        );
+        assert!(
+            controller.contains("TimerMode::SingleShot"),
+            "搜索过滤应由 Rust 单次定时器防抖触发"
+        );
+        assert!(
+            pane.contains("DesignerPropertyState.search-changed(search-input.text);"),
+            "回车/失焦应立即应用搜索关键字"
+        );
+    }
+
+    #[test]
+    fn should_use_feather_icons_in_designer_toolbox_toolbar_and_status_bar() {
+        let toolbox = include_str!("../../ui/widgets/designer_toolbox.slint");
+        for icon in [
+            "type",
+            "file_text",
+            "minus",
+            "activity",
+            "arrow_right",
+            "square",
+            "check_square",
+            "bar_chart",
+            "grid",
+            "image",
+            "tablet",
+            "columns",
+            "list",
+            "layout",
+            "box",
+            "pie_chart",
+            "sliders",
+            "trending_up",
+            "book",
+        ] {
+            let needle = format!("if (icon == \"{icon}\")");
+            assert!(toolbox.contains(&needle), "工具箱缺少图标映射：{icon}");
+        }
+        assert!(
+            toolbox.contains("FeatherIcon {"),
+            "工具箱条目应渲染 Feather 图标"
+        );
+        assert!(
+            !toolbox.contains("in property <string> glyph"),
+            "工具箱条目不应再以单字字形作为图标"
+        );
+        let toolbar = include_str!("../../ui/widgets/designer_toolbar.slint");
+        for needle in [
+            "FeatherIcons.rotate_ccw",
+            "FeatherIcons.refresh_cw",
+            "FeatherIcons.copy",
+            "FeatherIcons.download",
+            "FeatherIcons.trash",
+            "FeatherIcons.bold",
+            "FeatherIcons.italic",
+            "FeatherIcons.underline",
+            "FeatherIcons.align_left",
+            "FeatherIcons.align_center",
+            "FeatherIcons.align_right",
+            "MaterialIcons.vertical_align_top",
+            "MaterialIcons.vertical_align_center",
+            "MaterialIcons.vertical_align_bottom",
+        ] {
+            assert!(toolbar.contains(needle), "设计器工具栏缺少图标：{needle}");
+        }
+        let canvas = include_str!("../../ui/widgets/designer_canvas.slint");
+        assert!(
+            canvas.contains("FeatherIcons.minus") && canvas.contains("FeatherIcons.plus"),
+            "状态栏缩放按钮应使用 Feather 减号/加号图标"
+        );
+    }
+
+    #[test]
+    fn should_align_print_dialog_header_footer_and_icons() {
+        let dialog = include_str!("../../ui/dialogs/printer_print_dialog.slint");
+        for needle in [
+            "Theme.font-title-4",
+            "FeatherIcons.printer",
+            "close-x := IconButton",
+            "FeatherIcons.x",
+            "drop-shadow-blur: Theme.shadow-blur-3",
+            "Theme.scrim.with-alpha(0.35)",
+            "height: Theme.control-height-sm",
+        ] {
+            assert!(dialog.contains(needle), "打印弹窗缺少视觉契约：{needle}");
+        }
+        assert!(
+            !dialog.contains("Colors.black"),
+            "打印弹窗遮罩应使用主题 scrim 令牌"
+        );
+        assert!(
+            !dialog.contains("font-size: 18px"),
+            "打印弹窗标题应使用 17.5px 标题令牌"
+        );
+        let dataset = include_str!("../../ui/dialogs/designer_dataset_dialog.slint");
+        for needle in [
+            "FeatherIcons.plus",
+            "FeatherIcons.edit",
+            "FeatherIcons.trash",
+            "FeatherIcon {",
+        ] {
+            assert!(dataset.contains(needle), "数据集弹窗缺少图标：{needle}");
+        }
+        assert!(
+            !dataset.contains("\"✎\"") && !dataset.contains("\"✕\""),
+            "数据集弹窗不应保留字符字形占位"
+        );
+        let source = include_str!("../../ui/dialogs/designer_source_dialog.slint");
+        assert!(
+            source.contains("FeatherIcons.folder") && source.contains("FeatherIcons.play"),
+            "数据源弹窗浏览/测试连接应带图标"
+        );
+    }
 
     /// 构造打印模板。
     ///

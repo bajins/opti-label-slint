@@ -1,20 +1,96 @@
 // 设计器左侧栏：19 项控件工具箱与图层行列表。
 // 条目只负责渲染与发出选择意图；新增控件/选中同步由 Rust 视图模型执行。
 // 所有条目可键盘聚焦（Tab），Space/Enter 触发默认动作，并提供读屏标签与焦点环。
+// 工具箱图标取 Rust 下发的稳定标识（type/file_text/...），在此映射为 Feather 码点，
+// Rust 侧不写字体名与码点；行样式对齐源 .designer-tool-item（bg-subtle + 1px 边框 + 5px 圆角）。
 
 import { Theme } from "../theme.slint";
+import { FeatherIcon } from "icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { DesignerPaneState, DesignerToolItem } from "designer_state.slint";
 
-// 工具箱条目：图标方块 + 名称，悬停高亮、键盘可聚焦。
+// 工具箱图标标识 → Feather 码点（源 DesignerToolboxPane 的 19 个图标）。
+global DesignerToolIcons {
+    public pure function glyph(icon: string) -> string {
+        if (icon == "type") {
+            return FeatherIcons.type;
+        }
+        if (icon == "file_text") {
+            return FeatherIcons.file_text;
+        }
+        if (icon == "minus") {
+            return FeatherIcons.minus;
+        }
+        if (icon == "activity") {
+            return FeatherIcons.activity;
+        }
+        if (icon == "arrow_right") {
+            return FeatherIcons.arrow_right;
+        }
+        if (icon == "square") {
+            return FeatherIcons.square;
+        }
+        if (icon == "check_square") {
+            return FeatherIcons.check_square;
+        }
+        if (icon == "bar_chart") {
+            return FeatherIcons.bar_chart;
+        }
+        if (icon == "grid") {
+            return FeatherIcons.grid;
+        }
+        if (icon == "image") {
+            return FeatherIcons.image;
+        }
+        if (icon == "tablet") {
+            return FeatherIcons.tablet;
+        }
+        if (icon == "columns") {
+            return FeatherIcons.columns;
+        }
+        if (icon == "list") {
+            return FeatherIcons.list;
+        }
+        if (icon == "layout") {
+            return FeatherIcons.layout;
+        }
+        if (icon == "box") {
+            return FeatherIcons.box;
+        }
+        if (icon == "pie_chart") {
+            return FeatherIcons.pie_chart;
+        }
+        if (icon == "sliders") {
+            return FeatherIcons.sliders;
+        }
+        if (icon == "trending_up") {
+            return FeatherIcons.trending_up;
+        }
+        if (icon == "book") {
+            return FeatherIcons.book;
+        }
+        // 未知标识回退方形图标，保持条目可见。
+        return FeatherIcons.square;
+    }
+}
+
+// 工具箱条目：Feather 图标 + 名称，悬停高亮、键盘可聚焦。
 component DesignerToolEntry inherits Rectangle {
-    in property <string> glyph;
+    // Feather 图标稳定标识。
+    in property <string> icon;
+    // 条目名称。
     in property <string> label;
     in property <bool> interactive: true;
     callback clicked();
 
     width: 100%;
     height: 32px;
-    background: transparent;
+    background: !root.interactive
+        ? Theme.surface
+        : (touch.has-hover ? Theme.neutral-muted : Theme.surface);
+    border-width: scope.has-focus ? 2px : 1px;
+    border-color: scope.has-focus ? Theme.accent-emphasis : Theme.border;
+    border-radius: Theme.designer-radius-lg;
     opacity: root.interactive ? 1.0 : 0.5;
     accessible-role: list-item;
     accessible-label: root.label;
@@ -26,59 +102,34 @@ component DesignerToolEntry inherits Rectangle {
     }
     forward-focus: scope;
 
-    item := Rectangle {
-        x: 4px;
-        y: 2px;
-        width: parent.width - 8px;
-        height: parent.height - 4px;
-        border-radius: Theme.designer-radius-lg;
-        background: touch.has-hover && root.interactive ? Theme.surface : transparent;
-        border-width: scope.has-focus ? 2px : 0px;
-        border-color: Theme.primary;
+    // 图标：14px Feather 字形，与源控件库 ICON_SIZE 一致。
+    FeatherIcon {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        glyph: DesignerToolIcons.glyph(root.icon);
+        icon-size: Theme.icon-size-sm;
+        icon-color: Theme.text;
+    }
 
-        // 图标方块：主题化单字矢量图标。
-        Rectangle {
-            x: 6px;
-            y: (parent.height - 20px) / 2;
-            width: 20px;
-            height: 20px;
-            border-radius: Theme.designer-radius-sm;
-            background: Theme.bg;
-            border-width: 1px;
-            border-color: Theme.border;
+    Text {
+        x: 30px;
+        y: 0;
+        width: parent.width - 38px;
+        height: parent.height;
+        text: root.label;
+        color: Theme.text;
+        font-size: Theme.font-size-md;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
 
-            Text {
-                text: root.glyph;
-                width: 100%;
-                height: 100%;
-                color: Theme.text;
-                font-size: Theme.font-size-sm;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-        }
-
-        Text {
-            x: 34px;
-            y: 0;
-            width: parent.width - 40px;
-            height: parent.height;
-            text: root.label;
-            color: Theme.text;
-            font-size: Theme.font-size-md;
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-role: none;
-        }
-
-        touch := TouchArea {
-            enabled: root.interactive;
-            mouse-cursor: pointer;
-            clicked => {
-                scope.focus();
-                root.clicked();
-            }
+    touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: pointer;
+        clicked => {
+            scope.focus();
+            root.clicked();
         }
     }
 
@@ -118,7 +169,7 @@ export component DesignerToolboxPane inherits Rectangle {
             spacing: Theme.spacing-2;
 
             for item in DesignerPaneState.tools : DesignerToolEntry {
-                glyph: item.glyph;
+                icon: item.icon;
                 label: item.label;
                 interactive: DesignerPaneState.editable;
                 clicked => {

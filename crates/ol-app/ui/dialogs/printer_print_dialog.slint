@@ -8,6 +8,8 @@ import { Button } from "../widgets/button.slint";
 import { Input } from "../widgets/input.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { Spinner } from "../widgets/spinner.slint";
+import { IconButton, FeatherIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { ComboItem } from "../widgets/types.slint";
 
 // 取值输入行：标识即 `$P{id}` 引用名，值为用户输入文本。
@@ -211,9 +213,9 @@ export component PrinterPrintDialog inherits Rectangle {
     // 前景色/焦点令牌随主题；卡片宽度对齐源内容区 940px。
     property <length> card-width: 940px;
 
-    // 可聚焦控件总数：打印机 + 11 个设置 + 方向 + 取值行 + 打印 + 关闭。
+    // 可聚焦控件总数：打印机 + 11 个设置 + 方向 + 取值行 + 打印 + 关闭 + 右上关闭 X。
     function focus-count() -> int {
-        return 15 + PrinterPrintDialogState.inputs.length;
+        return 16 + PrinterPrintDialogState.inputs.length;
     }
 
     // 把焦点移到第 index 个可聚焦控件。
@@ -271,17 +273,21 @@ export component PrinterPrintDialog inherits Rectangle {
             return;
         }
         let count = root.focus-count();
-        if (index >= 13 && index < count - 2) {
+        if (index >= 13 && index < count - 3) {
             root.value-focus-target = index - 13;
             root.value-focus-generation += 1;
             return;
         }
-        if (index == count - 2) {
+        if (index == count - 3) {
             print-button.take-focus();
             return;
         }
-        if (index == count - 1) {
+        if (index == count - 2) {
             close-button.take-focus();
+            return;
+        }
+        if (index == count - 1) {
+            close-x.take-focus();
         }
     }
 
@@ -331,9 +337,12 @@ export component PrinterPrintDialog inherits Rectangle {
         }
         let count = root.focus-count();
         if (print-button.has-focus) {
-            return count - 2;
+            return count - 3;
         }
         if (close-button.has-focus) {
+            return count - 2;
+        }
+        if (close-x.has-focus) {
             return count - 1;
         }
         return -1;
@@ -355,7 +364,7 @@ export component PrinterPrintDialog inherits Rectangle {
     // 执行默认动作（Enter）：未在提交中时确认打印。
     function default-action() {
         if (!PrinterPrintDialogState.print-busy) {
-            root.focus-index = root.focus-count() - 2;
+            root.focus-index = root.focus-count() - 3;
             PrinterPrintDialogState.confirm();
         }
     }
@@ -371,7 +380,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: Colors.black.with-alpha(0.35);
+    background: Theme.scrim.with-alpha(0.35);
 
     // 模态遮罩：吞掉内容区点击。
     TouchArea {
@@ -411,7 +420,11 @@ export component PrinterPrintDialog inherits Rectangle {
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.border;
-            border-radius: Theme.radius-md;
+            border-radius: Theme.radius-card;
+            // 弹窗三级阴影：12px 模糊 + 2px 偏移（源 ModalDialog 卡片阴影）。
+            drop-shadow-blur: Theme.shadow-blur-3;
+            drop-shadow-offset-y: Theme.shadow-offset-y;
+            drop-shadow-color: Theme.shadow.with-alpha(0.5);
 
             VerticalLayout {
                 x: 20px;
@@ -420,13 +433,36 @@ export component PrinterPrintDialog inherits Rectangle {
                 height: parent.height - 36px;
                 spacing: Theme.spacing-10;
 
-                Text {
-                    text: PrinterPrintDialogState.title;
-                    color: Theme.text;
-                    font-size: 18px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                    accessible-role: text;
+                // 标题行：打印机图标 + 17.5px 标题 + 右上关闭 X（源 ModalDialog 头部）。
+                HorizontalLayout {
+                    height: Theme.control-height-sm;
+                    spacing: Theme.spacing-6;
+                    cross-axis-alignment: center;
+
+                    FeatherIcon {
+                        glyph: FeatherIcons.printer;
+                        icon-size: Theme.icon-size;
+                        icon-color: Theme.text;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: PrinterPrintDialogState.title;
+                        color: Theme.text;
+                        font-size: Theme.font-title-4;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-role: text;
+                    }
+
+                    close-x := IconButton {
+                        glyph: FeatherIcons.x;
+                        label: "关闭";
+                        clicked => {
+                            PrinterPrintDialogState.cancel();
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -720,10 +756,12 @@ export component PrinterPrintDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: end;
-                    spacing: Theme.spacing-8;
+                    spacing: Theme.spacing-10;
 
                     print-button := Button {
                         text: "打印";
+                        small: true;
+                        icon-glyph: FeatherIcons.printer;
                         enabled: !PrinterPrintDialogState.print-busy;
                         clicked => {
                             root.default-action();
@@ -732,6 +770,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
                     close-button := Button {
                         text: "关闭";
+                        small: true;
                         variant: 2;
                         clicked => {
                             PrinterPrintDialogState.cancel();
@@ -744,7 +783,7 @@ export component PrinterPrintDialog inherits Rectangle {
 
     // 初始焦点落在「打印」按钮（默认动作 Enter 即打印）。
     init => {
-        root.focus-index = root.focus-count() - 2;
+        root.focus-index = root.focus-count() - 3;
         print-button.take-focus();
     }
 }

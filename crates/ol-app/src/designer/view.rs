@@ -63,8 +63,10 @@ pub struct ToolboxEntry {
     pub label: &'static str,
     /// 点击新增的 classify。
     pub classify: &'static str,
-    /// 简洁矢量图标（单字/符号，使用主题文字色绘制）。
+    /// 图层行使用的简洁字形（单字/符号；控件库改用 [`Self::icon`] 的 Feather 图标）。
     pub glyph: &'static str,
+    /// 工具箱 Feather 图标的稳定标识（Slint 侧映射为图标字体码点）。
+    pub icon: &'static str,
 }
 
 /// 工具箱 19 项，顺序即界面展示顺序（源控件库）。
@@ -73,96 +75,115 @@ pub const TOOLBOX_ENTRIES: [ToolboxEntry; 19] = [
         label: "文本框",
         classify: "text",
         glyph: "T",
+        icon: "type",
     },
     ToolboxEntry {
         label: "富文本",
         classify: "richtext",
         glyph: "R",
+        icon: "file_text",
     },
     ToolboxEntry {
         label: "线条",
         classify: "line",
         glyph: "—",
+        icon: "minus",
     },
     ToolboxEntry {
         label: "波浪线",
         classify: "breakeLine",
         glyph: "≈",
+        icon: "activity",
     },
     ToolboxEntry {
         label: "箭头",
         classify: "arrow",
         glyph: "→",
+        icon: "arrow_right",
     },
     ToolboxEntry {
         label: "图形",
         classify: "box",
         glyph: "□",
+        icon: "square",
     },
     ToolboxEntry {
         label: "复选框",
         classify: "checkbox",
         glyph: "✓",
+        icon: "check_square",
     },
     ToolboxEntry {
         label: "条形码",
         classify: "barcode",
         glyph: "▥",
+        icon: "bar_chart",
     },
     ToolboxEntry {
         label: "二维码",
         classify: "qrcode",
         glyph: "▦",
+        icon: "grid",
     },
     ToolboxEntry {
         label: "图片",
         classify: "image",
         glyph: "▣",
+        icon: "image",
     },
     ToolboxEntry {
         label: "表格",
         classify: "table",
         glyph: "⊞",
+        icon: "tablet",
     },
     ToolboxEntry {
         label: "矩表",
         classify: "tablix",
         glyph: "⊟",
+        icon: "columns",
     },
     ToolboxEntry {
         label: "列表",
         classify: "list",
         glyph: "☰",
+        icon: "list",
     },
     ToolboxEntry {
         label: "带状列表",
         classify: "bandedlist",
         glyph: "≣",
+        icon: "layout",
     },
     ToolboxEntry {
         label: "容器",
         classify: "container",
         glyph: "▭",
+        icon: "box",
     },
     ToolboxEntry {
         label: "图表",
         classify: "chart",
         glyph: "◔",
+        icon: "pie_chart",
     },
     ToolboxEntry {
         label: "数据条",
         classify: "bullet",
         glyph: "▬",
+        icon: "sliders",
     },
     ToolboxEntry {
         label: "迷你图",
         classify: "sparkline",
         glyph: "⌇",
+        icon: "trending_up",
     },
     ToolboxEntry {
         label: "目录",
         classify: "tableofcontents",
         glyph: "目",
+        icon: "book",
     },
 ];
 

@@ -8,6 +8,8 @@ import { FormDialogFrame } from "form_dialog_frame.slint";
 import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { DesignerFieldDialogState } from "designer_field_dialog.slint";
 
 // 数据集弹窗字段草稿行。
@@ -55,7 +57,7 @@ export global DesignerDatasetDialogState {
 
 // 草稿字段行内图标按钮。
 component DesignerDraftIconButton inherits Rectangle {
-    // 图标字符。
+    // Feather 图标字形。
     in property <string> glyph;
     // 读屏含义。
     in property <string> label;
@@ -75,15 +77,12 @@ component DesignerDraftIconButton inherits Rectangle {
         root.clicked();
     }
 
-    Text {
-        width: 100%;
-        height: 100%;
-        text: root.glyph;
-        color: root.danger ? Theme.danger-fg : Theme.muted;
-        font-size: Theme.font-size-sm;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        accessible-role: none;
+    FeatherIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: root.glyph;
+        icon-size: Theme.icon-size-sm;
+        icon-color: root.danger ? Theme.danger-fg : Theme.muted;
     }
 
     touch := TouchArea {
@@ -279,7 +278,8 @@ export component DesignerDatasetDialog inherits Rectangle {
                     }
 
                     add-field-button := Button {
-                        text: "＋ 字段";
+                        text: "字段";
+                        icon-glyph: FeatherIcons.plus;
                         variant: 2;
                         small: true;
                         clicked => {
@@ -289,7 +289,8 @@ export component DesignerDatasetDialog inherits Rectangle {
                     }
 
                     add-calc-button := Button {
-                        text: "＋ 计算字段";
+                        text: "计算字段";
+                        icon-glyph: FeatherIcons.plus;
                         variant: 2;
                         small: true;
                         clicked => {
@@ -348,7 +349,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                         }
 
                         DesignerDraftIconButton {
-                            glyph: "✎";
+                            glyph: FeatherIcons.edit;
                             label: "编辑字段";
                             clicked => {
                                 root.field-trigger = 1;
@@ -357,7 +358,7 @@ export component DesignerDatasetDialog inherits Rectangle {
                         }
 
                         DesignerDraftIconButton {
-                            glyph: "✕";
+                            glyph: FeatherIcons.trash;
                             label: "删除字段";
                             danger: true;
                             clicked => {

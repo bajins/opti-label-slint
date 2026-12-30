@@ -1,11 +1,16 @@
-// 打印机查询页：刷新工具栏 + 本机打印机表 + 远程打印机表。
+// 打印机查询页：40px 刷新工具栏 + 本机打印机表 + 远程打印机表。
 // 本机表按名称排序展示系统已安装打印机；远程表展示发现服务返回的对端客户端与打印机列表。
 // 两表均为只读列表：列标题、列宽权重与空态文案由 Rust 侧 PrinterQueryState 写入，
-// 页面只负责渲染与转发刷新回调。
+// 页面只负责渲染与转发刷新回调。表格样式对齐源 TableView：40px 加粗表头、42px 行、
+// 斑马纹、行选中中性底与可见纵向滚动条（滚轮/拖动/方向键/读屏 RangeValue）。
 
 import { Theme } from "../theme.slint";
-import { Button } from "../widgets/button.slint";
 import { EllipsisText } from "../widgets/ellipsis_text.slint";
+import { FeatherIcon } from "../widgets/icon.slint";
+import { FeatherIcons } from "../icons/feather.slint";
+import { ListToolbar } from "../widgets/list_toolbar.slint";
+import { PageContainer } from "../widgets/page_container.slint";
+import { TableScrollBar } from "../widgets/paginated_table.slint";
 
 // 远程打印机行：与远程表四列一一对应；printers 为展示文本（Java List.toString 形式）。
 export struct PrinterQueryRemoteRow {
@@ -58,7 +63,7 @@ export global PrinterQueryState {
     callback remote-row-clicked(int);
 }
 
-// 表头单元格：按权重铺满列宽，超出省略并提供悬停提示；可点击切换排序。
+// 表头单元格：加粗标题、排序指示与按钮语义，按权重铺满列宽。
 component HeaderCell inherits Rectangle {
     // 表头文案。
     in property <string> title;
@@ -66,37 +71,41 @@ component HeaderCell inherits Rectangle {
     in property <float> weight: 1;
     // 水平对齐：0 左、1 中。
     in property <int> align: 0;
-    // 排序指示符（↑/↓，空串不显示）。
-    in property <string> indicator: "";
+    // 当前列是否参与排序且已激活。
+    in property <bool> sorted: false;
+    // 当前是否升序。
+    in property <bool> ascending: true;
     // 点击表头。
     callback clicked();
 
     horizontal-stretch: root.weight;
     min-width: 32px;
     clip: true;
-    background: header-touch.has-hover ? Theme.surface : transparent;
+    background: header-touch.has-hover ? Theme.neutral-muted : transparent;
 
-    EllipsisText {
-        x: 8px;
+    Text {
+        x: Theme.table-cell-padding;
         y: 0;
-        width: parent.width - (root.indicator == "" ? 16px : 30px);
+        width: parent.width - Theme.table-cell-padding - (root.sorted ? Theme.spacing-24 : Theme.table-cell-padding);
         height: parent.height;
         text: root.title;
-        color: Theme.muted;
+        color: Theme.text;
         font-size: Theme.font-size-md;
-        align: root.align;
+        font-weight: 700;
+        horizontal-alignment: root.align == 1 ? center : left;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
     }
 
-    if root.indicator != "" : Text {
-        x: parent.width - 22px;
-        y: 0;
-        width: 16px;
-        height: parent.height;
-        text: root.indicator;
-        color: Theme.accent-fg;
-        font-size: Theme.font-size-md;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    // 排序指示：Feather chevron-down，升序时旋转 180°（对齐分页表）。
+    if root.sorted : FeatherIcon {
+        x: parent.width - Theme.spacing-20;
+        y: (parent.height - self.height) / 2;
+        glyph: FeatherIcons.chevron_down;
+        icon-size: Theme.icon-size-sm;
+        icon-color: Theme.accent-fg;
+        transform-rotation: root.ascending ? 180deg : 0deg;
         accessible-role: none;
     }
 
@@ -105,7 +114,7 @@ component HeaderCell inherits Rectangle {
         height: 100%;
         mouse-cursor: pointer;
         accessible-role: button;
-        accessible-label: root.title;
+        accessible-label: root.title + (root.sorted ? (root.ascending ? "，升序" : "，降序") : "");
         accessible-action-default => {
             root.clicked();
         }
@@ -115,7 +124,7 @@ component HeaderCell inherits Rectangle {
     }
 }
 
-// 只读数据单元格：按权重铺满列宽，超出省略并提供悬停提示。
+// 只读数据单元格：按权重铺满列宽，超出省略。
 component DataCell inherits Rectangle {
     // 展示文本。
     in property <string> value;
@@ -130,9 +139,9 @@ component DataCell inherits Rectangle {
     background: transparent;
 
     EllipsisText {
-        x: 8px;
+        x: Theme.table-cell-padding;
         y: 0;
-        width: parent.width - 16px;
+        width: parent.width - Theme.table-cell-padding * 2;
         height: parent.height;
         text: root.value;
         color: Theme.text;
@@ -150,377 +159,357 @@ export component PrinterQueryPage inherits Rectangle {
     property <float> local-viewport-h: local-flick.height / 1px;
     property <float> local-content-h: Math.max(local-rows.preferred-height / 1px, local-viewport-h);
     property <float> local-max-scroll: Math.max(local-content-h - local-viewport-h, 0.0);
-    property <float> local-thumb-h: local-max-scroll > 0.0 ? Math.max(24.0, local-viewport-h * local-viewport-h / local-content-h) : 0.0;
-    property <float> local-thumb-y: local-max-scroll > 0.0 ? (-local-flick.content-y / 1px) / local-max-scroll * (local-viewport-h - local-thumb-h) : 0.0;
     property <float> remote-viewport-h: remote-flick.height / 1px;
     property <float> remote-content-h: Math.max(remote-rows.preferred-height / 1px, remote-viewport-h);
     property <float> remote-max-scroll: Math.max(remote-content-h - remote-viewport-h, 0.0);
-    property <float> remote-thumb-h: remote-max-scroll > 0.0 ? Math.max(24.0, remote-viewport-h * remote-viewport-h / remote-content-h) : 0.0;
-    property <float> remote-thumb-y: remote-max-scroll > 0.0 ? (-remote-flick.content-y / 1px) / remote-max-scroll * (remote-viewport-h - remote-thumb-h) : 0.0;
 
-    VerticalLayout {
-        padding: Theme.spacing-12;
-        spacing: Theme.spacing-8;
+    PageContainer {
+        full-size: true;
 
-        // 顶部工具栏：仅刷新（主色按钮）。
-        HorizontalLayout {
-            height: 32px;
-            spacing: Theme.spacing-8;
-            cross-axis-alignment: center;
+        VerticalLayout {
+            spacing: Theme.spacing-14;
 
-            Button {
-                text: "刷新";
-                small: true;
-                enabled: !PrinterQueryState.loading;
-                clicked => {
-                    PrinterQueryState.refresh-clicked();
+            // 顶部工具栏：仅刷新（主色图标按钮，源 accent SMALL + refresh 图标）。
+            ListToolbar {
+                search-visible: false;
+                actions: [
+                    {
+                        id: "refresh",
+                        label: "刷新",
+                        glyph: FeatherIcons.refresh_cw,
+                        family: 0,
+                        enabled: !PrinterQueryState.loading,
+                        variant: 0,
+                    },
+                ];
+                action-clicked(id) => {
+                    if id == "refresh" {
+                        PrinterQueryState.refresh-clicked();
+                    }
                 }
             }
 
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-        }
-
-        // 本机打印机：标题 + 单列表格。
-        VerticalLayout {
-            vertical-stretch: 1;
-            spacing: Theme.spacing-6;
-
-            Text {
-                text: "本机打印机";
-                color: Theme.accent-fg;
-                font-size: Theme.font-size-md;
-                font-weight: 600;
-                accessible-role: text;
-            }
-
-            Rectangle {
+            // 本机打印机：TITLE_4 标题 + 单列表格。
+            VerticalLayout {
                 vertical-stretch: 1;
-                background: Theme.bg;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: Theme.radius-md;
-                clip: true;
-                accessible-role: table;
-                accessible-label: "本机打印机";
+                spacing: Theme.spacing-6;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-0;
+                Text {
+                    text: "本机打印机";
+                    color: Theme.text;
+                    font-size: Theme.font-title-4;
+                    accessible-role: text;
+                }
 
-                    // 表头：单列「本机打印机名称」。
-                    Rectangle {
-                        height: Theme.row-height;
-                        background: Theme.surface;
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-control;
+                    clip: true;
+                    accessible-role: table;
+                    accessible-label: "本机打印机";
 
-                        HeaderCell {
-                            x: 0;
-                            y: 0;
-                            width: 100%;
-                            height: 100%;
-                            title: PrinterQueryState.local-column-title;
-                            indicator: PrinterQueryState.local-sort-state == 1 ? "↑" : (PrinterQueryState.local-sort-state == 2 ? "↓" : "");
-                            clicked => {
-                                PrinterQueryState.local-sort-clicked();
+                    VerticalLayout {
+                        spacing: Theme.spacing-0;
+
+                        // 表头：单列「本机打印机名称」。
+                        Rectangle {
+                            height: Theme.table-header-height;
+                            background: Theme.surface;
+
+                            HeaderCell {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                title: PrinterQueryState.local-column-title;
+                                sorted: PrinterQueryState.local-sort-state != 0;
+                                ascending: PrinterQueryState.local-sort-state == 1;
+                                clicked => {
+                                    PrinterQueryState.local-sort-clicked();
+                                }
+                            }
+
+                            Rectangle {
+                                y: parent.height - 1px;
+                                width: 100%;
+                                height: 1px;
+                                background: Theme.border;
+                                accessible-role: none;
                             }
                         }
 
+                        // 数据区：纵向滚动，行文本超出省略。
                         Rectangle {
-                            y: parent.height - 1px;
-                            width: 100%;
-                            height: 1px;
-                            background: Theme.border;
-                            accessible-role: none;
-                        }
-                    }
+                            vertical-stretch: 1;
+                            background: Theme.bg;
 
-                    // 数据区：纵向滚动，行文本超出省略。
-                    Rectangle {
-                        vertical-stretch: 1;
-                        background: Theme.bg;
+                            local-flick := Flickable {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                interactive: true;
+                                content-width: self.width;
+                                content-height: local-rows.preferred-height;
 
-                        local-flick := Flickable {
-                            x: 0;
-                            y: 0;
-                            width: 100%;
-                            height: 100%;
-                            interactive: true;
-                            content-width: self.width;
-                            content-height: local-rows.preferred-height;
+                                local-rows := VerticalLayout {
+                                    width: local-flick.width;
+                                    spacing: Theme.spacing-0;
 
-                            local-rows := VerticalLayout {
-                                width: local-flick.width;
-                                spacing: Theme.spacing-0;
-
-                                for name[index] in PrinterQueryState.local-printers : Rectangle {
-                                    height: Theme.row-height;
-                                    background: index == PrinterQueryState.local-selected ? Theme.primary.with-alpha(0.12) : (Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent);
-                                    accessible-role: list-item;
-                                    accessible-label: name;
-
-                                    EllipsisText {
-                                        x: 8px;
-                                        y: 0;
-                                        width: parent.width - 16px;
-                                        height: parent.height;
-                                        text: name;
-                                        color: Theme.text;
-                                        font-size: Theme.font-size-md;
-                                        align: 0;
-                                    }
-
-                                    TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
+                                    for name[index] in PrinterQueryState.local-printers : Rectangle {
+                                        height: Theme.table-row-height;
+                                        background: index == PrinterQueryState.local-selected
+                                            ? Theme.table-row-selected
+                                            : (local-row-touch.has-hover
+                                                ? Theme.neutral-muted
+                                                : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
                                         accessible-role: list-item;
                                         accessible-label: name;
-                                        accessible-action-default => {
-                                            PrinterQueryState.local-row-clicked(index);
+                                        accessible-item-selected: index == PrinterQueryState.local-selected;
+
+                                        EllipsisText {
+                                            x: Theme.table-cell-padding;
+                                            y: 0;
+                                            width: parent.width - Theme.table-cell-padding * 2;
+                                            height: parent.height;
+                                            text: name;
+                                            color: Theme.text;
+                                            font-size: Theme.font-size-md;
+                                            align: 0;
                                         }
-                                        clicked => {
-                                            PrinterQueryState.local-row-clicked(index);
+
+                                        local-row-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            accessible-role: list-item;
+                                            accessible-label: name;
+                                            accessible-action-default => {
+                                                PrinterQueryState.local-row-clicked(index);
+                                            }
+                                            clicked => {
+                                                PrinterQueryState.local-row-clicked(index);
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // 空态/加载态占位：列表为空时显示对应文案。
-                        if PrinterQueryState.local-printers.length == 0 : Text {
-                            text: PrinterQueryState.loading ? "加载中..." : PrinterQueryState.local-empty-text;
-                            color: Theme.muted;
-                            font-size: Theme.font-size-md;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            accessible-role: text;
-                        }
+                            // 空态/加载态占位：列表为空时显示对应文案。
+                            if PrinterQueryState.local-printers.length == 0 : Text {
+                                text: PrinterQueryState.loading ? "加载中..." : PrinterQueryState.local-empty-text;
+                                color: Theme.muted;
+                                font-size: Theme.font-size-md;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
 
-                        // 本机表垂直滚动条（视觉 + 拖动）。
-                        if root.local-max-scroll > 0.0 : Rectangle {
-                            x: parent.width - 10px;
-                            y: root.local-thumb-y * 1px;
-                            width: 6px;
-                            height: root.local-thumb-h * 1px;
-                            border-radius: 3px;
-                            background: Theme.muted.with-alpha(0.45);
-
-                            local-thumb-touch := TouchArea {
-                                property <length> last-y;
-                                property <bool> dragging;
-                                width: 100%;
-                                height: 100%;
-                                mouse-cursor: pointer;
-
-                                pointer-event(event) => {
-                                    if event.kind == PointerEventKind.down {
-                                        self.dragging = true;
-                                        self.last-y = self.mouse-y;
-                                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                                        self.dragging = false;
-                                    } else if event.kind == PointerEventKind.move && self.dragging {
-                                        let dy = (self.mouse-y - self.last-y) / 1px;
-                                        self.last-y = self.mouse-y;
-                                        let ratio = root.local-max-scroll / Math.max(root.local-viewport-h - root.local-thumb-h, 1.0);
-                                        let next = -local-flick.content-y / 1px + dy * ratio;
-                                        local-flick.content-y = -Math.max(0.0, Math.min(root.local-max-scroll, next)) * 1px;
-                                    }
+                            // 本机表垂直滚动条（视觉 + 拖动 + 键盘 + 读屏 RangeValue）。
+                            if root.local-max-scroll > 0.0 : TableScrollBar {
+                                x: parent.width - Theme.spacing-8;
+                                y: Theme.spacing-2;
+                                width: Theme.spacing-6;
+                                height: parent.height - Theme.spacing-4;
+                                vertical: true;
+                                viewport: root.local-viewport-h;
+                                content: root.local-content-h;
+                                position: (-local-flick.content-y) / 1px;
+                                label: "本机打印机滚动条";
+                                scroll-to(offset) => {
+                                    local-flick.content-y = -offset * 1px;
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 远程打印机：标题 + 四列表格。
-        VerticalLayout {
-            vertical-stretch: 1;
-            spacing: Theme.spacing-6;
-
-            Text {
-                text: "远程打印机";
-                color: Theme.accent-fg;
-                font-size: Theme.font-size-md;
-                font-weight: 600;
-                accessible-role: text;
-            }
-
-            Rectangle {
+            // 远程打印机：TITLE_4 标题 + 四列表格。
+            VerticalLayout {
                 vertical-stretch: 1;
-                background: Theme.bg;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-radius: Theme.radius-md;
-                clip: true;
-                accessible-role: table;
-                accessible-label: "远程打印机";
+                spacing: Theme.spacing-6;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-0;
+                Text {
+                    text: "远程打印机";
+                    color: Theme.text;
+                    font-size: Theme.font-title-4;
+                    accessible-role: text;
+                }
 
-                    // 表头：客户端名称、IP 地址、端口、打印机列表。
-                    Rectangle {
-                        height: Theme.row-height;
-                        background: Theme.surface;
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius-control;
+                    clip: true;
+                    accessible-role: table;
+                    accessible-label: "远程打印机";
 
-                        HorizontalLayout {
-                            x: 0;
-                            y: 0;
-                            width: 100%;
-                            height: 100%;
-                            spacing: Theme.spacing-0;
+                    VerticalLayout {
+                        spacing: Theme.spacing-0;
 
-                            HeaderCell {
-                                title: PrinterQueryState.remote-headers[0];
-                                weight: 4;
-                                indicator: PrinterQueryState.remote-sort-column == 0 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
-                                clicked => {
-                                    PrinterQueryState.remote-sort-clicked(0);
-                                }
-                            }
-                            HeaderCell {
-                                title: PrinterQueryState.remote-headers[1];
-                                weight: 4;
-                                indicator: PrinterQueryState.remote-sort-column == 1 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
-                                clicked => {
-                                    PrinterQueryState.remote-sort-clicked(1);
-                                }
-                            }
-                            HeaderCell {
-                                title: PrinterQueryState.remote-headers[2];
-                                weight: 2;
-                                align: 1;
-                                indicator: PrinterQueryState.remote-sort-column == 2 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
-                                clicked => {
-                                    PrinterQueryState.remote-sort-clicked(2);
-                                }
-                            }
-                            HeaderCell {
-                                title: PrinterQueryState.remote-headers[3];
-                                weight: 6;
-                                indicator: PrinterQueryState.remote-sort-column == 3 ? (PrinterQueryState.remote-sort-asc ? "↑" : "↓") : "";
-                                clicked => {
-                                    PrinterQueryState.remote-sort-clicked(3);
-                                }
-                            }
-                        }
-
+                        // 表头：客户端名称、IP 地址、端口、打印机列表。
                         Rectangle {
-                            y: parent.height - 1px;
-                            width: 100%;
-                            height: 1px;
-                            background: Theme.border;
-                            accessible-role: none;
-                        }
-                    }
+                            height: Theme.table-header-height;
+                            background: Theme.surface;
 
-                    // 数据区：纵向滚动，四列与表头同权重对齐。
-                    Rectangle {
-                        vertical-stretch: 1;
-                        background: Theme.bg;
-
-                        remote-flick := Flickable {
-                            x: 0;
-                            y: 0;
-                            width: 100%;
-                            height: 100%;
-                            interactive: true;
-                            content-width: self.width;
-                            content-height: remote-rows.preferred-height;
-
-                            remote-rows := VerticalLayout {
-                                width: remote-flick.width;
-                                spacing: Theme.spacing-0;
-
-                                for row[index] in PrinterQueryState.remote-rows : Rectangle {
-                                    height: Theme.row-height;
-                                    background: index == PrinterQueryState.remote-selected ? Theme.primary.with-alpha(0.12) : (Math.mod(index, 2) == 1 ? Theme.surface.with-alpha(0.6) : transparent);
-                                    accessible-role: list-item;
-                                    accessible-label: row.client-name + "，IP 地址 " + row.ip
-                                        + "，端口 " + row.port + "，打印机列表 " + row.printers;
-
-                                    HorizontalLayout {
-                                        x: 0;
-                                        y: 0;
-                                        width: 100%;
-                                        height: 100%;
-                                        spacing: Theme.spacing-0;
-
-                                        DataCell {
-                                            value: row.client-name;
-                                            weight: 4;
-                                        }
-                                        DataCell {
-                                            value: row.ip;
-                                            weight: 4;
-                                        }
-                                        DataCell {
-                                            value: "" + row.port;
-                                            weight: 2;
-                                            align: 1;
-                                        }
-                                        DataCell {
-                                            value: row.printers;
-                                            weight: 6;
-                                        }
-                                    }
-
-                                    TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
-                                        accessible-role: list-item;
-                                        accessible-action-default => {
-                                            PrinterQueryState.remote-row-clicked(index);
-                                        }
-                                        clicked => {
-                                            PrinterQueryState.remote-row-clicked(index);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 空态/加载态占位：未启用发现或没有远程对端时显示。
-                        if PrinterQueryState.remote-rows.length == 0 : Text {
-                            text: PrinterQueryState.loading ? "加载中..." : PrinterQueryState.remote-empty-text;
-                            color: Theme.muted;
-                            font-size: Theme.font-size-md;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            accessible-role: text;
-                        }
-
-                        // 远程表垂直滚动条（视觉 + 拖动）。
-                        if root.remote-max-scroll > 0.0 : Rectangle {
-                            x: parent.width - 10px;
-                            y: root.remote-thumb-y * 1px;
-                            width: 6px;
-                            height: root.remote-thumb-h * 1px;
-                            border-radius: 3px;
-                            background: Theme.muted.with-alpha(0.45);
-
-                            remote-thumb-touch := TouchArea {
-                                property <length> last-y;
-                                property <bool> dragging;
+                            HorizontalLayout {
+                                x: 0;
+                                y: 0;
                                 width: 100%;
                                 height: 100%;
-                                mouse-cursor: pointer;
+                                spacing: Theme.spacing-0;
 
-                                pointer-event(event) => {
-                                    if event.kind == PointerEventKind.down {
-                                        self.dragging = true;
-                                        self.last-y = self.mouse-y;
-                                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                                        self.dragging = false;
-                                    } else if event.kind == PointerEventKind.move && self.dragging {
-                                        let dy = (self.mouse-y - self.last-y) / 1px;
-                                        self.last-y = self.mouse-y;
-                                        let ratio = root.remote-max-scroll / Math.max(root.remote-viewport-h - root.remote-thumb-h, 1.0);
-                                        let next = -remote-flick.content-y / 1px + dy * ratio;
-                                        remote-flick.content-y = -Math.max(0.0, Math.min(root.remote-max-scroll, next)) * 1px;
+                                HeaderCell {
+                                    title: PrinterQueryState.remote-headers[0];
+                                    weight: 1;
+                                    sorted: PrinterQueryState.remote-sort-column == 0;
+                                    ascending: PrinterQueryState.remote-sort-asc;
+                                    clicked => {
+                                        PrinterQueryState.remote-sort-clicked(0);
                                     }
+                                }
+                                HeaderCell {
+                                    title: PrinterQueryState.remote-headers[1];
+                                    weight: 1;
+                                    sorted: PrinterQueryState.remote-sort-column == 1;
+                                    ascending: PrinterQueryState.remote-sort-asc;
+                                    clicked => {
+                                        PrinterQueryState.remote-sort-clicked(1);
+                                    }
+                                }
+                                HeaderCell {
+                                    title: PrinterQueryState.remote-headers[2];
+                                    weight: 1;
+                                    align: 1;
+                                    sorted: PrinterQueryState.remote-sort-column == 2;
+                                    ascending: PrinterQueryState.remote-sort-asc;
+                                    clicked => {
+                                        PrinterQueryState.remote-sort-clicked(2);
+                                    }
+                                }
+                                HeaderCell {
+                                    title: PrinterQueryState.remote-headers[3];
+                                    weight: 1;
+                                    sorted: PrinterQueryState.remote-sort-column == 3;
+                                    ascending: PrinterQueryState.remote-sort-asc;
+                                    clicked => {
+                                        PrinterQueryState.remote-sort-clicked(3);
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                y: parent.height - 1px;
+                                width: 100%;
+                                height: 1px;
+                                background: Theme.border;
+                                accessible-role: none;
+                            }
+                        }
+
+                        // 数据区：纵向滚动，四列与表头同权重对齐。
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg;
+
+                            remote-flick := Flickable {
+                                x: 0;
+                                y: 0;
+                                width: 100%;
+                                height: 100%;
+                                interactive: true;
+                                content-width: self.width;
+                                content-height: remote-rows.preferred-height;
+
+                                remote-rows := VerticalLayout {
+                                    width: remote-flick.width;
+                                    spacing: Theme.spacing-0;
+
+                                    for row[index] in PrinterQueryState.remote-rows : Rectangle {
+                                        height: Theme.table-row-height;
+                                        background: index == PrinterQueryState.remote-selected
+                                            ? Theme.table-row-selected
+                                            : (remote-row-touch.has-hover
+                                                ? Theme.neutral-muted
+                                                : (Math.mod(index, 2) == 1 ? Theme.surface : Theme.bg));
+                                        accessible-role: list-item;
+                                        accessible-label: row.client-name + "，IP 地址 " + row.ip
+                                            + "，端口 " + row.port + "，打印机列表 " + row.printers;
+                                        accessible-item-selected: index == PrinterQueryState.remote-selected;
+
+                                        HorizontalLayout {
+                                            x: 0;
+                                            y: 0;
+                                            width: 100%;
+                                            height: 100%;
+                                            spacing: Theme.spacing-0;
+
+                                            DataCell {
+                                                value: row.client-name;
+                                                weight: 1;
+                                            }
+                                            DataCell {
+                                                value: row.ip;
+                                                weight: 1;
+                                            }
+                                            DataCell {
+                                                value: "" + row.port;
+                                                weight: 1;
+                                                align: 1;
+                                            }
+                                            DataCell {
+                                                value: row.printers;
+                                                weight: 1;
+                                            }
+                                        }
+
+                                        remote-row-touch := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            accessible-role: list-item;
+                                            accessible-label: row.client-name + "，IP 地址 " + row.ip
+                                                + "，端口 " + row.port + "，打印机列表 " + row.printers;
+                                            accessible-action-default => {
+                                                PrinterQueryState.remote-row-clicked(index);
+                                            }
+                                            clicked => {
+                                                PrinterQueryState.remote-row-clicked(index);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 空态/加载态占位：未启用发现或没有远程对端时显示。
+                            if PrinterQueryState.remote-rows.length == 0 : Text {
+                                text: PrinterQueryState.loading ? "加载中..." : PrinterQueryState.remote-empty-text;
+                                color: Theme.muted;
+                                font-size: Theme.font-size-md;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
+
+                            // 远程表垂直滚动条（视觉 + 拖动 + 键盘 + 读屏 RangeValue）。
+                            if root.remote-max-scroll > 0.0 : TableScrollBar {
+                                x: parent.width - Theme.spacing-8;
+                                y: Theme.spacing-2;
+                                width: Theme.spacing-6;
+                                height: parent.height - Theme.spacing-4;
+                                vertical: true;
+                                viewport: root.remote-viewport-h;
+                                content: root.remote-content-h;
+                                position: (-remote-flick.content-y) / 1px;
+                                label: "远程打印机滚动条";
+                                scroll-to(offset) => {
+                                    remote-flick.content-y = -offset * 1px;
                                 }
                             }
                         }

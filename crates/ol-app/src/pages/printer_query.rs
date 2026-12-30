@@ -669,4 +669,36 @@ mod tests {
         );
         assert_eq!(REMOTE_EMPTY_TEXT, "发现模块未启用或无远程打印机");
     }
+
+    #[test]
+    fn should_keep_printer_query_table_style_contract() {
+        let source = include_str!("../../ui/pages/printer_query.slint");
+        for needle in [
+            "PageContainer {",
+            "ListToolbar {",
+            "FeatherIcons.refresh_cw",
+            "font-size: Theme.font-title-4",
+            "height: Theme.table-header-height",
+            "height: Theme.table-row-height",
+            "Theme.table-row-selected",
+            "Theme.neutral-muted",
+            "TableScrollBar {",
+            "本机打印机滚动条",
+            "远程打印机滚动条",
+            "weight: 700",
+        ] {
+            assert!(
+                source.contains(needle),
+                "打印机查询页缺少视觉契约：{needle}"
+            );
+        }
+        assert!(
+            !source.contains("Theme.primary.with-alpha(0.12)"),
+            "行选中应使用 table-row-selected 中性底而非主色透明底"
+        );
+        assert!(
+            !source.contains("height: Theme.row-height"),
+            "表格行高应改用 table-row-height（42px）"
+        );
+    }
 }

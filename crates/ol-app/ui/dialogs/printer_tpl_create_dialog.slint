@@ -9,6 +9,7 @@ import { Input } from "../widgets/input.slint";
 import { TextArea } from "../widgets/text_area.slint";
 import { ComboBox } from "../widgets/combo_box.slint";
 import { Button } from "../widgets/button.slint";
+import { FeatherIcons } from "../icons/feather.slint";
 import { PrinterTplCreateState } from "../pages/printer_tpl.slint";
 
 export component PrinterTplCreateDialog inherits Rectangle {
@@ -292,6 +293,7 @@ export component PrinterTplCreateDialog inherits Rectangle {
 
                         select-file-button := Button {
                             text: "选择文件";
+                            icon-glyph: FeatherIcons.upload;
                             variant: 2;
                             clicked => {
                                 PrinterTplCreateState.select-file();
