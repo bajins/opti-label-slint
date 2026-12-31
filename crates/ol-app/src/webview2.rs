@@ -986,8 +986,9 @@ mod tests {
         if media.len() != 4 {
             return None;
         }
+        // lopdf 0.48 起 `Object::Real` 为 f64；页面尺寸沿用既有 f32 口径。
         let number = |object: &PdfObject| match object {
-            PdfObject::Real(value) => Some(*value),
+            PdfObject::Real(value) => Some(*value as f32),
             PdfObject::Integer(value) => Some(*value as f32),
             _ => None,
         };

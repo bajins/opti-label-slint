@@ -1,7 +1,7 @@
 {
   "environment": {
-    "printpdf": "0.13.4",
-    "lopdf": "0.47.0"
+    "printpdf": "0.14.0",
+    "lopdf": "0.48.0"
   },
   "fonts": {
     "arial.ttf": "edfbd22a3d088fc2f5d7c79b8c9c732df6dc878a60f0a80be0f92a3c7a634404"

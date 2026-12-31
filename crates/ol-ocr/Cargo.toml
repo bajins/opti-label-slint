@@ -17,6 +17,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 # 仅测试使用：构造 ocr-rs 结果的矩形类型与解析 matchedData JSON。
+# ocr-rs 2.4.1 直接依赖 imageproc 0.25，TextBox::new 接收其 Rect；跨小版本类型不互通，
+# 故与上游对齐，不单独升级。
 imageproc = "0.25"
 serde_json = { workspace = true }
 

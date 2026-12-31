@@ -9,7 +9,7 @@
 //! （`printOrientation` 原样透传，不限于 90 的整数倍）。字体缺字节/解析失败退回内置
 //! Courier 并告警；任何坏绘制项跳过或返回 [`AppError`]，不 panic。
 //!
-//! printpdf 0.13.4 的页面模型没有旋转字段，写 `/Rotate` 需在 `to_lopdf_document` 产出的
+//! printpdf 0.14.0 的页面模型没有旋转字段，写 `/Rotate` 需在 `to_lopdf_document` 产出的
 //! 页面字典上设置后再压缩保存；该路径与 printpdf 自身 `save` 的差异仅是少了
 //! `/ActualText` 冗余清理（结构摘要不含该信息）。
 

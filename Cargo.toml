@@ -20,7 +20,7 @@ edition = "2024"
 slint = "1.19.1"
 slint-build = "1.19.1"
 raw-window-handle = "0.6"
-rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 r2d2 = "0.8"
 pcre2 = "0.2"
 roxmltree = "0.21"
@@ -41,7 +41,7 @@ tracing-subscriber = "0.3"
 tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
 thiserror = "2"
 windows = "0.62"
-tray-icon = "0.28"
+tray-icon = "0.29"
 wmi = "0.18"
 network-interface = "2.0.5"
 # 发现模块组播套接字选项（SO_REUSEADDR 等多实例共享组播端口）与 UDP 广播。
@@ -59,10 +59,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # P3b 渲染/PDF 依赖表：由 ol-print 后续任务逐步引用。
 # printpdf 关闭默认 html 特性（默认会引入 azul 大依赖树）；PDF 后端只用 RawImage 写图像，
 # 不需要 images/png/jpeg 解码特性。
-printpdf = { version = "=0.13.4", default-features = false }
+printpdf = { version = "=0.14.0", default-features = false }
 # PDF 后端写页面 /Rotate 需要直接操作 printpdf 产出的 lopdf 文档；版本必须与 printpdf
-# 内部依赖（^0.47.0）一致，否则 Document 类型不可互通。
-lopdf = { version = "=0.47.0", default-features = false }
+# 内部依赖（^0.48.0）一致，否则 Document 类型不可互通。
+lopdf = { version = "=0.48.0", default-features = false }
 tiny-skia = "0.12"
 cosmic-text = "0.19"
 # 与 cosmic-text 0.19 内部依赖对齐：SwashCache 的 CacheKey 使用 fontdb::ID，
@@ -95,16 +95,16 @@ rxing = { version = "=0.9.4", default-features = false, features = [
     "encoding_rs",
 ] }
 oneocr-rs = { path = "vendor/oneocr-rs" }
-notify = "=9.0.0"
+notify = "=9.0.1"
 axum = { version = "0.8", features = ["ws"] }
-calamine = "=0.38.0"
+calamine = "=0.41.0"
 # 多列打印数据源 `.xls` 写入：用复合文档（OLE2/CFB）承载自构造的最小 BIFF8 Workbook 流。
 cfb = "=0.17.0"
 # 设计器取数：MySQL/PostgreSQL 动态 SQL（无 sqlite feature，避免与 rusqlite/SQLCipher 冲突）。
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "mysql", "postgres"] }
-rust_xlsxwriter = "=0.79.4"
-pinyin = "=0.10.0"
-tokio-tungstenite = "0.29"
+rust_xlsxwriter = "=0.107.0"
+pinyin = "=0.11.0"
+tokio-tungstenite = "0.30"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 futures-util = "0.3"

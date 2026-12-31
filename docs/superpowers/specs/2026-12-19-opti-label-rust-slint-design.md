@@ -63,7 +63,7 @@ Opti-Label（图码通 / 智标OCR）是面向制造/仓储场景的智能标签
 ### 4.2 数据存储（用户选定：SQLCipher 加密库）
 
 - SQLite + SQLCipher 加密，保留原版式「数据库配置页 → `.dbpass` → 登录」启动流程；`.dbpass` 沿用 AES-GCM 加密与密钥分散派生。
-- 统一 `rusqlite 0.43` + `r2d2_sqlite 0.38`（`bundled-sqlcipher-vendored-openssl`）；若 OpenSSL 构建受阻则备选改为应用层加密 + 普通 SQLite（需重新评审，不用 libsql）。P0 构建冒烟后定稿。
+- 统一 `rusqlite 0.44` + `r2d2 0.8`（自实现 `SqlCipherManager` 管理连接，`bundled-sqlcipher-vendored-openssl`）；若 OpenSSL 构建受阻则备选改为应用层加密 + 普通 SQLite（需重新评审，不用 libsql）。P0 构建冒烟后定稿。
 
 ### 4.3 外部软件打印（用户选定：COM 自动化对齐）
 
@@ -80,10 +80,10 @@ Opti-Label（图码通 / 智标OCR）是面向制造/仓储场景的智能标签
 | UI 技术 | Slint 1.19 声明式 UI + Rust 视图模型；自建控件库（按钮/输入/表格/弹窗/提示/主题） | 用户指定 |
 | 标签渲染 | 单一布局模型 + 双输出后端：光栅后端（tiny-skia 矢量绘制 + cosmic-text 字形栅格化 → RGBA，用于设计器预览/识别打印/GDI 实体打印）与 PDF 后端（printpdf 矢量输出 + 条码位图嵌入，用于 contentToPdf/导出）；布局 plan 参数化 `CoordinateMode::{LegacyPdf, Graphics}`（按 `contentToPdf` 分派，各带 Golden）；文字度量统一 hmtx 线性宽度（无 kerning），双后端共用同一 glyph 位置 run；验收口径为**版式等价 + Rust 自建 Golden 基线** | 渲染一致性可控；跨字体引擎不可能像素级一致 |
 | 实体打印 | GDI 位图打印（`CreateDCW("WINSPOOL")` + `StretchDIBits`，按打印机 DPI 渲染）；PDF 源经 `pdfium-render` 光栅化、SVG 经 `resvg`、HTML 经 WebView2；IMAGE 源走 GDI；指令型走 winspool RAW | 无 PDF 渲染器依赖，质量与兼容性可控 |
-| PDF 导出 | `printpdf 0.13.4` 生成（字体子集/嵌入、矢量图形、条码图片）；PDF 源渲染用 `pdfium-render` | 与光栅后端共享布局模型 |
+| PDF 导出 | `printpdf 0.14.0` 生成（字体子集/嵌入、矢量图形、条码图片）；PDF 源渲染用 `pdfium-render` | 与光栅后端共享布局模型 |
 | 字体 | `data/fonts` 目录优先（`print.fonts-dir-path` 默认 `data/fonts`），缺失回退 Windows 系统字体（SimSun/微软雅黑/等线），不打包 CJK 字体；PDF 嵌入与 WebView2 HTML→PDF 共用同一来源（HTML 注入 @font-face）；UI 字体打包 Inter（OFL） | 用户确认；体积小、无授权风险 |
 | 正则/Java 语义 | `pcre2` 引擎 + Java `replaceAll`/分组引用兼容层 + `ol-core::javacompat`（trim/isBlank/UTF-16 码元/java.time 模式解析），详见 `docs/specs/05-javacompat.md` | 存量规则/转义表达式不可重写，必须兼容 |
-| 数据栈 | 统一 `rusqlite 0.43` + `r2d2_sqlite 0.38`（`bundled-sqlcipher-vendored-openssl`）；DATABASE 数据源的 SQLite 复用 rusqlite，MySQL/PostgreSQL 用 sqlx（关闭 sqlite feature）；Windows 统一 `windows 0.62` + `webview2-com 0.39` | 规避 libsqlite3-sys 链接冲突与 windows 版本不兼容 |
+| 数据栈 | 统一 `rusqlite 0.44` + `r2d2 0.8`（自实现 `SqlCipherManager` 管理连接，`bundled-sqlcipher-vendored-openssl`）；DATABASE 数据源的 SQLite 复用 rusqlite，MySQL/PostgreSQL 用 sqlx（关闭 sqlite feature）；Windows 统一 `windows 0.62` + `webview2-com 0.39` | 规避 libsqlite3-sys 链接冲突与 windows 版本不兼容 |
 | OneOCR | workspace 内 vendor patched oneocr-rs（绝对路径三件套、双变体、RGBA 输入、行数 1000） | 上游 0.1.0 API 不满足需求 |
 | HTML→PDF | WebView2 `PrintToPdf`（隐藏窗口） | 系统自带运行时，无额外分发 |
 | 数据库访问 | `rusqlite` + `r2d2` 连接池，手写 SQL 与迁移；同步 API 在工作线程中调用 | 简单、可控、无 ORM 魔法 |
@@ -137,7 +137,7 @@ opti-label-slint/
 └─ scripts/                  # 构建/打包辅助脚本
 ```
 
-依赖方向：`ol-app → ol-server → ol-print/ol-ocr → ol-core`；`ol-license-issuer → ol-core`（仅加密模块）。crate 之间只通过 `ol-core` 的领域类型交互。`ol-core::javacompat` 提供正则/字符串/日期兼容层（见 `docs/specs/05-javacompat.md`）。核心依赖：`pcre2`、`rusqlite 0.43`+`r2d2_sqlite 0.38`、`sqlx`（仅 mysql/postgres）、`printpdf 0.13.4`、`pdfium-render`、`resvg`、`windows 0.62`、`webview2-com 0.39`、`tiny-skia`、`cosmic-text`、`rxing`（encoders feature）、`barcoders`、`rfd`、`tray-icon`+`muda`、`arboard`、`pinyin`、`fontdb`、`calamine`、`rust_xlsxwriter`、`notify`、`mdns-sd`、`rsa`+`aes-gcm`、`axum`+`tokio`。
+依赖方向：`ol-app → ol-server → ol-print/ol-ocr → ol-core`；`ol-license-issuer → ol-core`（仅加密模块）。crate 之间只通过 `ol-core` 的领域类型交互。`ol-core::javacompat` 提供正则/字符串/日期兼容层（见 `docs/specs/05-javacompat.md`）。核心依赖：`pcre2`、`rusqlite 0.44`+`r2d2`、`sqlx`（仅 mysql/postgres）、`printpdf 0.14.0`、`pdfium-render`、`resvg`、`windows 0.62`、`webview2-com 0.39`、`tiny-skia`、`cosmic-text`、`rxing`（encoders feature）、`barcoders`、`rfd`、`tray-icon`+`muda`、`arboard`、`pinyin`、`fontdb`、`calamine`、`rust_xlsxwriter`、`notify`、`mdns-sd`、`rsa`+`aes-gcm`、`axum`+`tokio`。
 
 ### 5.2 运行时模型
 
@@ -215,7 +215,7 @@ opti-label-slint/
 - **设计器数据源**：DATABASE 用 `sqlx` 支持 SQLite/MySQL/PostgreSQL（连接串映射）；EXCEL 用 calamine；JSON_URL 用 reqwest。H2 JDBC URL 不支持，记入 `docs/parity/`（如存量模板使用需单独确认）。
 - **模板解码**：三个解码器（XML/JSON/YAML）。格式分派按源码：`sniff` 实际未被调用；OPTI_LABEL 用 `resolveTemplateFormat`（jsonData→json，否则 xml；非 TEMPLATE 取配置），指令路径只认显式 `templateFormat`（否则占位符 `#key#` 字面量替换）。XML 解码器有属性名映射与 px→mm 换算（`round(px*2540/7200/scale)`）；旧组件词迁移（`rect→box`、`roundedRect→circleRectangle`）只在设计器加载时做；XXE 防护（禁用 DOCTYPE/外部实体）。
 - **指令生成**：`zpl`/`tspl`/`epl`/`escpos` 四个生成器，模板方法结构对齐 `AbstractInstructionGenerator`（四分组 sys/table/tableHeader/other、分页段、表头规则、边框变体、needPrint、`$P{}/$T{}`）；输出与源 Golden 测试逐字节对齐（移植源测试 fixtures）。默认 DPI 203，`mm→dot = round(mm*dpi/25.4)`。
-- **渲染**：`ol-print::render` 统一布局 plan，参数化 `CoordinateMode::{LegacyPdf, Graphics}`：LegacyPdf 复刻 `CreatePdfUtil`（组件坐标 `/s` 后直接与已乘 `K=2.8346457` 的纸偏移相加；表格溢出复用下一页槽位；多联 `printLeft=(leftMargin+row*(paperW+rowMargin))*K`、`printTop=(topMargin+col*(paperH+colMargin))*K`）；Graphics 复刻 `PrintPanelGraphicsRenderer`（全量 mm×K×dpiScale、表格溢出独占新页）。按 `contentToPdf` 分派（true→LegacyPdf，预览同；false→Graphics）。文字度量统一 hmtx 线性宽度（无 kerning），双后端共用 glyph 位置 run（cosmic-text 只做字形栅格化）。其余：分页/表头固定/首页隐藏/footer 分页/`Page X of Y`/`$P{}/$T{}`/`JsExpressionEvaluator`（exp4j 常量求值 + `[substr]` 1 基右含）/文本换行对齐/虚线边框/圆角/椭圆/波浪线/箭头。输出 `RgbaImage`；`pdf` 模块用 printpdf 0.13.4 输出 PDF。
+- **渲染**：`ol-print::render` 统一布局 plan，参数化 `CoordinateMode::{LegacyPdf, Graphics}`：LegacyPdf 复刻 `CreatePdfUtil`（组件坐标 `/s` 后直接与已乘 `K=2.8346457` 的纸偏移相加；表格溢出复用下一页槽位；多联 `printLeft=(leftMargin+row*(paperW+rowMargin))*K`、`printTop=(topMargin+col*(paperH+colMargin))*K`）；Graphics 复刻 `PrintPanelGraphicsRenderer`（全量 mm×K×dpiScale、表格溢出独占新页）。按 `contentToPdf` 分派（true→LegacyPdf，预览同；false→Graphics）。文字度量统一 hmtx 线性宽度（无 kerning），双后端共用 glyph 位置 run（cosmic-text 只做字形栅格化）。其余：分页/表头固定/首页隐藏/footer 分页/`Page X of Y`/`$P{}/$T{}`/`JsExpressionEvaluator`（exp4j 常量求值 + `[substr]` 1 基右含）/文本换行对齐/虚线边框/圆角/椭圆/波浪线/箭头。输出 `RgbaImage`；`pdf` 模块用 printpdf 0.14.0 输出 PDF。
 - **条码生成**：`rxing`（启用 `encoders` 及所需码制 feature）覆盖 QR/DataMatrix/Aztec/PDF417/Code128/39/93/Codabar/ITF/EAN/UPC/Telepen；`barcoders` 仅补其短板（code11/ean_supp 等）。**缺失码制自实现**（零码制差异）：Code11、MSI/Plessey、Standard 2 of 5、POSTNET、Royal Mail CBC、USPS Intelligent Mail、UCC/EAN-128 与 GS1-128 分段、Code39/93 Extended、BOOKLAND；复刻校验位补全、EAN/UPC 文字分组常量与 PDF 文本独立绘制、裁剪白边+整数像素放大、旋转语义、paddingType。
 - **打印**：
   - RAW 指令：winspool `WritePrinter`（datatype RAW，UTF-8 字节；占位符 `#key#` 字面量替换）；ESC/POS 是可读标记文本不是控制字节。

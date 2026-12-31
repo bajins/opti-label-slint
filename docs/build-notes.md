@@ -784,3 +784,44 @@ cargo fmt --all -- --check      # exit 0
 - `cargo test --workspace --no-fail-fast`
 
 **验证结果（2026-12-31）**：`cargo fmt --all -- --check` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过（0 warning）；`cargo test --workspace --no-fail-fast` **2248 passed / 0 failed / 11 ignored**（57 个测试目标，含 `ol-app` 819 passed / 3 ignored、`ol-core` 467 passed / 1 ignored、`ol-ocr` 216 passed / 6 ignored 等；惰性池并发回归、Paddle 共享解码、模板缩略图/工作台缩图单测已补入）。其后补入配置引擎不可用阻断单测：`cargo test -p ol-ocr` **217 passed / 0 failed / 6 ignored**，`cargo fmt --all -- --check` 通过（全量工作区复跑期间 `target` 被并发 `cargo clean` 清除，未完成）。移除已无引用的 `r2d2_sqlite` 依赖后 Cargo.lock 同步收缩。
+
+## 8. 依赖版本升级复核（2026-12-31）
+
+> 目标：把工作区直接依赖升级到 crates.io 最新稳定版；受上游类型/API 约束的依赖保持钉版。历史章节中的实测版本保留为当时记录，本节为升级后的现行口径。
+
+**升级结果**
+
+| 依赖 | 升级前 | 升级后 | 说明 |
+|---|---:|---:|---|
+| rusqlite | 0.43.0 | **0.44.0** | libsqlite3-sys 0.41.0、SQLCipher 4.21.0（SQLite 3.54.1）、openssl-src 400.1.1（OpenSSL 4.1.1）；无自定义 `ToSql`；sqlx 仅启用 mysql/postgres，无 libsqlite3-sys 链接冲突 |
+| printpdf / lopdf | 0.13.4 / 0.47.0 | **0.14.0 / 0.48.0** | 必须成对升级（printpdf 0.14 依赖 lopdf ^0.48）；PDF 结构 Golden 仅 environment 字段变化，用例摘要值不变 |
+| rust_xlsxwriter | 0.79.4 | **0.107.0** | 仅用 `Workbook`/`add_worksheet`/`save`/`Format`/`ExcelDateTime`，所用 API 未变 |
+| calamine | 0.38.0 | **0.41.0** | 错误枚举改为 non_exhaustive（现有通配分支已覆盖）；未使用 0.41 移除的 merge-cells API |
+| pinyin | 0.10.0 | **0.11.0** | `ToPinyin::to_pinyin` 与 `plain()` 不变 |
+| notify | 9.0.0 | **9.0.1** | 补丁级；其 windows-sys 0.101 与工作区 `windows` crate 互不影响 |
+| tray-icon | 0.28.0 | **0.29.0** | 菜单/事件 API 不变，muda 仍为 0.22 |
+| tokio-tungstenite（dev） | 0.29.0 | **0.30.0** | 仅测试依赖；axum 0.8 的 ws 仍用 0.29，两者在锁文件共存 |
+| mdns-sd | 0.23.0 | **0.23.1** | 锁文件内兼容升级 |
+
+**保持钉版**
+
+- `imageproc`（ol-ocr dev-dependency）保持 0.25：`ocr-rs 2.4.1` 直接依赖 imageproc 0.25，`TextBox::new` 接收其 `Rect`，跨小版本类型不互通。
+- `windows` 保持 0.62：webview2-com 0.39.1（最新）与 `vendor/oneocr-rs` 0.3.2 均依赖 `windows ^0.62`。
+- `fontdb` 保持 0.23：cosmic-text 0.19 要求 `^0.23`，`CacheKey` 的 `fontdb::ID` 不可跨版本。
+- `pdfium-render` 保持 0.9.8：刻意钉 API level 7881；`ocr-rs =2.4.1`、`rxing =0.9.4`、`sqlx 0.9.1`、`cfb =0.17.0`、`slint 1.19.1` 已是当前最新。
+- `serde_yaml 0.9.34+deprecated` 无更新版本（上游弃用），保持现状；替换为社区 fork 属行为变更，本次不做。
+
+**代码适配**
+
+- `crates/ol-app/src/webview2.rs`：lopdf 0.48 将 `Object::Real` 从 f32 改为 f64，MediaBox 解析显式转回 f32 以维持原有页面尺寸口径。
+- `crates/ol-server/tests/ocr_ws_flow.rs`：测试桩 `OcrEngineRouter::effective` 补齐 `Result` 返回，与工作区 `effective_engine` 迁移后的 trait 对齐。
+- `crates/ol-print/tests/fixtures/pdf/golden.json`：按版本闸门用 `UPDATE_PDF_GOLDEN=1` 重生成，diff 仅 `environment.printpdf`/`environment.lopdf` 两行。
+
+**验证命令（构建环境同 §2）**
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace --no-fail-fast`
+- `UPDATE_PDF_GOLDEN=1 cargo test -p ol-print --test pdf_golden`（重生成后再不带该变量复跑校验）
+
+**验证结果（2026-12-31）**：fmt 与 clippy（0 warning）通过；`cargo test --workspace --no-fail-fast` **2249 passed / 0 failed / 11 ignored**（57 个测试目标）；`pdf_golden` 11 passed，结构摘要与旧基线逐值一致，仅 environment 版本字段更新。
