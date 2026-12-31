@@ -672,7 +672,8 @@ mod tests {
 
     #[test]
     fn should_keep_printer_query_table_style_contract() {
-        let source = include_str!("../../ui/pages/printer_query.slint");
+        // Slint 源文件在 Windows 检出为 CRLF；归一化后按多行片段核对。
+        let source = include_str!("../../ui/pages/printer_query.slint").replace("\r\n", "\n");
         for needle in [
             "PageContainer {",
             "ListToolbar {",
