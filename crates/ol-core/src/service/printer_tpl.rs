@@ -4,11 +4,8 @@
 //! 不做唯一校验（对齐源 `saveTemplate`）；备注按 Java trim 归一，其他可空文本仅把
 //! 零长度空串转为 `None`（不 trim）；审计列由仓储写入当前线程审计人（未登录为 `system`）。
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
-
 use crate::db::repo_printer_tpl::{NewPrinterTpl, PrinterTplRepo};
-use crate::db::{DbError, DbPool, classify_sqlite};
+use crate::db::{DbConnection, DbError, DbPool, classify_sqlite};
 use crate::error::{AppError, BusinessCode};
 use crate::model::{PrinterTpl, PrtToolType, normalize_empty_text, normalize_trimmed_text};
 use crate::paging::{PageQuery, PageResult};
@@ -151,7 +148,7 @@ impl PrinterTplService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

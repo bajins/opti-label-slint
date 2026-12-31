@@ -748,3 +748,39 @@ cargo fmt --all -- --check      # exit 0
 - 非蓝色强调色、50% 缩放、剪贴板成功路径、开发者隐藏手势无运行期截图（令牌/逻辑单测覆盖）。
 - 收口走查发现的产品视觉残余已登记 P-296～P-320（Material Filled→Outlined、标题栏背景、窗口按钮焦点、表格网格线、FormRow 标签框、下拉/设计器 Unicode 字形、ImagePreview 宿主、长表单焦点滚动、SubTable 行高、主题 520px@200%、×/✕ 字形、系统配置无滚动条、规则工作台 Tooltip、OCR/字段表等宽 stretch、数据库查询残留、200% 侧栏裁切、证据与测试缺口等），本轮按范围未改产品代码。
 - 质量门未覆盖 GUI 运行期布局/焦点回归（P-311/P-312）；上线前建议按人工清单复跑键盘/缩放冒烟。
+
+## 7. 用户感知性能优化（2026-12-31）
+
+> 目标：按用户实际等待时间（启动到登录页、登录、选图到结果、预览首屏）优化；所有改动登记 `docs/parity/README.md` P-327～P-330。
+
+**采样方法**：设置 `OL_PERF_OUT=<jsonl>` 启动 release 版 `ol-app`，`ol-core::perf` 会按线程调用栈写出各阶段墙钟耗时与时间线标记（未设置时无业务影响）；采样脚本以 `%TEMP%/ol-perf-scripts/flow_sample.ps1` 驱动真实窗口流程（冷启动→登录→选图→识别→预览），折叠栈由 `wperf flamegraph` 渲染为 HTML。测试数据为 `target/debug/data` 的临时副本（含 20MP 历史图与 OneOCR/Paddle 模型），测试图 20MP `5440×3648`。
+
+**优化前后实测（同一台机器，release 构建）**
+
+| 用户感知阶段 / 指标 | 优化前 | 优化后 | 主要变化 |
+|---|---:|---:|---|
+| 启动 → 窗口显示 | 181ms | 115–132ms | 指纹 WMI 采集与窗口创建并行 |
+| 启动 → 登录页显示 | 1177ms | 283–296ms | 启动校验与连接池共用单连接（7 次 → 1 次 SQLCipher 密钥派生）；后台启动判定与首帧渲染并行 |
+| 登录提交 → 主界面 | 217ms | 213–215ms | 保持 BCrypt 校验（安全成本不降） |
+| 登录后预热（后台） | 1608ms | 444–475ms | 惰性单引擎池；移除条码预热与重复白图识别 |
+| 选图 → 识别结果回填 | 556ms | 371–401ms | 条码 532→338ms（5 格式并行 + 共享预计算黑矩阵 + 零拷贝瓦片/灰度；DataMatrix 仍为关键路径 277ms）；OCR 240→265ms（与并行条码争用 CPU） |
+| 选图 → 预览图可见 | 640ms | 156ms | 选图即后台缩略（最长边 2048）；结果同路径不再重复解码/上传 |
+| 登录后工作集 | 1072MB | 597–599MB（识别后 676–683MB，原 1264MB） | 单引擎池（约 -180MB）+ 预览缩略（约 -300MB） |
+
+**实现要点**
+
+- `ol-core::db`：`SqlCipherManager` 将启动校验连接直接注入 r2d2 作为首个池连接；`open_pool_if_valid` 区分「未就绪」与后续失败；`ol-app` 启动期同一连接池完成迁移、管理员检查与服务装配。
+- `ol-app`：后台启动任务提前到 `controller.start()`（显示前），指纹采集移到工作线程与窗口初始化并行；首次 UI 轮询即回到登录页。
+- `ol-ocr::barcode`：对齐源 Java 实现，全图黑矩阵仅预热一次并由 5 个矩阵格式并行共享；`Luma8Source::new_with_slice` + `crop` 零拷贝；瓦片解码复用 hints/reader。
+- `ol-ocr::engine`：OneOCR/Paddle 引擎池改为容量 1 的惰性池；`pipeline::warm_up` 只做单引擎创建 + 一次 64×64 白图识别，不再执行条码预热。
+- `ol-app::pages::ocr_match`：预览解码缩略到最长边 2048，选图时立即加载，同路径跳过重复解码；归档开启且尚未归档时延迟到结果路径回填，避免与归档移动竞争。
+- `ol-app::shell` / `rulegen`：图片预览弹窗与工作台参考图解码移出 UI 线程，按令牌丢弃过期结果。
+- `Cargo.toml`：`[profile.dev.package."*"] opt-level = 2`，改善本地 debug 运行的依赖热点耗时（图像解码、rxing 等）；release 不受影响。
+
+**验证命令（构建环境同 §2）**
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace --no-fail-fast`
+
+**验证结果（2026-12-31）**：`cargo fmt --all -- --check` 通过；`cargo clippy --workspace --all-targets -- -D warnings` 通过（0 warning）；`cargo test --workspace --no-fail-fast` **2248 passed / 0 failed / 11 ignored**（57 个测试目标，含 `ol-app` 819 passed / 3 ignored、`ol-core` 467 passed / 1 ignored、`ol-ocr` 216 passed / 6 ignored 等；惰性池并发回归、Paddle 共享解码、模板缩略图/工作台缩图单测已补入）。其后补入配置引擎不可用阻断单测：`cargo test -p ol-ocr` **217 passed / 0 failed / 6 ignored**，`cargo fmt --all -- --check` 通过（全量工作区复跑期间 `target` 被并发 `cargo clean` 清除，未完成）。移除已无引用的 `r2d2_sqlite` 依赖后 Cargo.lock 同步收缩。

@@ -186,6 +186,7 @@ impl LicenseValidator {
     /// 已缓存的有效性或无效性直接返回；授权文件缺失或读取失败返回 `false`
     /// 且不写缓存，保证导入授权后无需重启即可重新校验。
     pub fn is_valid(&self) -> bool {
+        let _perf = crate::perf::scope("license.is_valid");
         if let Ok(cached) = self.cached_valid.lock()
             && let Some(valid) = *cached
         {

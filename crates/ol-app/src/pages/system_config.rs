@@ -9,7 +9,8 @@
 //! 自动保存，卡片 1 的保存与启停操作经 [`OperationGate`] 串行执行，忙碌期间的操作
 //! 进入 [`WatchQueue`] 排队（配置保存合并为最新一次、启停逐条保留）；首次配置快照
 //! 成功加载前禁用并拦截全部编辑与保存，失败可重试；卡片 2 切换引擎时按新引擎支持集
-//! 联动模型档位并在保存前校验原生文件可用性；卡片 4 将不在系统列表中的已保存默认
+//! 联动模型档位，切到 OneOCR 引擎或 OneOCR 档位时先在后台检测原生文件可用性，可用才
+//! 应用选择并在保存前再次校验；卡片 4 将不在系统列表中的已保存默认
 //! 打印机名追加为候选，避免仅改模板保存时误清；卡片 5 的未配置提示仅为占位文本而非
 //! 可选项，未选中时不写入也不提供清除路径。所有配置写入、启用数据预检、模板与打印机
 //! 读取均在后台任务执行，异步结果用进程级递增令牌丢弃过期结果。
@@ -294,6 +295,41 @@ pub fn tiers_for_engine(engine: OcrEngineType, saved: ModelTier) -> (Vec<ModelTi
         engine.default_tier()
     };
     (supported.to_vec(), effective)
+}
+
+/// 探测 OneOCR 支持档位中的可用项：仅保留判定为可用的档位，顺序同支持集声明顺序。
+///
+/// 形参 `is_available`：单档位可用性判定闭包。
+fn probe_one_ocr_available(is_available: impl Fn(ModelTier) -> bool) -> Vec<ModelTier> {
+    OcrEngineType::OneOcr
+        .supported_tiers()
+        .iter()
+        .copied()
+        .filter(|tier| is_available(*tier))
+        .collect()
+}
+
+/// 探测数据目录下 OneOCR 各支持档位的原生文件可用性（含 Appx 安装目录回退）。
+///
+/// 形参 `data_dir`：应用数据目录。
+fn probe_one_ocr_tiers(data_dir: &Path) -> Vec<ModelTier> {
+    probe_one_ocr_available(|tier| oneocr::is_available(data_dir, tier))
+}
+
+/// 从 OneOCR 可用档位中选出切换后的目标档位：优先保留原档位，否则按支持集顺序取首个
+/// 可用档位；无任何可用档位返回 `None`。
+///
+/// 形参 `available`：可用档位列表；
+/// 形参 `preferred`：优先保留的原档位。
+pub fn select_one_ocr_tier(available: &[ModelTier], preferred: ModelTier) -> Option<ModelTier> {
+    if available.contains(&preferred) {
+        return Some(preferred);
+    }
+    OcrEngineType::OneOcr
+        .supported_tiers()
+        .iter()
+        .copied()
+        .find(|tier| available.contains(tier))
 }
 
 /// 计算监控目录选择对话框初始目录：非空白且目录存在时返回，否则 `None`。
@@ -1823,7 +1859,34 @@ fn deliver_watch_start(
     });
 }
 
+/// 应用引擎切换结果：更新档位列表与引擎/档位选中下标（页面状态与 Slint 全局同步）。
+///
+/// 形参 `window`：主窗口实例；
+/// 形参 `page`：系统配置页控制器；
+/// 形参 `engine_index`：目标引擎在 `OcrEngineType::ALL` 中的下标；
+/// 形参 `tiers`：目标引擎支持的档位列表；
+/// 形参 `tier`：切换后选中的模型档位。
+fn apply_engine_selection(
+    window: &AppWindow,
+    page: &SystemConfigPage,
+    engine_index: i32,
+    tiers: Vec<ModelTier>,
+    tier: ModelTier,
+) {
+    let tier_index = tier_display_index(&tiers, tier);
+    *page.tier_items.borrow_mut() = tiers.clone();
+    page.engine_index.set(engine_index);
+    page.tier_index.set(tier_index);
+    let global = window.global::<SystemConfigState>();
+    global.set_engine_index(engine_index);
+    global.set_tier_items(tier_items_model(&tiers));
+    global.set_tier_index(tier_index);
+}
+
 /// 处理 OCR 引擎切换：读取当前生效档位，按新引擎支持集刷新档位下拉项与选中项。
+///
+/// 切到 OneOCR 时先回退下拉显示，在后台检测原生文件可用性，任一档位可用才应用切换并
+/// 选中可用档位；全部不可用时保持原引擎并提示。PaddleOCR 随应用分发，直接应用切换。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `index`：界面回传的引擎下拉下标（对应 `OcrEngineType::ALL`）。
@@ -1852,19 +1915,75 @@ fn engine_changed(controller: &Rc<StartupController>, index: i32) {
                 .set_engine_index(page.engine_index.get());
             return;
         };
-        let (tiers, effective) = tiers_for_engine(engine, service.get_ocr_model_tier());
-        let tier_index = tier_display_index(&tiers, effective);
-        *page.tier_items.borrow_mut() = tiers.clone();
-        page.engine_index.set(index);
-        page.tier_index.set(tier_index);
-        let global = window.global::<SystemConfigState>();
-        global.set_engine_index(index);
-        global.set_tier_items(tier_items_model(&tiers));
-        global.set_tier_index(tier_index);
+        let preferred = service.get_ocr_model_tier_for(engine);
+        let (tiers, effective) = tiers_for_engine(engine, preferred);
+        if engine == OcrEngineType::OneOcr {
+            // 检测完成前先回退下拉显示，避免界面出现尚未验证可用的引擎选中态。
+            window
+                .global::<SystemConfigState>()
+                .set_engine_index(page.engine_index.get());
+            let token = next_request_token();
+            page.engine_token.set(token);
+            let data_dir = controller.context.data_dir.clone();
+            controller.spawn_task(
+                move || Ok::<_, AppError>(probe_one_ocr_tiers(&data_dir)),
+                move |controller, result| {
+                    deliver_engine_switch(controller, token, index, tiers, effective, result)
+                },
+            );
+            return;
+        }
+        apply_engine_selection(&window, page, index, tiers, effective);
     });
 }
 
-/// 处理模型档位选择变化：记录当前选中下标，供保存时解析档位。
+/// 处理 OneOCR 切换可用性检测结果：可用则应用引擎切换并选中可用档位，否则保持原引擎并提示。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起检测时的请求令牌；
+/// 形参 `engine_index`：目标 OneOCR 在 `OcrEngineType::ALL` 中的下标；
+/// 形参 `tiers`：OneOCR 支持的档位列表；
+/// 形参 `preferred`：优先保留的原档位；
+/// 形参 `result`：后台探测得到的可用档位列表。
+fn deliver_engine_switch(
+    controller: &Rc<StartupController>,
+    token: u64,
+    engine_index: i32,
+    tiers: Vec<ModelTier>,
+    preferred: ModelTier,
+    result: Result<Vec<ModelTier>, AppError>,
+) {
+    let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        if page.engine_token.get() != token {
+            return;
+        }
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let available = match result {
+            Ok(available) => available,
+            Err(error) => {
+                notify_service_error(controller, "检测 OCR 引擎可用性", &error);
+                return;
+            }
+        };
+        match select_one_ocr_tier(&available, preferred) {
+            Some(tier) => apply_engine_selection(&window, page, engine_index, tiers, tier),
+            None => {
+                window
+                    .global::<SystemConfigState>()
+                    .set_engine_index(page.engine_index.get());
+                controller.toast(
+                    ToastKind::Error,
+                    engine_unavailable_text(OcrEngineType::OneOcr, preferred),
+                );
+            }
+        }
+    });
+}
+
+/// 处理模型档位选择变化：PaddleOCR 档位直接记录当前选中下标；OneOCR 档位先回退下拉
+/// 显示并在后台检测该变体原生文件可用性，可用才应用选中，否则保持原档位并提示不可用。
 ///
 /// 形参 `controller`：启动流控制器；
 /// 形参 `index`：界面回传的档位下拉下标。
@@ -1876,8 +1995,72 @@ fn tier_changed(controller: &Rc<StartupController>, index: i32) {
         let Ok(index_usize) = usize::try_from(index) else {
             return;
         };
-        if index_usize < page.tier_items.borrow().len() {
+        let Some(tier) = page.tier_items.borrow().get(index_usize).copied() else {
+            return;
+        };
+        let engine_is_one_ocr = usize::try_from(page.engine_index.get())
+            .ok()
+            .and_then(|engine_index| OcrEngineType::ALL.get(engine_index).copied())
+            == Some(OcrEngineType::OneOcr);
+        if !engine_is_one_ocr {
             page.tier_index.set(index);
+            return;
+        }
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        // 检测完成前先回退下拉显示，避免界面出现尚未验证可用的档位选中态。
+        window
+            .global::<SystemConfigState>()
+            .set_tier_index(page.tier_index.get());
+        let token = next_request_token();
+        page.engine_token.set(token);
+        let data_dir = controller.context.data_dir.clone();
+        controller.spawn_task(
+            move || Ok::<_, AppError>(oneocr::is_available(&data_dir, tier)),
+            move |controller, result| deliver_tier_check(controller, token, index, tier, result),
+        );
+    });
+}
+
+/// 处理 OneOCR 档位可用性检测结果：可用则应用选中，否则保持原档位并提示不可用。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：发起检测时的请求令牌；
+/// 形参 `index`：目标档位下拉下标；
+/// 形参 `tier`：目标档位；
+/// 形参 `result`：后台探测结果。
+fn deliver_tier_check(
+    controller: &Rc<StartupController>,
+    token: u64,
+    index: i32,
+    tier: ModelTier,
+    result: Result<bool, AppError>,
+) {
+    let _ = with_current_page(controller, |page: &SystemConfigPage| {
+        if page.engine_token.get() != token {
+            return;
+        }
+        let Some(window) = controller.window.upgrade() else {
+            return;
+        };
+        let global = window.global::<SystemConfigState>();
+        match result {
+            Ok(true) => {
+                page.tier_index.set(index);
+                global.set_tier_index(index);
+            }
+            Ok(false) => {
+                global.set_tier_index(page.tier_index.get());
+                controller.toast(
+                    ToastKind::Error,
+                    engine_unavailable_text(OcrEngineType::OneOcr, tier),
+                );
+            }
+            Err(error) => {
+                global.set_tier_index(page.tier_index.get());
+                notify_service_error(controller, "检测 OCR 模型档位可用性", &error);
+            }
         }
     });
 }
@@ -2545,6 +2728,71 @@ mod tests {
     }
 
     #[test]
+    fn should_select_one_ocr_tier_from_available_variants() {
+        // 原档位可用时保持原档位。
+        assert_eq!(
+            select_one_ocr_tier(&[ModelTier::SnippingTool], ModelTier::SnippingTool),
+            Some(ModelTier::SnippingTool)
+        );
+        assert_eq!(
+            select_one_ocr_tier(&[ModelTier::Photos], ModelTier::Photos),
+            Some(ModelTier::Photos)
+        );
+        // 原档位不可用但另一变体可用时自动改选可用档位。
+        assert_eq!(
+            select_one_ocr_tier(&[ModelTier::Photos], ModelTier::SnippingTool),
+            Some(ModelTier::Photos)
+        );
+        assert_eq!(
+            select_one_ocr_tier(&[ModelTier::SnippingTool], ModelTier::Photos),
+            Some(ModelTier::SnippingTool)
+        );
+        // 非 OneOCR 档位不算可用；全部不可用时返回 None（拒绝切换）。
+        assert_eq!(
+            select_one_ocr_tier(&[ModelTier::V6Small], ModelTier::SnippingTool),
+            None
+        );
+        assert_eq!(select_one_ocr_tier(&[], ModelTier::SnippingTool), None);
+    }
+
+    #[test]
+    fn should_probe_one_ocr_available_tiers_in_supported_order() {
+        assert_eq!(
+            probe_one_ocr_available(|_| true),
+            vec![ModelTier::SnippingTool, ModelTier::Photos]
+        );
+        assert_eq!(
+            probe_one_ocr_available(|tier| tier == ModelTier::SnippingTool),
+            vec![ModelTier::SnippingTool]
+        );
+        assert_eq!(
+            probe_one_ocr_available(|tier| tier == ModelTier::Photos),
+            vec![ModelTier::Photos]
+        );
+        // 只有 Paddle 档位命中的判定不算 OneOCR 可用。
+        assert!(probe_one_ocr_available(|tier| tier == ModelTier::V6Small).is_empty());
+        assert!(probe_one_ocr_available(|_| false).is_empty());
+    }
+
+    #[test]
+    fn should_probe_one_ocr_tiers_from_packaged_native_files() {
+        // 两个变体的三件套都随应用分发在数据目录时，探测不触发 Appx 查询。
+        let dir = temp_dir("oneocr-probe");
+        for variant in ["SnippingTool", "Photos"] {
+            let native = dir.join("oneocr").join(variant);
+            fs::create_dir_all(&native).unwrap();
+            for file in ["oneocr.dll", "oneocr.onemodel", "onnxruntime.dll"] {
+                fs::write(native.join(file), b"").unwrap();
+            }
+        }
+        assert_eq!(
+            probe_one_ocr_tiers(&dir),
+            vec![ModelTier::SnippingTool, ModelTier::Photos]
+        );
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
     fn should_compute_dialog_initial_dirs() {
         let root = temp_dir("dialog-dirs");
         let archive = root.join("archive");
@@ -3061,6 +3309,11 @@ mod tests {
         // 高缩放/窄内容宽度下卡片行标签上移、双列字段改单列（200% 不压缩控件）。
         assert!(page.contains("component ConfigRow"));
         assert!(page.contains("property <bool> narrow: root.width < Theme.page-max-width + Theme.page-padding-restricted * 2;"));
+        // OCR 引擎与档位下拉临时禁用；后续把 ocr-selection-enabled 改为 true 即恢复可选。
+        assert!(page.contains("property <bool> ocr-selection-enabled: false;"));
+        assert!(
+            page.contains("enabled: root.ocr-selection-enabled && SystemConfigState.config-ready;")
+        );
         assert!(page.contains("label: \"识别引擎\";"));
         assert!(page.contains("label: \"默认打印机\";"));
         // 关闭图形统一为 Inter 覆盖的乘号（U+00D7），不再使用缺字方框的 U+2715。

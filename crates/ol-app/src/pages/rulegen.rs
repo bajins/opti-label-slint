@@ -25,6 +25,7 @@ use ol_core::javacompat::str::{
     Utf16Str, java_is_blank, java_is_whitespace, java_trim, split_java_lines,
 };
 use ol_core::model::{OcrLabelField, OcrLabelTpl, OcrLabelTplRule};
+use ol_core::perf;
 use ol_core::qrtext::{
     escape_control_for_display, is_invisible_format_char, sanitize_qr_content,
     unescape_control_from_display,
@@ -44,7 +45,9 @@ use ol_ocr::rulegen::{
     SegSource, SegmentConfig, SegmentEntry, ValueTier, WorkbenchModel, master_rule_plan_from_edit,
     revert_ignored_ranges,
 };
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 use crate::app::{
     AppWindow, ComboItem as SlintComboItem, RuleGenChar, RuleGenCharRow, RuleGenConfirmState,
@@ -105,6 +108,9 @@ pub const LINE_ROW_GAP: f32 = 4.0;
 
 /// 识别缓存条目上限（对齐源工作台 LRU 容量）。
 const RECOGNITION_CACHE_MAX_ENTRIES: usize = 8;
+/// 工作台参考图最长边上限（像素）：画布仅按容器等比显示，缩略后仍保持原图宽高比；
+/// 上报给界面的仍是原图像素尺寸，叠层与点击坐标继续使用原图坐标系。
+const WORKBENCH_IMAGE_MAX_EDGE: u32 = 2048;
 /// 进程级识别结果缓存；键含路径/大小/修改时间/净化策略。
 static RECOGNITION_CACHE: OnceLock<Mutex<VecDeque<CachedRecognitionEntry>>> = OnceLock::new();
 
@@ -2392,6 +2398,7 @@ pub fn workbench_open(page: &LabelTplPage) -> bool {
 /// 形参 `page`：标签模板页实例；
 /// 形参 `input`：打开输入基准。
 pub fn open(controller: &Rc<StartupController>, page: &LabelTplPage, input: RuleGenOpenInput) {
+    let _perf = perf::scope("rulegen.open");
     if page.rulegen.borrow().is_some() {
         return;
     }
@@ -2399,18 +2406,22 @@ pub fn open(controller: &Rc<StartupController>, page: &LabelTplPage, input: Rule
         return;
     };
     let token = next_token();
-    let field_pool = controller
-        .context
-        .config_services
-        .get()
-        .and_then(|services| services.field.find_enabled().ok())
-        .unwrap_or_default();
+    let field_pool = {
+        let _perf = perf::scope("rulegen.open.field_pool");
+        controller
+            .context
+            .config_services
+            .get()
+            .and_then(|services| services.field.find_enabled().ok())
+            .unwrap_or_default()
+    };
     let mut session = RuleGenSession::new(token, input, field_pool);
     session.cache_key = recognition_cache_key(&session.input.image_path, session.input.sanitize);
-    load_image(&mut session);
+    let image_path = session.input.image_path.clone();
     *page.rulegen.borrow_mut() = Some(session);
     open_layer(controller, DialogLayer::RuleGenWorkbench);
     let _ = window;
+    load_image_async(controller, token, image_path);
     start_recognition(controller, page);
     request_workbench_focus(controller, 0);
 }
@@ -2423,23 +2434,67 @@ fn next_token() -> u64 {
     SESSION_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
 }
 
-/// 加载参考图到会话（失败仅告警，不阻断文字工作台）。
+/// 后台解码工作台参考图：超过最长边上限时等比缩略，返回（缩略像素缓冲、原图宽、原图高）。
 ///
-/// 形参 `session`：工作台会话。
-fn load_image(session: &mut RuleGenSession) {
-    match Image::load_from_path(&session.input.image_path) {
-        Ok(image) => {
-            let size = image.size();
-            session.image = Some(image);
-            session.image_width = size.width as f32;
-            session.image_height = size.height as f32;
-        }
-        Err(_) => {
-            session.image = None;
-            session.image_width = 0.0;
-            session.image_height = 0.0;
-        }
-    }
+/// 缩略图只用于画布显示；上报界面的宽高保持原图尺寸，Slint 以原图宽高计算 `fit-scale`，
+/// 因此叠层与点击坐标仍是原图像素坐标，无需额外换算。
+///
+/// 形参 `image_path`：参考图路径。
+fn decode_workbench_image(
+    image_path: &Path,
+) -> Result<(SharedPixelBuffer<Rgba8Pixel>, u32, u32), AppError> {
+    let image = image::open(image_path).map_err(|error| AppError::internal(error.to_string()))?;
+    let (original_width, original_height) = (image.width(), image.height());
+    let image = if original_width.max(original_height) > WORKBENCH_IMAGE_MAX_EDGE {
+        image.thumbnail(WORKBENCH_IMAGE_MAX_EDGE, WORKBENCH_IMAGE_MAX_EDGE)
+    } else {
+        image
+    };
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok((
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba.into_raw(), width, height),
+        original_width,
+        original_height,
+    ))
+}
+
+/// 后台解码参考图并回填会话（失败保持空图，不阻断文字工作台）。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `token`：会话令牌，结果迟到时会话已关闭或重建则丢弃；
+/// 形参 `image_path`：参考图路径。
+fn load_image_async(controller: &Rc<StartupController>, token: u64, image_path: PathBuf) {
+    controller.spawn_task(
+        move || -> Result<(SharedPixelBuffer<Rgba8Pixel>, u32, u32), AppError> {
+            let _perf = perf::scope("rulegen.load_image_job");
+            decode_workbench_image(&image_path)
+        },
+        move |controller, result| {
+            let _perf = perf::scope("rulegen.load_image_apply");
+            let Ok((buffer, width, height)) = result else {
+                return;
+            };
+            let image = Image::from_rgba8(buffer);
+            let applied =
+                with_cached_page(controller, PageId::OcrLabelTpl, |page: &LabelTplPage| {
+                    let mut guard = page.rulegen.borrow_mut();
+                    let Some(session) = guard.as_mut().filter(|session| session.token == token)
+                    else {
+                        return false;
+                    };
+                    session.image = Some(image);
+                    session.image_width = width as f32;
+                    session.image_height = height as f32;
+                    true
+                });
+            if applied == Some(true) {
+                let _ = with_cached_page(controller, PageId::OcrLabelTpl, |page: &LabelTplPage| {
+                    render_all(controller, page);
+                });
+            }
+        },
+    );
 }
 
 /// 启动一次后台识别：缓存命中直接应用，否则显示加载态并投递任务。
@@ -2493,8 +2548,12 @@ pub fn start_recognition(controller: &Rc<StartupController>, page: &LabelTplPage
     render_all(controller, page);
     if let Some((token, key, path, sanitize, pipeline)) = task {
         controller.spawn_task(
-            move || Ok(pipeline.recognize_for_workbench(&path, sanitize)),
+            move || {
+                let _perf = perf::scope("rulegen.recognize_job");
+                Ok(pipeline.recognize_for_workbench(&path, sanitize))
+            },
             move |controller, result| {
+                let _perf = perf::scope("rulegen.result_handler");
                 deliver_recognition(controller, token, key, result);
             },
         );
@@ -4300,6 +4359,7 @@ pub fn workbench_focus_target(previous: i32, next: i32) -> i32 {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `page`：标签模板页实例。
 pub fn render_all(controller: &Rc<StartupController>, page: &LabelTplPage) {
+    let _perf = perf::scope("rulegen.render_all");
     let Some(window) = controller.window.upgrade() else {
         return;
     };
@@ -5566,6 +5626,28 @@ mod tests {
     use slint::Model;
 
     use super::*;
+
+    #[test]
+    fn should_downscale_workbench_image_and_report_original_size() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ol-rulegen-image-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("创建临时目录");
+        let path = dir.join("big.png");
+        image::RgbImage::from_pixel(3000, 1500, image::Rgb([1, 2, 3]))
+            .save(&path)
+            .expect("写入大图");
+
+        let (buffer, width, height) = decode_workbench_image(&path).expect("解码工作台参考图");
+        // 显示用缩略图按上限缩放，但上报界面的尺寸保持原图，保证叠层/点击坐标仍是原图像素。
+        assert_eq!((width, height), (3000, 1500));
+        assert_eq!(buffer.width(), WORKBENCH_IMAGE_MAX_EDGE);
+        assert_eq!(buffer.height(), WORKBENCH_IMAGE_MAX_EDGE / 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 构造测试规则。
     fn rule(field: &str, ocr: Option<&str>, qr: Option<&str>) -> OcrLabelTplRule {

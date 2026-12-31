@@ -19,6 +19,7 @@ use ol_core::error::AppError;
 use ol_core::javacompat::str::{Utf16Str, java_is_blank, java_trim};
 use ol_core::model::ocr::{FieldExtraction, OcrResult};
 use ol_core::model::{OcrLabelField, OcrLabelSup, OcrLabelSupMtrl, PrinterTpl, PrtToolType};
+use ol_core::perf;
 use ol_core::qrtext::{escape_control_for_display, unescape_control_from_display};
 use ol_ocr::events::OcrDoneEvent;
 use serde_json::Value;
@@ -34,6 +35,10 @@ use crate::pages::StartupController;
 use crate::print_services::RealPrintPort;
 use crate::shell::{with_cached_page, with_current_page};
 use crate::toast::ToastKind;
+
+/// 预览图最长边上限（像素）：匹配页只按面板宽度等比适配、不支持缩放，
+/// 2048 在 200% 界面缩放/高 DPI 下仍有富余，同时避免 20MP 原图常驻与上传卡顿。
+const PREVIEW_MAX_EDGE: u32 = 2048;
 
 /// 等待识别时的元信息文案。
 pub const META_WAITING: &str = "等待识别";
@@ -790,6 +795,29 @@ struct ImagePixels {
     rgba: Vec<u8>,
 }
 
+/// 后台解码预览图：超过最长边上限时等比缩略后再转 RGBA，避免大图常驻与 UI 上传卡顿。
+///
+/// 形参 `path`：图片路径。
+fn decode_preview_pixels(path: &Path) -> Result<ImagePixels, AppError> {
+    let image = image::open(path).map_err(|error| AppError::internal(error.to_string()))?;
+    let image = {
+        let _perf = perf::scope("preview.thumbnail");
+        if image.width().max(image.height()) > PREVIEW_MAX_EDGE {
+            image.thumbnail(PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE)
+        } else {
+            image
+        }
+    };
+    let _perf_rgba = perf::scope("preview.to_rgba");
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(ImagePixels {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
+}
+
 /// 打印操作在界面线程收集的输入快照。
 struct PrintSnapshot {
     /// 选中打印机名称。
@@ -830,6 +858,8 @@ pub struct OcrMatchPage {
     ocr_token: Cell<u64>,
     /// 图片预览加载令牌。
     image_token: Cell<u64>,
+    /// 最近一次已请求加载预览的路径；同一路径的结果回填不重复解码。
+    preview_path: RefCell<Option<String>>,
 }
 
 impl PageController for OcrMatchPage {
@@ -871,6 +901,7 @@ impl OcrMatchPage {
         self.fields_token.set(token);
         controller.spawn_task(
             move || {
+                let _perf = perf::scope("ocr_match.load_fields");
                 let all = service.find_all()?;
                 let enabled = service.find_enabled()?;
                 Ok((all, enabled))
@@ -919,6 +950,7 @@ impl OcrMatchPage {
         self.options_token.set(token);
         controller.spawn_task(
             move || {
+                let _perf = perf::scope("ocr_match.load_print_options");
                 let printers = lister.list_printer_names();
                 // 模板读取失败使本次选项整体按空列表处理（沿用既有选项加载约定）。
                 let templates = printer_tpl.find_all()?;
@@ -970,7 +1002,10 @@ impl OcrMatchPage {
         let token = next_request_token();
         self.history_token.set(token);
         controller.spawn_task(
-            move || pipeline.get_latest_result(),
+            move || {
+                let _perf = perf::scope("ocr_match.load_history");
+                pipeline.get_latest_result()
+            },
             move |controller, result| {
                 let history = match result {
                     Ok(Some(history)) => history,
@@ -1011,6 +1046,7 @@ impl OcrMatchPage {
     ///
     /// 返回 `false` 表示该识别号已应用过或页面已销毁。
     fn apply_result_once(&self, result: &OcrResult, failure_prefix: &str) -> bool {
+        let _perf = perf::scope("ui.apply_result_once");
         let Some(controller) = self.controller.upgrade() else {
             return false;
         };
@@ -1048,6 +1084,8 @@ impl OcrMatchPage {
     /// 形参 `controller`：启动流控制器；
     /// 形参 `image_path`：待识别的图片路径。
     fn start_recognition(&self, controller: &Rc<StartupController>, image_path: String) {
+        let _perf = perf::scope("ui.start_recognition");
+        perf::mark("recognize_started");
         let Some(services) = controller.context.ocr_services.get() else {
             controller.toast(ToastKind::Error, "OCR 服务尚未就绪");
             return;
@@ -1056,14 +1094,30 @@ impl OcrMatchPage {
         let token = next_request_token();
         self.ocr_token.set(token);
         self.set_loading(true);
+        // 归档开启且源图尚未归档时，识别任务会移动源文件（目标路径可能追加序号），
+        // 预览改由识别结果路径回填，避免与归档移动竞争同一文件。
+        let archive_move_pending = controller
+            .context
+            .system_config
+            .get()
+            .is_some_and(|config| config.is_archive_enabled())
+            && !services
+                .images
+                .is_archived_path(Some(Path::new(&image_path)));
+        if !archive_move_pending {
+            // 选图后立即后台加载预览（与识别并行），不等识别结果回来才显示。
+            self.load_preview_for(controller, image_path.clone());
+        }
         controller.spawn_task(
             move || -> Result<OcrResult, AppError> {
+                let _perf = perf::scope("ocr.recognize_job");
                 // 归档（若启用）：先移动后识别；归档关闭/失败时原路径返回。
                 let archived = services.images.archive_if_enabled(Some(&image_path));
                 // 经服务入口在独立线程上同步等待异步管线，保留识别并发信号量。
                 Ok(services.recognize_sync(archived))
             },
             move |controller, result| {
+                let _perf = perf::scope("ocr.result_handler");
                 let current =
                     with_cached_page(controller, PageId::OcrMatch, |page: &OcrMatchPage| {
                         page.ocr_token.get() == token
@@ -1097,14 +1151,15 @@ impl OcrMatchPage {
         );
     }
 
-    /// 后台解码图片并回填预览；失败时清空预览并提示路径。
+    /// 后台解码当前状态图片路径并回填预览；路径为空时清空预览。
     fn load_image(&self) {
         let Some(controller) = self.controller.upgrade() else {
             return;
         };
         let image_path = self.state.borrow().image_path.clone();
         let Some(path) = image_path.filter(|path| !java_is_blank(path)) else {
-            // 无图片：作废在途加载并清空预览。
+            // 无图片：作废在途加载、允许同路径重新请求并清空预览。
+            *self.preview_path.borrow_mut() = None;
             self.image_token.set(next_request_token());
             if let Some(window) = controller.window.upgrade() {
                 let global = window.global::<OcrMatchState>();
@@ -1114,23 +1169,32 @@ impl OcrMatchPage {
             }
             return;
         };
+        self.load_preview_for(&controller, path);
+    }
+
+    /// 后台加载指定路径的预览图：同路径已请求过时跳过，避免选图预览与结果回填重复解码。
+    ///
+    /// 形参 `controller`：启动流控制器；
+    /// 形参 `image_path`：图片路径（调用方已保证非空白）。
+    fn load_preview_for(&self, controller: &Rc<StartupController>, image_path: String) {
+        {
+            let mut current = self.preview_path.borrow_mut();
+            if current.as_deref() == Some(image_path.as_str()) {
+                return;
+            }
+            *current = Some(image_path.clone());
+        }
         let token = next_request_token();
         self.image_token.set(token);
-        let job_path = path.clone();
-        let error_path = path.clone();
+        let job_path = image_path.clone();
+        let error_path = image_path;
         controller.spawn_task(
             move || -> Result<ImagePixels, AppError> {
-                let image = image::open(Path::new(&job_path))
-                    .map_err(|error| AppError::internal(error.to_string()))?;
-                let rgba = image.to_rgba8();
-                let (width, height) = rgba.dimensions();
-                Ok(ImagePixels {
-                    width,
-                    height,
-                    rgba: rgba.into_raw(),
-                })
+                let _perf = perf::scope("preview.decode");
+                decode_preview_pixels(Path::new(&job_path))
             },
             move |controller, result| {
+                let _perf = perf::scope("preview.apply_ui");
                 let current =
                     with_cached_page(controller, PageId::OcrMatch, |page: &OcrMatchPage| {
                         page.image_token.get() == token
@@ -1144,6 +1208,7 @@ impl OcrMatchPage {
                 let global = window.global::<OcrMatchState>();
                 match result {
                     Ok(pixels) => {
+                        let _perf_upload = perf::scope("preview.upload_slint");
                         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
                             &pixels.rgba,
                             pixels.width,
@@ -1155,6 +1220,19 @@ impl OcrMatchPage {
                     }
                     Err(error) => {
                         warn!("图片预览加载失败: {error_path}: {error}");
+                        // 失败后清空去重标记：同一路径再次选图/结果回填时应允许重试解码。
+                        let _ = with_cached_page(
+                            controller,
+                            PageId::OcrMatch,
+                            |page: &OcrMatchPage| {
+                                if page.image_token.get() == token
+                                    && page.preview_path.borrow().as_deref()
+                                        == Some(error_path.as_str())
+                                {
+                                    *page.preview_path.borrow_mut() = None;
+                                }
+                            },
+                        );
                         global.set_preview_image(Image::default());
                         global.set_image_width(0);
                         global.set_image_height(0);
@@ -1183,6 +1261,7 @@ impl OcrMatchPage {
 
     /// 同步识别结果相关全局属性：元信息、OCR 原文、二维码、识别号、供应商、字段与图片路径。
     fn sync_result_globals(&self) {
+        let _perf = perf::scope("ui.sync_result_globals");
         let Some(controller) = self.controller.upgrade() else {
             return;
         };
@@ -1301,6 +1380,7 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<OcrMatchPage> {
         options_token: Cell::new(0),
         ocr_token: Cell::new(0),
         image_token: Cell::new(0),
+        preview_path: RefCell::new(None),
     })
 }
 
@@ -1486,6 +1566,7 @@ fn invalidate_template_cache(controller: &StartupController) {
 ///
 /// 形参 `controller`：启动流控制器。
 fn select_image(controller: &Rc<StartupController>) {
+    perf::mark("select_image_dialog_opened");
     let Some(path) = rfd::FileDialog::new()
         .set_title(SELECT_IMAGE_TITLE)
         .add_filter(IMAGE_FILTER_NAME, IMAGE_FILTER_EXTENSIONS)
@@ -1494,6 +1575,7 @@ fn select_image(controller: &Rc<StartupController>) {
     else {
         return;
     };
+    perf::mark("image_selected");
     invalidate_template_cache(controller);
     let path = path.to_string_lossy().into_owned();
     let _ = with_current_page(controller, move |page: &OcrMatchPage| {
@@ -1848,8 +1930,8 @@ mod tests {
         PRINT_SELECT_PRINTER, PRINT_SELECT_TEMPLATE, PRINT_TEMPLATE_CONTENT_EMPTY,
         PRINT_TEMPLATE_FILE_MISSING, PRINT_TEMPLATE_NO_ENGINE, PrintPort, PrintRequestData,
         UnavailablePrintPort, all_qrcode_contents, build_meta_text, build_print_data,
-        build_qrcode_display_text, field_display_value, field_label_text, first_mtrl_code,
-        template_label, unescape_control_from_display, validate_print_inputs,
+        build_qrcode_display_text, decode_preview_pixels, field_display_value, field_label_text,
+        first_mtrl_code, template_label, unescape_control_from_display, validate_print_inputs,
     };
 
     /// 构造启用的目标字段。
@@ -1981,6 +2063,28 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn should_downscale_preview_to_max_edge_and_preserve_aspect() {
+        let dir = temp_dir();
+        let big = dir.join("big.png");
+        image::RgbImage::from_pixel(3000, 1500, image::Rgb([10, 20, 30]))
+            .save(&big)
+            .unwrap();
+        let pixels = decode_preview_pixels(&big).expect("解码大图预览");
+        assert_eq!((pixels.width, pixels.height), (2048, 1024));
+        assert_eq!(pixels.rgba.len(), 2048 * 1024 * 4);
+
+        // 未超过上限的图片保持原始尺寸，不额外缩放。
+        let small = dir.join("small.png");
+        image::RgbImage::from_pixel(640, 480, image::Rgb([1, 2, 3]))
+            .save(&small)
+            .unwrap();
+        let pixels = decode_preview_pixels(&small).expect("解码小图预览");
+        assert_eq!((pixels.width, pixels.height), (640, 480));
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// 构造打印字段键值列表。

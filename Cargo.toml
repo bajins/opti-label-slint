@@ -21,7 +21,6 @@ slint = "1.19.1"
 slint-build = "1.19.1"
 raw-window-handle = "0.6"
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
-r2d2_sqlite = "0.38"
 r2d2 = "0.8"
 pcre2 = "0.2"
 roxmltree = "0.21"
@@ -124,3 +123,8 @@ unsafe_code = "deny"
 # 依赖版本表按计划一次性钉死，成员 crate 随后续任务逐步引用，故关闭“未使用 workspace 依赖”告警。
 [workspace.lints.cargo]
 unused_workspace_dependencies = "allow"
+
+# 开发构建：依赖 crate 开启优化以缩短本地运行的图像解码/条码扫描等耗时；
+# 工作区自身 crate 保持默认调试配置，兼顾增量编译速度与调试符号。
+[profile.dev.package."*"]
+opt-level = 2

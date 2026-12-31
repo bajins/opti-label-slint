@@ -5310,7 +5310,6 @@ dependencies = [
  "network-interface",
  "pcre2",
  "r2d2",
- "r2d2_sqlite",
  "rand 0.10.5",
  "roxmltree 0.21.3",
  "rsa",
@@ -6209,17 +6208,6 @@ dependencies = [
  "log",
  "parking_lot 0.12.5",
  "scheduled-thread-pool",
-]
-
-[[package]]
-name = "r2d2_sqlite"
-version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "794f09a260d12c0194ff567f74a9ff0d823e8a9bb3baab6b8797a4801648b550"
-dependencies = [
- "r2d2",
- "rusqlite",
- "uuid",
 ]
 
 [[package]]
@@ -8553,7 +8541,6 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
- "rand 0.10.5",
  "serde_core",
  "wasm-bindgen",
 ]

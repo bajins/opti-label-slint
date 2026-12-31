@@ -20,6 +20,7 @@ pub mod logging;
 pub mod model;
 pub mod ocr_no;
 pub mod paging;
+pub mod perf;
 pub mod print;
 pub mod qrtext;
 pub mod rule;

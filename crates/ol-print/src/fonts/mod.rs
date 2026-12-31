@@ -83,6 +83,7 @@ impl FontRegistry {
     ///
     /// 形参 `config`：字体配置（目录、默认/可选文件名与系统字体目录）。
     pub fn discover(config: &FontConfig) -> Self {
+        let _perf = ol_core::perf::scope("font.discover");
         let discovery = source::discover(config);
         debug!(
             faces = discovery.faces.len(),

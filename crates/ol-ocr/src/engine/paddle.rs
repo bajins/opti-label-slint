@@ -1,8 +1,9 @@
-//! PaddleOCR 引擎池：模型路径解析、固定大小引擎借用池与档位切换。
+//! PaddleOCR 引擎池：模型路径解析、单实例惰性引擎借用池与档位切换。
 //!
-//! 核心逻辑：paddle 原生句柄按线程独占使用，故以固定 3 实例的池隔离并发；池与档位捆绑为
-//! 单一受锁引用，档位变化或显式失效时先构建新池再原子替换，旧池立即销毁空闲实例、借出实例
-//! 在归还时销毁，不在切换线程上等待在途识别；借用命中已下线旧池时重取当前池重试一次。
+//! 核心逻辑：paddle 原生句柄按线程独占使用，采用单实例惰性池串行借用（首次借用或预热时
+//! 才加载模型）；池与档位捆绑为单一受锁引用，档位变化或显式失效时先构建新池再原子替换，
+//! 旧池立即销毁空闲实例、借出实例在归还时销毁，不在切换线程上等待在途识别；借用命中已下线
+//! 旧池时重取当前池重试一次。
 //! 设计意图：模型文件在构造池前逐一校验并报出具体缺失路径，把原生层的模糊失败前移为可定位
 //! 的业务诊断；引擎构造经内部工厂注入，单测可用替身覆盖池生命周期而无需真实模型。
 
@@ -23,8 +24,8 @@ use ol_core::rule::block::OcrTextBlock;
 
 use super::OcrEngineBackend;
 
-/// 固定引擎池大小：paddle 原生契约要求每个并发线程使用独立句柄。
-const POOL_SIZE: usize = 3;
+/// 引擎池容量：单实例惰性创建，首次借用或预热时才加载模型。
+const POOL_SIZE: usize = 1;
 /// 等待空闲引擎的轮询间隔：仅用于尽快感知池下线，正常路径不产生等待。
 const ACQUIRE_POLL: Duration = Duration::from_millis(100);
 /// 方向分类模型文件名（所有档位共用）。
@@ -186,17 +187,23 @@ fn to_text_blocks(results: Vec<OcrResult_>) -> Vec<OcrTextBlock> {
 }
 
 /// 池借用失败原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum AcquireError {
     /// 池已随档位切换或显式失效下线。
     Retired,
+    /// 引擎构建失败（模型加载失败等）。
+    Build(AppError),
 }
 
-/// 固定大小引擎池，支持整池下线。
+/// 惰性单实例引擎池，支持整池下线。
 struct EnginePool {
     /// 该池对应的模型档位。
     tier: ModelTier,
-    /// 空闲引擎与下线标志。
+    /// 已校验的模型路径。
+    paths: ModelPaths,
+    /// 引擎构造工厂。
+    factory: Arc<EngineFactory>,
+    /// 空闲引擎、构建中标记与下线标志。
     state: Mutex<PoolState>,
     /// 空闲引擎归还/池下线时唤醒等待者。
     available: Condvar,
@@ -204,49 +211,76 @@ struct EnginePool {
 
 /// 引擎池可变状态。
 struct PoolState {
-    /// 空闲引擎槽位。
-    idle: Vec<Arc<dyn EngineHandle>>,
+    /// 空闲引擎槽位；容量为 1，`None` 表示尚未创建或正被借出。
+    engine: Option<Arc<dyn EngineHandle>>,
+    /// 是否已成功创建过引擎：为 true 且 `engine` 为空表示引擎正被借出，必须等待归还，
+    /// 不能再次构造；为 false 才允许在锁外构造首个引擎。
+    created: bool,
+    /// 是否已有线程在锁外构造引擎，避免并发重复加载模型。
+    creating: bool,
     /// 是否已下线：true 后拒绝新借用，归还的实例立即销毁。
     retired: bool,
 }
 
 impl EnginePool {
-    /// 按档位创建固定大小的引擎池；任一引擎构造失败时已建引擎随局部变量释放。
+    /// 创建空的惰性引擎池；此时不加载模型。
     ///
     /// 形参 `tier`：模型档位；
     /// 形参 `paths`：已校验的模型路径；
     /// 形参 `factory`：引擎构造工厂。
-    fn create(
-        tier: ModelTier,
-        paths: &ModelPaths,
-        factory: &EngineFactory,
-    ) -> Result<Arc<Self>, AppError> {
-        let mut idle = Vec::with_capacity(POOL_SIZE);
-        for _ in 0..POOL_SIZE {
-            idle.push(factory(tier, paths)?);
-        }
-        Ok(Arc::new(Self {
+    fn new(tier: ModelTier, paths: ModelPaths, factory: Arc<EngineFactory>) -> Arc<Self> {
+        Arc::new(Self {
             tier,
+            paths,
+            factory,
             state: Mutex::new(PoolState {
-                idle,
+                engine: None,
+                created: false,
+                creating: false,
                 retired: false,
             }),
             available: Condvar::new(),
-        }))
+        })
     }
 
-    /// 借用一个空闲引擎；池已下线时返回 [`AcquireError::Retired`]。
+    /// 借用一个引擎；容量为 1，池内引擎被占用时等待归还，必要时在锁外构造引擎。
     fn acquire(self: &Arc<Self>) -> Result<EngineLease, AcquireError> {
         let mut state = lock_unpoisoned(&self.state);
         loop {
             if state.retired {
                 return Err(AcquireError::Retired);
             }
-            if let Some(engine) = state.idle.pop() {
+            if let Some(engine) = state.engine.take() {
                 return Ok(EngineLease {
                     pool: Arc::clone(self),
                     engine,
                 });
+            }
+            if !state.created && !state.creating {
+                state.creating = true;
+                drop(state);
+                let built = (self.factory)(self.tier, &self.paths);
+                let mut state = lock_unpoisoned(&self.state);
+                state.creating = false;
+                match built {
+                    Ok(engine) => {
+                        if state.retired {
+                            drop(state);
+                            return Err(AcquireError::Retired);
+                        }
+                        // 首个引擎已创建：此后 `engine == None` 只表示正被借出，并发借用
+                        // 必须等待归还，不能重复加载模型。
+                        state.created = true;
+                        return Ok(EngineLease {
+                            pool: Arc::clone(self),
+                            engine,
+                        });
+                    }
+                    Err(error) => {
+                        self.available.notify_all();
+                        return Err(AcquireError::Build(error));
+                    }
+                }
             }
             // 限时等待而非永久阻塞：池下线时即使错过唤醒也能在下一轮感知。
             let (next, _) = self
@@ -266,21 +300,21 @@ impl EnginePool {
             drop(state);
             return;
         }
-        state.idle.push(engine);
+        state.engine = Some(engine);
         drop(state);
         self.available.notify_one();
     }
 
     /// 下线整池：空闲实例立即销毁，借出实例在归还时销毁。
     fn retire(&self) {
-        let idle = {
+        let engine = {
             let mut state = lock_unpoisoned(&self.state);
             state.retired = true;
-            std::mem::take(&mut state.idle)
+            state.engine.take()
         };
         self.available.notify_all();
         // 引擎析构可能耗时，放到锁外执行，避免阻塞等待者感知下线。
-        drop(idle);
+        drop(engine);
     }
 }
 
@@ -361,7 +395,7 @@ impl PaddlePool {
         if let Some(pool) = current.as_ref().filter(|pool| pool.tier == tier) {
             return Ok(Arc::clone(pool));
         }
-        let created = EnginePool::create(tier, &paths, self.factory.as_ref())?;
+        let created = EnginePool::new(tier, paths, Arc::clone(&self.factory));
         let retired = current.replace(Arc::clone(&created));
         drop(current);
         if let Some(old) = retired {
@@ -378,20 +412,22 @@ impl PaddlePool {
             Ok(lease) => Ok(lease),
             Err(AcquireError::Retired) => {
                 // 并发失效/切档：重取当前池重试一次，不把一次性切换暴露为识别失败。
-                self.pool_for(tier)?
-                    .acquire()
-                    .map_err(|AcquireError::Retired| {
+                self.pool_for(tier)?.acquire().map_err(|error| match error {
+                    AcquireError::Retired => {
                         AppError::internal("PaddleOCR 引擎池反复下线,本次识别失败")
-                    })
+                    }
+                    AcquireError::Build(error) => error,
+                })
             }
+            Err(AcquireError::Build(error)) => Err(error),
         }
     }
 
-    /// 预热指定档位的引擎池：一次性完成全部实例的模型加载。
+    /// 预热指定档位的引擎池：创建唯一引擎实例（白图识别由管线统一执行）。
     ///
     /// 形参 `tier`：模型档位。
     pub fn warm_up(&self, tier: ModelTier) -> Result<(), AppError> {
-        self.pool_for(tier).map(|_| ())
+        self.acquire(tier).map(|_| ())
     }
 
     /// 读盘解码后识别，`image::open` 支持中文路径。
@@ -469,6 +505,7 @@ impl OcrEngineBackend for PaddlePool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -597,7 +634,7 @@ mod tests {
             unsupported.to_string().contains("SNIPPINGTOOL"),
             "{unsupported}"
         );
-        assert_eq!(PaddlePool::pool_size(), 3);
+        assert_eq!(PaddlePool::pool_size(), 1);
 
         let pool = PaddlePool::new(data_dir.clone());
         assert!(pool.is_available(ModelTier::V6Tiny));
@@ -617,19 +654,20 @@ mod tests {
         let pool = PaddlePool::with_factory(data_dir.clone(), factory);
 
         pool.warm_up(ModelTier::V6Tiny).expect("构建 tiny 池");
-        assert_eq!(created.load(Ordering::SeqCst), 3);
+        // 惰性容量 1：预热只创建唯一引擎实例。
+        assert_eq!(created.load(Ordering::SeqCst), 1);
         // 同档位复用，不重建。
         pool.warm_up(ModelTier::V6Tiny).expect("复用 tiny 池");
-        assert_eq!(created.load(Ordering::SeqCst), 3);
+        assert_eq!(created.load(Ordering::SeqCst), 1);
 
         pool.invalidate();
         pool.warm_up(ModelTier::V6Tiny).expect("失效后重建 tiny 池");
-        assert_eq!(created.load(Ordering::SeqCst), 6);
+        assert_eq!(created.load(Ordering::SeqCst), 2);
 
         pool.warm_up(ModelTier::V6Small).expect("切档构建 small 池");
-        assert_eq!(created.load(Ordering::SeqCst), 9);
+        assert_eq!(created.load(Ordering::SeqCst), 3);
         pool.warm_up(ModelTier::V6Small).expect("复用 small 池");
-        assert_eq!(created.load(Ordering::SeqCst), 9);
+        assert_eq!(created.load(Ordering::SeqCst), 3);
 
         // 缺失模型在构建池之前报错，不触碰当前池。
         std::fs::remove_file(
@@ -642,6 +680,41 @@ mod tests {
         assert!(pool.warm_up(ModelTier::V6Small).is_err());
 
         std::fs::remove_dir_all(&data_dir).expect("清理临时目录");
+    }
+
+    #[test]
+    fn should_wait_for_leased_lazy_engine_instead_of_building_another() {
+        let (factory, created) = fake_factory();
+        let paths = ModelPaths {
+            det: PathBuf::from("det.mnn"),
+            rec: PathBuf::from("rec.mnn"),
+            keys: PathBuf::from("keys.txt"),
+            ori: PathBuf::from("ori.mnn"),
+        };
+        let pool = EnginePool::new(ModelTier::V6Small, paths, factory);
+        let first = pool.acquire().expect("首次借用应创建引擎");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiting_pool = Arc::clone(&pool);
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).expect("发送开始信号");
+            drop(waiting_pool.acquire().expect("等待归还后借用"));
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("等待线程应及时启动");
+        // 引擎被借出期间并发借用必须排队：旧实现会立即构造第二个引擎。
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            created.load(Ordering::SeqCst),
+            1,
+            "引擎借出期间不得重复加载模型"
+        );
+
+        drop(first);
+        waiter.join().expect("等待线程结束");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -664,7 +737,7 @@ mod tests {
         });
         let pool = PaddlePool::with_factory(data_dir.clone(), factory);
         let image = DynamicImage::new_luma8(10, 10);
-        // 连续借用多次：若租约未归还，这里会在第三个之后阻塞。
+        // 连续借用多次：若租约未归还，这里会在第二次借用时阻塞等待。
         for _ in 0..6 {
             let recognized = pool
                 .recognize_image(&image, ModelTier::V6Tiny)
@@ -684,14 +757,10 @@ mod tests {
             keys: std::path::PathBuf::new(),
             ori: std::path::PathBuf::new(),
         };
-        let pool = EnginePool::create(ModelTier::V6Tiny, &paths, factory.as_ref()).expect("建池");
-        let first = pool.acquire().expect("借用 1");
-        let second = pool.acquire().expect("借用 2");
-        let third = pool.acquire().expect("借用 3");
+        let pool = EnginePool::new(ModelTier::V6Tiny, paths, factory);
+        let first = pool.acquire().expect("借用");
         drop(first);
-        drop(second);
         let reused = pool.acquire().expect("归还后可再借");
-        drop(third);
         drop(reused);
 
         let leased = pool.acquire().expect("借用");

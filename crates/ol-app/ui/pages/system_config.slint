@@ -256,6 +256,10 @@ export component SystemConfigPage inherits Rectangle {
     // 卡片内容宽度不足以同时容纳缩放后的受限页宽与内边距时切换为窄布局（标签在上）。
     property <bool> narrow: root.width < Theme.page-max-width + Theme.page-padding-restricted * 2;
 
+    // 临时锁定：OCR 引擎与模型档位下拉禁止选择，后续需要放开时改为 true（Rust 侧的
+    // 切换联动与可用性探测逻辑保持不变）。
+    property <bool> ocr-selection-enabled: false;
+
     // 卡片焦点镜像：任一控件获得焦点时把所属卡片滚入视口（源 ScrollPane 焦点跟随）。
     property <bool> watch-focused: watch-input.has-focus || watch-browse.has-focus
         || archive-check.has-focus || archive-input.has-focus
@@ -524,7 +528,7 @@ export component SystemConfigPage inherits Rectangle {
 
                                 engine-combo := ComboBox {
                                     horizontal-stretch: 1;
-                                    enabled: SystemConfigState.config-ready;
+                                    enabled: root.ocr-selection-enabled && SystemConfigState.config-ready;
                                     items: SystemConfigState.engine-items;
                                     selected-index <=> SystemConfigState.engine-index;
                                     placeholder: "请选择识别引擎";
@@ -541,7 +545,7 @@ export component SystemConfigPage inherits Rectangle {
 
                                 tier-combo := ComboBox {
                                     horizontal-stretch: 1;
-                                    enabled: SystemConfigState.config-ready;
+                                    enabled: root.ocr-selection-enabled && SystemConfigState.config-ready;
                                     items: SystemConfigState.tier-items;
                                     selected-index <=> SystemConfigState.tier-index;
                                     placeholder: "请选择模型档位";

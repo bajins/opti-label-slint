@@ -41,6 +41,7 @@ const MAX_PAGE_PT: f32 = 1_000_000.0;
 /// 形参 `plan`：渲染计划（左上原点、pt 单位）；
 /// 形参 `fonts`：字体注册表（提供字体字节、TTC 面索引与展示名）。
 pub fn render_pdf(plan: &RenderPlan, fonts: &FontRegistry) -> Result<Vec<u8>, AppError> {
+    let _perf = ol_core::perf::scope("print.render_pdf");
     validate_page_size(plan.page_width_pt, plan.page_height_pt)?;
     let mut doc = PdfDocument::new(DOCUMENT_TITLE);
     let mut cache = font::FontCache::new();

@@ -5,12 +5,9 @@
 //! 删除前收集待删字段的非空白编码并统计规则引用数（含禁用规则），存在引用
 //! 时返回阻止文案且不删除。
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
-
 use crate::db::repo_ocr_label_field::OcrLabelFieldRepo;
 use crate::db::repo_ocr_label_tpl::OcrLabelTplRepo;
-use crate::db::{DbError, DbPool, classify_sqlite};
+use crate::db::{DbConnection, DbError, DbPool, classify_sqlite};
 use crate::error::{AppError, BusinessCode};
 use crate::javacompat::str::java_is_blank;
 use crate::model::{OcrLabelField, normalize_trimmed_text};
@@ -137,7 +134,7 @@ impl OcrLabelFieldService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

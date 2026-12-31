@@ -144,6 +144,7 @@ pub fn render_preview_with_background_and_env(
     background: [u8; 4],
     env: &InstructionEnv,
 ) -> Result<RgbaImage, AppError> {
+    let _perf = ol_core::perf::scope("print.preview");
     // LegacyPdf 的页面尺寸由打印属性决定；预先归一化只为给 RenderInput 一个与实际
     // 页面一致的值（分页器内部仍按同一规则计算）。
     let (page_width_mm, page_height_mm) = if content_to_pdf {
@@ -162,11 +163,15 @@ pub fn render_preview_with_background_and_env(
         page_width_mm,
         page_height_mm,
     };
-    let mut plan = if content_to_pdf {
-        build_plan_legacy_with_env(&input, fonts, env)?
-    } else {
-        build_plan_graphics_with_env(&input, fonts, env)?
+    let mut plan = {
+        let _perf_plan = ol_core::perf::scope("print.preview.build_plan");
+        if content_to_pdf {
+            build_plan_legacy_with_env(&input, fonts, env)?
+        } else {
+            build_plan_graphics_with_env(&input, fonts, env)?
+        }
     };
+    let _perf_raster = ol_core::perf::scope("print.preview.raster");
     first_page_image_with_background(&mut plan, dpi, background)
 }
 

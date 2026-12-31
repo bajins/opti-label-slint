@@ -6,6 +6,7 @@
 use std::env::{current_dir, var_os};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -15,9 +16,10 @@ use ol_core::error::AppError;
 use ol_core::javacompat::str::java_trim;
 use ol_core::license_service::{Clock, SystemClock};
 use ol_core::model::{CloseAction, Role, SYSTEM_ACTOR, User};
+use ol_core::perf;
 use ol_ocr::watch::{AutoStartOutcome, WATCH_AUTO_START_TITLE};
 use open::that as open_url;
-use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use tracing::{error, info, warn};
 
 use crate::about::build_about_info;
@@ -38,6 +40,9 @@ use crate::pages::{
     ocr_match, printer_query, printer_tpl, sup, sup_mtrl, system_config, user,
 };
 use crate::session::Session;
+
+/// 图片预览请求令牌序列：新请求或会话清理时递增，丢弃迟到的后台解码结果。
+static IMAGE_PREVIEW_REQUEST: AtomicU64 = AtomicU64::new(0);
 use crate::table;
 use crate::theme::{self, AccentColor};
 use crate::toast::ToastKind;
@@ -256,6 +261,7 @@ pub fn bind(controller: &Rc<StartupController>) {
 ///
 /// 返回 `true` 表示切换成功；`false` 表示越权被拒绝或窗口不可用，状态保持不变。
 pub fn activate_page(controller: &Rc<StartupController>, page: PageId) -> bool {
+    let _perf = perf::scope("ui.activate_page");
     let Some(window) = controller.window.upgrade() else {
         return false;
     };
@@ -287,12 +293,34 @@ pub fn activate_page(controller: &Rc<StartupController>, page: PageId) -> bool {
         .cache
         .get_or_insert_with(page, || instance)
         .clone();
-    active.activate();
+    {
+        let _perf_page = perf::scope(page_activate_name(page));
+        active.activate();
+    }
     // 页面切换前关闭表格右键菜单，避免浮层跨页残留。
     table::close_menu(&window);
     window.set_shell_current_page(page.index());
     window.set_shell_page_title(page.title().into());
     true
+}
+
+/// 页面激活阶段的固定采样名，用于在火焰图中区分各页面激活耗时。
+///
+/// 形参 `page`：待激活页面。
+fn page_activate_name(page: PageId) -> &'static str {
+    match page {
+        PageId::OcrMatch => "page.ocr_match.activate",
+        PageId::OcrLabelTpl => "page.label_tpl.activate",
+        PageId::OcrLabelSup => "page.sup.activate",
+        PageId::OcrLabelSupMtrl => "page.sup_mtrl.activate",
+        PageId::OcrLabelField => "page.field.activate",
+        PageId::OcrLog => "page.ocr_log.activate",
+        PageId::PrinterTpl => "page.printer_tpl.activate",
+        PageId::PrinterQuery => "page.printer_query.activate",
+        PageId::UserManage => "page.user.activate",
+        PageId::DatabaseQuery => "page.database_query.activate",
+        PageId::SystemConfig => "page.system_config.activate",
+    }
 }
 
 /// 绑定通知宿主的关闭与悬停暂停回调。
@@ -535,6 +563,8 @@ fn reset_dialog_state(
 ///
 /// 形参 `controller`：启动流控制器。
 pub fn reset_dialogs(controller: &StartupController) {
+    // 作废在途图片预览解码，避免会话切换后迟到结果弹出旧图片。
+    IMAGE_PREVIEW_REQUEST.fetch_add(1, Ordering::Relaxed);
     let mut visibility = AppDialogVisibility::default();
     reset_dialog_state(
         &mut controller.dialogs.borrow_mut(),
@@ -691,32 +721,55 @@ pub fn open_message(
 /// 形参 `controller`：启动流控制器；
 /// 形参 `path`：图片文件路径。
 pub fn open_image_preview(controller: &Rc<StartupController>, path: &Path) {
-    let Some(window) = controller.window.upgrade() else {
-        return;
-    };
-    let image = match Image::load_from_path(path) {
-        Ok(image) => image,
-        Err(error) => {
-            controller.toast(ToastKind::Error, format!("图片预览加载失败: {error}"));
-            return;
-        }
-    };
-    let size = image.size();
+    let _perf = perf::scope("ui.image_preview_request");
     let title = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
-    *controller.preview_state.borrow_mut() = PreviewState::new();
-    let state = window.global::<DialogState>();
-    state.set_preview_image(image);
-    state.set_preview_image_width(size.width as f32);
-    state.set_preview_image_height(size.height as f32);
-    state.set_preview_zoom(1.0);
-    state.set_preview_offset_x(0.0);
-    state.set_preview_offset_y(0.0);
-    state.set_image_path(path.display().to_string().into());
-    state.set_image_title(title.into());
-    open_layer(controller, DialogLayer::ImagePreview);
+    let image_path = path.display().to_string();
+    let job_path = path.to_path_buf();
+    let token = IMAGE_PREVIEW_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+    controller.spawn_task(
+        move || -> Result<(SharedPixelBuffer<Rgba8Pixel>, u32, u32), AppError> {
+            let _perf = perf::scope("ui.image_preview_decode_job");
+            let image =
+                image::open(&job_path).map_err(|error| AppError::internal(error.to_string()))?;
+            let rgba = image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            Ok((
+                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba.into_raw(), width, height),
+                width,
+                height,
+            ))
+        },
+        move |controller, result| {
+            let _perf = perf::scope("ui.image_preview_apply");
+            if IMAGE_PREVIEW_REQUEST.load(Ordering::Relaxed) != token {
+                return;
+            }
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            match result {
+                Ok((buffer, width, height)) => {
+                    *controller.preview_state.borrow_mut() = PreviewState::new();
+                    let state = window.global::<DialogState>();
+                    state.set_preview_image(Image::from_rgba8(buffer));
+                    state.set_preview_image_width(width as f32);
+                    state.set_preview_image_height(height as f32);
+                    state.set_preview_zoom(1.0);
+                    state.set_preview_offset_x(0.0);
+                    state.set_preview_offset_y(0.0);
+                    state.set_image_path(image_path.into());
+                    state.set_image_title(title.into());
+                    open_layer(controller, DialogLayer::ImagePreview);
+                }
+                Err(error) => {
+                    controller.toast(ToastKind::Error, format!("图片预览加载失败: {error}"));
+                }
+            }
+        },
+    );
 }
 
 /// 打开关于弹窗，读取应用配置、授权状态与构建期注入的 Rust 版本。
@@ -837,11 +890,15 @@ fn reset_preview(controller: &StartupController) {
 /// 形参 `controller`：启动流控制器；
 /// 形参 `user`：已认证用户。
 pub fn enter(controller: &Rc<StartupController>, user: &User) {
+    let _perf = perf::scope("shell.enter");
     let Some(window) = controller.window.upgrade() else {
         return;
     };
     // 新会话从干净的弹窗、通知、页面全局状态与页面缓存开始：旧会话状态不得带入新会话。
-    clear_session_state(controller, &window);
+    {
+        let _perf = perf::scope("shell.clear_session_state");
+        clear_session_state(controller, &window);
+    }
 
     // 默认页为识别中心；每次登录重建会话状态与页面缓存。
     {
@@ -899,11 +956,18 @@ pub fn enter(controller: &Rc<StartupController>, user: &User) {
     let _ = activate_page(controller, PageId::OcrMatch);
     // 与源项目 onLoginSuccess → warmUpAsync 对齐：把引擎池加载、白图识别与条码冷启动
     // 挪到登录后的空闲期，避免首张业务图片承担秒级冷启动成本。
-    if let Some(services) = controller.context.ocr_services.get() {
-        services.pipeline.warm_up_async();
+    {
+        let _perf = perf::scope("shell.warmup_async");
+        if let Some(services) = controller.context.ocr_services.get() {
+            services.pipeline.warm_up_async();
+        }
     }
     // 登录后按监控开关记忆状态后台自动恢复监控，并处理提示与隐藏到托盘。
-    auto_start_watch(controller);
+    {
+        let _perf = perf::scope("shell.auto_start_watch");
+        auto_start_watch(controller);
+    }
+    perf::mark("main_page_shown");
 }
 
 /// 登录后自动恢复文件夹监控：后台预检查询数据库与启动监控，结果回到界面线程处理。

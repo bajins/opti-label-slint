@@ -4,10 +4,7 @@
 //! 列查询先用同一表清单校验表名（精确相等）以拒绝未知或注入式表名，再将表名中的
 //! 双引号双写转义后执行 `PRAGMA table_info`，按 NOT NULL/主键规则映射为界面展示文本。
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
-
-use crate::db::{DbError, DbPool, classify_sqlite};
+use crate::db::{DbConnection, DbError, DbPool, classify_sqlite};
 use crate::error::AppError;
 
 /// 数据表元信息：表名与备注（当前恒为空串）。
@@ -118,7 +115,7 @@ impl DatabaseQueryService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

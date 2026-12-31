@@ -25,6 +25,7 @@
 > - **P1 裁决（配置域，2026-12-21）**：页面切换淡入由原 500 毫秒调整为 150–300ms（实现 200ms）；导航搜索匹配标题、简单类名（如 `OcrMatchView`）、关键词（系统配置 `sys`）与拼音全拼/首字母（Rust 使用 `pinyin`，未包含源 Java 全限定类名）；弹窗按钮顺序为从左到右确认/编辑在前、取消/关闭在后，危险确认危险按钮在左、取消在右且取消为默认/初始焦点，查看可编辑 Enter=编辑，ImagePreview `persistent=true` 仅头部关闭按钮可关闭（Esc/遮罩不关闭）；供应商物料库中或本批内同 `(sup_id, sup_mtrl_code)` 不同 `mtrl_code` 按行级错误阻止整批导入（见 A5）；可空文本仅零长度空串写 NULL，表达式/标识/特征不 trim（见 A5）。
 > - **P2 识别中心/识别日志实现细节（2026-12-21；打印部分 2026-12-26 由 P3c 更新）**：打印已改走真实链路 `PrintServices::RealPrintPort → PrintDispatcher`，校验顺序与文案逐字对齐源 `onPrint`（打印机→模板→引擎→内容→文件存在→字段值，P-37 已关闭）；打印模板下拉显示 `名称（ENGINE_TYPE）`，库中引擎值非法时仅显示名称（P-38 已关闭，见 P-154）；识别完成事件对识别中心缓存页统一应用，页面不在前台也刷新并提示失败（P-39）；二维码输入框回车提交后未全选，下一枪覆盖体验不同（P-43）；识别日志表格仅「打印时间」列可排序（P-42）；日志详情只读字段不参与 Tab 焦点循环（P-51）；打印机与打印模板选项同任务加载，任一失败两者一起留空（P-50）。
 > - **P3c 打印链（2026-12-26）**：`ol-print::engine` 承载请求/错误/渲染策略/任务/回调/队列/Dispatcher 与五类 Provider，`ol-app::winspool` 提供 RAW/GDI/Doc 后端；识别中心与打印模板页均经真实链路打印。入口上限（模板 10 MiB、内容 50 MiB，含 `filePath`/`tempPath` 元数据；请求体 64 MiB、YAML 别名 50）由 `PrintDispatcher::print` 在路由前统一执行；线协议差异见 `docs/specs/03-print-domain.md` 与 parity P-124～P-167；打印模板设计器画布/工具箱与详情状态机已接入（P4 Task 7/9；设计器布局与画布见 parity P-191～P-195，图层/属性/数据面板与对话框见 P-196～P-201，详情状态机见 P-202～P-204，设计器打印弹窗见 P-205～P-206，P-157 已关闭）。
+> - **默认 OCR 引擎与切换校验（2026-12-31，用户决策）**：`ocr.engine.type` 缺省或非法值回退 `RUSTPADDLEOCR`（覆盖下文 `DEFAULT=ONEOCR`；源默认 ONEOCR，差异见 parity P-332）；系统配置卡片 2 切换到 OneOCR 时先在后台探测原生文件（含 Appx 回退），`SnippingTool`/`Photos` 任一可用才应用切换并自动选中可用档位（原档位可用则保留），全部不可用则回退原引擎并提示 `当前环境未找到 OneOCR（档位）所需的 OCR 原生文件`；OneOCR 下切换档位同样即时探测，不可用则回退并提示；保存时仍校验所选引擎与档位可用性。当前「识别引擎」「模型档位」两个下拉临时禁用（页面属性 `ocr-selection-enabled=false`，置灰不可选、保存按钮保留），后续改代码放开（P-334）。
 > - **快捷键/UI 缩放/控件契约**：见 `06-ui-capabilities.md`。
 > - **从图生成工作台**：见 `07-rulegen-workbench.md`（footer 从左到右为 测试/确认/取消；恢复在主规则行、添加在码区；viewOnly 仅 测试+关闭）。
 
@@ -60,7 +61,7 @@
 - `StatusFilter`: ALL("全部",null), SUCCESS("成功"), FAILED("失败")。
 - `OcrNoMatchMode`: ALL("全部",默认), EXACT("等于"), CONTAINS("模糊"), STARTS_WITH("前缀"), MULTIPLE("多选",逗号分割 IN)。
 - `CloseAction`: HIDE_TO_TRAY("最小化到托盘"), EXIT("退出程序")；`fromKey` 空白/非法返回 null（三态，首次询问）。
-- `OcrEngineType`: RUSTPADDLEOCR("PaddleOCR", tiers [V6_TINY,V6_SMALL,V6_MEDIUM], default V6_SMALL), ONEOCR("OneOCR", tiers [SNIPPINGTOOL,PHOTOS], default SNIPPINGTOOL)；DEFAULT=ONEOCR；`fromKey` 非法回退 DEFAULT。
+- `OcrEngineType`: RUSTPADDLEOCR("PaddleOCR", tiers [V6_TINY,V6_SMALL,V6_MEDIUM], default V6_SMALL), ONEOCR("OneOCR", tiers [SNIPPINGTOOL,PHOTOS], default SNIPPINGTOOL)；DEFAULT=RUSTPADDLEOCR（2026-12-31 用户决策，见审核修订）；`fromKey` 非法回退 DEFAULT。
 - `ModelTier`: V6_TINY("V6_TINY（轻量）"), V6_SMALL("V6_SMALL（平衡）"), V6_MEDIUM("V6_MEDIUM（精准）"), SNIPPINGTOOL, PHOTOS；DEFAULT=V6_SMALL。
 - `PrintConstants.PrtToolType`: OPTI_LABEL(1), BARTENDER(2), CODESOFT(3), ZPL(4), TSPL(5), EPL(6), ESCPOS(7)。`ResultCode`: SUCCESS(0), UNKNOWN(5000)。`PrintTaskStatus`: PENDING/RUNNING/SUCCESS/FAIL。
 
@@ -88,7 +89,7 @@
 - **SystemConfigService**（内存缓存）键：
   - `default_printer_id`(Long)、`default_template_id`(Long)、`default.printer.name`(String)
   - `watch_directory`、`watch.enabled`(bool 默认 false)、`watch.archive.enabled`(bool 默认 false)、`watch.archive.directory`(默认 null→监控目录下 `ocred_images`)
-  - `ocr.engine.type`(默认 ONEOCR)、`ocr.model.tier`(按引擎校验回退)、`ocr.fuzzy.threshold`(double 默认 0.6，clamp[0,1])
+  - `ocr.engine.type`(默认 RUSTPADDLEOCR，非法回退 RUSTPADDLEOCR)、`ocr.model.tier`(按引擎校验回退)、`ocr.fuzzy.threshold`(double 默认 0.6，clamp[0,1])
   - `window.close.action`(CloseAction，null=首次询问)
   - `qrcode.content.sanitize`(bool 默认 false；`resolveQrContentSanitize(override)` 非空覆盖否则系统)
   - `label.template.storage.dir`(默认 `./data/label-templates`)
@@ -161,7 +162,7 @@
 - **DatabaseQueryView（ADMIN）**：toolbar [刷新(OUTLINED)]；SplitPane 0.3：左「数据表」ListView(280px) `表名 - 注释`，右键「复制表名」/Ctrl+C；右「字段详情」表 6 列：字段名、数据类型、可空(`NULL`/`NOT NULL`)、主键(`PK`/空)、默认值、备注；复制 toast `已复制到剪贴板`。Rust 版用 SQLite PRAGMA/`sqlite_master` 获取表与列信息。
 - **SystemConfigView（5 卡片）**：
   1. 文件夹监控：监控目录输入+「浏览」(选后即保存)；CheckBox `识别后归档到子目录(归档后源文件移走,避免重复扫描)`；归档目录输入+「浏览」（默认跟随监控目录 `ocred_images`，手动改后不跟随；失焦/选择即保存）；状态行：状态灯+`监控运行中`/`监控已停止`+按钮 `停止监控`(红)/`启动监控`(ACCENT)。目录失焦无效 warning `监控目录无效，未保存`；重启成功 `监控目录已更新并重启`；`监听目录已保存`。
-  2. OCR 引擎：`识别引擎` 下拉（显示中文名）| `模型档位` 下拉（项随引擎支持集联动）；「保存」：`isOcrEngineAvailable` 否则 `当前环境未找到 X（档位）所需的 OCR 原生文件`；toast `OCR 引擎与模型档位已保存`。
+  2. OCR 引擎：`识别引擎` 下拉（显示中文名）| `模型档位` 下拉（项随引擎支持集联动）；切换到 OneOCR 引擎或 OneOCR 档位时先探测原生文件（`SnippingTool`/`Photos` 任一可用即可切引擎并自动选中可用档位），不可用回退原选择并提示；「保存」：`isOcrEngineAvailable` 否则 `当前环境未找到 X（档位）所需的 OCR 原生文件`；toast `OCR 引擎与模型档位已保存`。2026-12-31 起两个下拉临时禁用（`ocr-selection-enabled=false`），保存按钮保留，后续改代码放开。
   3. 二维码识别：`净化码内容` 下拉（已启用/已禁用，? 帮助 `启用后剥离码内容中的控制字符与零宽字符（如 GS1 分隔符，界面显示为方框）；禁用则保留原始内容`）；toast `二维码识别配置已保存`。
   4. 默认打印配置：`默认打印机` 下拉 | `默认打印模板` 下拉；toast `默认打印配置已保存`。
   5. 窗口关闭行为：`关闭行为` 下拉（未配置 prompt `未设置（每次点 ✕ 询问）`，? 帮助 `点击标题栏 ✕ 时应用的默认行为，改变后下次点 ✕ 即按新默认执行。`）；toast `窗口关闭行为已保存`。

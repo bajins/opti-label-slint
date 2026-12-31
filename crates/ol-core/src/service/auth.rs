@@ -5,14 +5,14 @@
 //! 时间，并把同一时间回填到返回的用户对象。密码哈希使用 BCrypt 默认代价。
 
 use bcrypt::{DEFAULT_COST, hash, verify};
-use r2d2::{Pool, PooledConnection};
-use r2d2_sqlite::SqliteConnectionManager;
 
 use crate::db::DbError;
 use crate::db::now_timestamp;
 use crate::db::repo_users::UserRepo;
+use crate::db::{DbConnection, DbPool};
 use crate::error::{AppError, BusinessCode};
 use crate::model::{Role, SYSTEM_ACTOR, User, normalize_trimmed_text};
+use crate::perf;
 
 /// 认证失败统一提示，覆盖用户不存在、账户禁用与密码不匹配。
 const INVALID_CREDENTIALS: &str = "用户名或密码错误";
@@ -26,14 +26,14 @@ const OPERATOR_USERNAME_CONFLICT: &str = "用户名已被操作员账户占用�
 /// 认证服务，借连接池按需取得数据库连接。
 pub struct AuthService {
     /// SQLCipher 连接池。
-    pool: Pool<SqliteConnectionManager>,
+    pool: DbPool,
 }
 
 impl AuthService {
     /// 创建认证服务。
     ///
     /// 形参 `pool`：已迁移的 SQLCipher 连接池。
-    pub fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+    pub fn new(pool: DbPool) -> Self {
         Self { pool }
     }
 
@@ -42,23 +42,37 @@ impl AuthService {
     /// 形参 `username`：登录用户名；
     /// 形参 `password`：明文密码。
     pub fn authenticate(&self, username: &str, password: &str) -> Result<User, AppError> {
-        let conn = self.connection()?;
+        let conn = {
+            let _perf = perf::scope("auth.connection");
+            self.connection()?
+        };
         let repo = UserRepo(&conn);
-        let Some(mut user) = repo.find_by_username(username)? else {
+        let found_user = {
+            let _perf = perf::scope("auth.find_user");
+            repo.find_by_username(username)?
+        };
+        let Some(mut user) = found_user else {
             return Err(AppError::business(
                 BusinessCode::BusinessError,
                 INVALID_CREDENTIALS,
             ));
         };
         // 禁用账户与密码错误返回同一提示，避免暴露账户状态。
-        if !user.enabled || !matches!(verify(password, &user.password_hash), Ok(true)) {
+        let password_ok = {
+            let _perf = perf::scope("auth.bcrypt_verify");
+            user.enabled && matches!(verify(password, &user.password_hash), Ok(true))
+        };
+        if !password_ok {
             return Err(AppError::business(
                 BusinessCode::BusinessError,
                 INVALID_CREDENTIALS,
             ));
         }
         let now = now_timestamp();
-        repo.update_login_time(user.id, &now)?;
+        {
+            let _perf = perf::scope("auth.update_login_time");
+            repo.update_login_time(user.id, &now)?;
+        }
         user.login_time = Some(now.clone());
         user.updated_at = now;
         Ok(user)
@@ -133,7 +147,7 @@ impl AuthService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

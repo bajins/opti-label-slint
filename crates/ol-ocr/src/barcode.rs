@@ -5,18 +5,24 @@
 //! 用小瓦片细扫，大图用细步长把码体中心逼近瓦片中心；瓦片结果按提交顺序合并、按文本去重，
 //! 定位点先平移再按放大倍数折算回原图。
 //! 设计意图：不引入 ZBar/BarLeader 原生依赖，二维兜底由 rxing 网格扫描覆盖；输入端统一转
-//! 灰度后交给 rxing 的混合二值化器，扫描器本身无状态，可被多线程并发复用。
+//! 灰度后交给 rxing 的混合二值化器，扫描器本身无状态，可被多线程并发复用。全图二值化结果
+//! 只计算一次，多个矩阵格式并行扫描共享同一黑矩阵（对齐源 `ZXingMultiQrReader.detectMatrix`）；
+//! 灰度源与瓦片裁剪均为零拷贝视图，避免大图扫描时的整图与逐瓦片缓冲复制。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use image::{DynamicImage, GrayImage, imageops};
 use ol_core::error::AppError;
 use ol_core::model::ocr::{Barcode, BarcodeBbox};
-use rxing::common::HybridBinarizer;
+use ol_core::perf;
+use rxing::common::{BitArray, BitMatrix, HybridBinarizer, LineOrientation, Result as RxResult};
 use rxing::multi::{GenericMultipleBarcodeReader, MultipleBarcodeReader};
 use rxing::{
-    BarcodeFormat, BinaryBitmap, DecodeHints, Luma8LuminanceSource, MultiFormatReader, RXingResult,
+    BarcodeFormat, Binarizer, BinaryBitmap, DecodeHints, Luma8Source, LuminanceSource,
+    MultiFormatReader, RXingResult,
 };
 use tracing::warn;
 
@@ -67,7 +73,52 @@ const GRID_UPSCALE_MAX_SCAN_PIXELS: u64 = 16_000_000;
 const GRID_UPSCALE_STEPS: [u32; 2] = [2, 3];
 
 /// 灰度图上的惰性二值化位图，多个格式可顺序复用同一次二值化缓存。
-type GrayBitmap = BinaryBitmap<HybridBinarizer<Luma8LuminanceSource>>;
+type GrayBitmap<'a> = BinaryBitmap<HybridBinarizer<Luma8Source<'a>>>;
+
+/// 共享预计算黑矩阵的二值化器：并行格式任务各自持有一个位图，但复用同一全图矩阵。
+struct SharedBinarizer<'a> {
+    /// 已预热并缓存黑矩阵的混合二值化器。
+    inner: Arc<HybridBinarizer<Luma8Source<'a>>>,
+}
+
+impl<'a> Binarizer for SharedBinarizer<'a> {
+    type Source = Luma8Source<'a>;
+
+    fn get_luminance_source(&self) -> &Self::Source {
+        self.inner.get_luminance_source()
+    }
+
+    fn get_black_row(&self, y: usize) -> RxResult<Cow<'_, BitArray>> {
+        self.inner.get_black_row(y)
+    }
+
+    fn get_black_row_from_matrix(&self, y: usize) -> RxResult<Cow<'_, BitArray>> {
+        self.inner.get_black_row_from_matrix(y)
+    }
+
+    fn get_black_matrix(&self) -> RxResult<&BitMatrix> {
+        self.inner.get_black_matrix()
+    }
+
+    fn get_black_line(&self, l: usize, lt: LineOrientation) -> RxResult<Cow<'_, BitArray>> {
+        self.inner.get_black_line(l, lt)
+    }
+
+    /// 裁剪/旋转后生成新的独立二值化器（与 rxing 默认实现一致，不共享整图矩阵）。
+    fn create_binarizer(&self, source: Self::Source) -> Self {
+        Self {
+            inner: Arc::new(HybridBinarizer::new(source)),
+        }
+    }
+
+    fn get_width(&self) -> usize {
+        self.inner.get_width()
+    }
+
+    fn get_height(&self) -> usize {
+        self.inner.get_height()
+    }
+}
 
 /// 无状态 rxing 条码扫描器。
 #[derive(Debug, Clone, Copy, Default)]
@@ -104,16 +155,73 @@ impl BarcodeScannerBackend for RxingScanner {
         image: &DynamicImage,
         path: Option<&Path>,
     ) -> Result<Vec<Barcode>, AppError> {
-        let gray = image.to_luma8();
-        let Some(mut bitmap) = gray_bitmap(&gray, path) else {
-            return Ok(Vec::new());
+        let _perf = perf::scope("barcode.scan_matrix");
+        let gray = {
+            let _perf_gray = perf::scope("barcode.to_gray");
+            image.to_luma8()
         };
-        let mut barcodes = Vec::new();
-        for format in MATRIX_FORMATS {
-            let mut results = decode_format(&mut bitmap, format);
-            if results.is_empty() && GRID_FALLBACK_FORMATS.contains(&format) {
-                results = grid_scan_matrix(&gray, format);
+        let source = {
+            let _perf_init = perf::scope("barcode.bitmap_init");
+            match Luma8Source::new_with_slice(gray.as_raw(), gray.width(), gray.height()) {
+                Ok(source) => source,
+                Err(error) => {
+                    warn!(
+                        "条码扫描灰度源构造失败: {} ({error})",
+                        path.map_or_else(
+                            || "<内存图像>".to_owned(),
+                            |value| value.display().to_string()
+                        )
+                    );
+                    return Ok(Vec::new());
+                }
             }
+        };
+        let binarizer = Arc::new(HybridBinarizer::new(source));
+        {
+            // 对齐源 detectMatrix：先预热全图黑矩阵，供各格式并行共享。
+            let _perf_prewarm = perf::scope("barcode.prewarm");
+            if let Err(error) = binarizer.get_black_matrix() {
+                warn!(
+                    "条码扫描二值化预热失败: {} ({error})",
+                    path.map_or_else(
+                        || "<内存图像>".to_owned(),
+                        |value| value.display().to_string()
+                    )
+                );
+            }
+        }
+        // 对齐源按格式并行扫描，并按 MATRIX_FORMATS 声明顺序汇总结果。
+        let results_by_format: Vec<Vec<RXingResult>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = MATRIX_FORMATS
+                .iter()
+                .copied()
+                .map(|format| {
+                    let binarizer = Arc::clone(&binarizer);
+                    let gray = &gray;
+                    scope.spawn(move || {
+                        let _perf_format = perf::scope(format_span_name(format));
+                        let mut bitmap = BinaryBitmap::new(SharedBinarizer { inner: binarizer });
+                        let mut results = decode_format(&mut bitmap, format);
+                        if results.is_empty() && GRID_FALLBACK_FORMATS.contains(&format) {
+                            results = grid_scan_matrix(gray, format);
+                        }
+                        results
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| match handle.join() {
+                    Ok(results) => results,
+                    Err(_) => {
+                        warn!("条码格式扫描线程异常，跳过该格式");
+                        Vec::new()
+                    }
+                })
+                .collect()
+        });
+        let mut barcodes = Vec::new();
+        for results in results_by_format {
             barcodes.extend(results.iter().map(|result| to_barcode(result, true)));
         }
         Ok(barcodes)
@@ -141,12 +249,12 @@ impl BarcodeScannerBackend for RxingScanner {
     }
 }
 
-/// 构造惰性二值化位图；尺寸与缓冲区不匹配时记录告警并返回 `None`。
+/// 构造惰性二值化位图；零拷贝借用灰度缓冲，尺寸不匹配时记录告警并返回 `None`。
 ///
 /// 形参 `gray`：灰度图；
 /// 形参 `path`：图片路径，仅用于诊断日志。
-fn gray_bitmap(gray: &GrayImage, path: Option<&Path>) -> Option<GrayBitmap> {
-    match Luma8LuminanceSource::new(gray.as_raw().clone(), gray.width(), gray.height()) {
+fn gray_bitmap<'a>(gray: &'a GrayImage, path: Option<&Path>) -> Option<GrayBitmap<'a>> {
+    match Luma8Source::new_with_slice(gray.as_raw(), gray.width(), gray.height()) {
         Ok(source) => Some(BinaryBitmap::new(HybridBinarizer::new(source))),
         Err(error) => {
             warn!(
@@ -161,19 +269,47 @@ fn gray_bitmap(gray: &GrayImage, path: Option<&Path>) -> Option<GrayBitmap> {
     }
 }
 
+/// 构造单格式扫描提示：限定 `POSSIBLE_FORMATS` 并开启 `TRY_HARDER`。
+///
+/// 形参 `format`：本次唯一启用的条码格式。
+fn format_hints(format: BarcodeFormat) -> DecodeHints {
+    DecodeHints {
+        PossibleFormats: Some(HashSet::from([format])),
+        TryHarder: Some(true),
+        ..DecodeHints::default()
+    }
+}
+
+/// 创建可复用的单格式多码读取器。
+fn new_multiple_reader() -> GenericMultipleBarcodeReader<MultiFormatReader> {
+    GenericMultipleBarcodeReader::new(MultiFormatReader::default())
+}
+
 /// 对单个格式做整图多码扫描（限定 `POSSIBLE_FORMATS` 并开启 `TRY_HARDER`）。
 ///
 /// 形参 `bitmap`：整图二值化位图，可被多个格式顺序复用；
 /// 形参 `format`：本次唯一启用的条码格式。
-fn decode_format(bitmap: &mut GrayBitmap, format: BarcodeFormat) -> Vec<RXingResult> {
-    let hints = DecodeHints {
-        PossibleFormats: Some(HashSet::from([format])),
-        TryHarder: Some(true),
-        ..DecodeHints::default()
-    };
-    let mut reader = GenericMultipleBarcodeReader::new(MultiFormatReader::default());
+fn decode_format<B: Binarizer>(
+    bitmap: &mut BinaryBitmap<B>,
+    format: BarcodeFormat,
+) -> Vec<RXingResult> {
+    let hints = format_hints(format);
+    let mut reader = new_multiple_reader();
+    decode_with_reader(bitmap, &hints, &mut reader)
+}
+
+/// 用已配置提示与读取器执行一次多码扫描；解码失败按空结果处理（对齐源吞异常语义）。
+///
+/// 形参 `bitmap`：待扫描二值化位图；
+/// 形参 `hints`：格式与难度提示；
+/// 形参 `reader`：可跨瓦片复用的多码读取器。
+fn decode_with_reader<B: Binarizer>(
+    bitmap: &mut BinaryBitmap<B>,
+    hints: &DecodeHints,
+    reader: &mut GenericMultipleBarcodeReader<MultiFormatReader>,
+) -> Vec<RXingResult> {
     reader
-        .decode_multiple_with_hints(bitmap, &hints)
+        .decode_multiple_with_hints(bitmap, hints)
         .unwrap_or_default()
 }
 
@@ -182,6 +318,7 @@ fn decode_format(bitmap: &mut GrayBitmap, format: BarcodeFormat) -> Vec<RXingRes
 /// 形参 `gray`：完整灰度图；
 /// 形参 `format`：本次扫描的矩阵码格式。
 fn grid_scan_matrix(gray: &GrayImage, format: BarcodeFormat) -> Vec<RXingResult> {
+    let _perf = perf::scope("barcode.grid_scan");
     let results = grid_scan_at(gray, format, GRID_TILE, GRID_STEP, 1);
     if !results.is_empty() {
         return results;
@@ -268,7 +405,11 @@ fn grid_scan_at(
     }
     let mut seen_texts = HashSet::new();
     let mut results = Vec::new();
-    for result in decode_tiles(gray, format, &tiles, coordinate_divisor) {
+    let decoded = {
+        let _perf = perf::scope("barcode.grid_scan.tiles");
+        decode_tiles(gray, format, &tiles, coordinate_divisor)
+    };
+    for result in decoded {
         if seen_texts.insert(result.getText().to_owned()) {
             results.push(result);
         }
@@ -304,19 +445,37 @@ fn decode_tiles(
     if tiles.is_empty() {
         return Vec::new();
     }
+    let source = match Luma8Source::new_with_slice(gray.as_raw(), gray.width(), gray.height()) {
+        Ok(source) => source,
+        Err(error) => {
+            warn!("条码网格灰度源构造失败: {error}");
+            return Vec::new();
+        }
+    };
     // 桌面端与 OCR 共用 CPU：默认只用一半核数，并限制在 2~8 之间（对齐源扫描池）。
     let thread_count = std::thread::available_parallelism()
         .map_or(2, |count| (count.get() / 2).clamp(2, 8))
         .min(tiles.len());
     let chunk_size = tiles.len().div_ceil(thread_count);
+    let hints = format_hints(format);
     std::thread::scope(|scope| {
         let handles: Vec<_> = tiles
             .chunks(chunk_size)
             .map(|chunk| {
+                let source = source.clone();
+                let hints = &hints;
                 scope.spawn(move || {
+                    // 提示与读取器按工作线程复用，避免每个瓦片重复分配。
+                    let mut reader = new_multiple_reader();
                     let mut decoded = Vec::new();
                     for &tile in chunk {
-                        decoded.extend(decode_tile(gray, format, tile, coordinate_divisor));
+                        decoded.extend(decode_tile(
+                            &source,
+                            tile,
+                            coordinate_divisor,
+                            hints,
+                            &mut reader,
+                        ));
                     }
                     decoded
                 })
@@ -338,24 +497,30 @@ fn decode_tiles(
 
 /// 解码单个瓦片并把定位点回映到原图坐标。
 ///
-/// 形参 `gray`：灰度图（可能已放大）；
-/// 形参 `format`：本次扫描的条码格式；
+/// 形参 `source`：整图零拷贝灰度源（瓦片裁剪只收窄视图，不复制像素）；
 /// 形参 `tile`：瓦片偏移与尺寸；
-/// 形参 `coordinate_divisor`：坐标回映除数。
+/// 形参 `coordinate_divisor`：坐标回映除数；
+/// 形参 `hints`：格式与难度提示；
+/// 形参 `reader`：可跨瓦片复用的多码读取器。
 fn decode_tile(
-    gray: &GrayImage,
-    format: BarcodeFormat,
+    source: &Luma8Source<'_>,
     tile: Tile,
     coordinate_divisor: u32,
+    hints: &DecodeHints,
+    reader: &mut GenericMultipleBarcodeReader<MultiFormatReader>,
 ) -> Vec<RXingResult> {
-    let (offset_x, offset_y, width, height) = (tile.x, tile.y, tile.width, tile.height);
-    let sub = imageops::crop_imm(gray, offset_x, offset_y, width, height).to_image();
-    let Some(mut bitmap) = gray_bitmap(&sub, None) else {
+    let Ok(cropped) = source.crop(
+        tile.x as usize,
+        tile.y as usize,
+        tile.width as usize,
+        tile.height as usize,
+    ) else {
         return Vec::new();
     };
-    decode_format(&mut bitmap, format)
+    let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(cropped));
+    decode_with_reader(&mut bitmap, hints, reader)
         .into_iter()
-        .map(|result| translate_result(result, offset_x, offset_y, coordinate_divisor))
+        .map(|result| translate_result(result, tile.x, tile.y, coordinate_divisor))
         .collect()
 }
 
@@ -378,6 +543,20 @@ fn translate_result(
         point.y = (point.y + offset_y as f32) / divisor;
     }
     result
+}
+
+/// 返回矩阵格式的固定采样阶段名，供性能采样火焰图区分各格式扫描耗时。
+///
+/// 形参 `format`：条码格式。
+fn format_span_name(format: BarcodeFormat) -> &'static str {
+    match format {
+        BarcodeFormat::QR_CODE => "barcode.decode.QR_CODE",
+        BarcodeFormat::DATA_MATRIX => "barcode.decode.DATA_MATRIX",
+        BarcodeFormat::PDF_417 => "barcode.decode.PDF_417",
+        BarcodeFormat::AZTEC => "barcode.decode.AZTEC",
+        BarcodeFormat::MAXICODE => "barcode.decode.MAXICODE",
+        _ => "barcode.decode.other",
+    }
 }
 
 /// 把 rxing 结果映射为门面条码：类型名、内容、矩阵标志与定位点外接矩形。
@@ -522,6 +701,31 @@ mod tests {
         let bbox = barcode.bbox.as_ref().expect("二维码应有定位点");
         assert!(bbox.width > 0 && bbox.height > 0, "{bbox:?}");
         assert!(bbox.left >= 40 && bbox.top >= 40, "{bbox:?}");
+    }
+
+    #[test]
+    fn should_preserve_matrix_format_order_when_formats_scan_in_parallel() {
+        let qr = pad(&encode("ORDER-QR", BarcodeFormat::QR_CODE, 240, 240), 40);
+        let pdf = pad(&encode("ORDER-PDF", BarcodeFormat::PDF_417, 360, 160), 40);
+        let mut canvas = GrayImage::from_pixel(1200, 800, Luma([255]));
+        imageops::replace(&mut canvas, &pdf, 20, 20);
+        imageops::replace(&mut canvas, &qr, 820, 460);
+        let scanner = RxingScanner::new();
+        let barcodes = scanner
+            .scan_matrix_image(&DynamicImage::ImageLuma8(canvas), None)
+            .expect("扫描多格式矩阵码");
+        let qr_index = barcodes
+            .iter()
+            .position(|barcode| barcode.r#type == "QR_CODE" && barcode.content == "ORDER-QR");
+        let pdf_index = barcodes
+            .iter()
+            .position(|barcode| barcode.r#type == "PDF_417" && barcode.content == "ORDER-PDF");
+        assert!(qr_index.is_some(), "应识别 QR：{barcodes:?}");
+        assert!(pdf_index.is_some(), "应识别 PDF417：{barcodes:?}");
+        assert!(
+            qr_index < pdf_index,
+            "并行扫描后结果顺序仍应与 MATRIX_FORMATS 声明顺序一致：{barcodes:?}"
+        );
     }
 
     #[test]

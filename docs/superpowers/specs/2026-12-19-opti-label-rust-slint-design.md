@@ -198,7 +198,7 @@ opti-label-slint/
 - **引擎**：
   - PaddleOCR：`ocr-rs`（MNN 后端），档位 V6_TINY/V6_SMALL/V6_MEDIUM（默认 V6_SMALL），模型 `data/paddleocr/models/PP-OCRv6_{tiny,small,medium}_{det,rec}.mnn` + `ppocr_keys_v6_*.txt` + 方向分类 `PP-LCNet_x1_0_doc_ori.mnn`；单 volatile 池（3 实例）+ tier 字段，切档/切引擎重建（空闲立即销毁、借出归还时销毁）。
   - OneOCR：workspace 内 vendor patched oneocr-rs（绝对路径加载三件套、SNIPPINGTOOL/PHOTOS 双变体、RGBA 内存图输入、`max_recognition_line_count=1000`），三件套 `oneocr.dll/oneocr.onemodel/onnxruntime.dll`，目录 `data/oneocr/<变体>`（缺失时从 Appx 安装目录复制），3 实例池。
-  - 引擎选择：`ocr.engine.type` 默认 **ONEOCR**（非法回退 ONEOCR）；`ocr.model.tier` 按引擎支持集校验回退引擎默认档位；OneOCR 不可用时回退 PaddleOCR V6_SMALL。
+  - 引擎选择：`ocr.engine.type` 默认 **RUSTPADDLEOCR**（2026-12-31 用户决策覆盖源默认 ONEOCR；非法回退 RUSTPADDLEOCR，见 parity P-332）；`ocr.model.tier` 按引擎支持集校验回退引擎默认档位；配置 OneOCR 但原生组件不可用时阻断识别并提示 `OCR 引擎 OneOCR（档位）不可用，请在系统配置中切换引擎`（不回退 PaddleOCR）。
   - 并发：识别信号量 3 + 专用 blocking 线程池 + 块精识别 3 线程（不得阻塞 tokio worker）。
 - **条码扫描**：`rxing` 统一门面。**源码实际主扫引擎为 ZXING**（`QrCodeScanner.ENGINE=ZXING`）；复刻原版策略：二维格式按序逐格式独立 `decodeMultiple` + 整图未命中降级瓦片扫描（700/350 → 小图放大 2/3 倍 tile 400 step 100；大图 tile 400 step 100）+ 按文本去重；一维格式集合 12 种。结果结构 `{type, content, matrix, bbox}` 对齐。ZBar 兜底（主扫无二维码时 QR/SQCode）：先评估 `zbar` crate（原生 DLL 随包）恢复；不可行则作为 parity 项经签收。
 - **管线**（详见 7.3）：条码异步前置 + OCR 并行 → join（30s 超时）→ 待用扫码消费 → 模板两级漏斗（N-Gram 粗筛 0.5 → 标签块聚类 + 块精识别 → 精排）→ 二维码选择（模式 A 主规则 / 模式 B 规则共识 + sanitize/RAW）→ 规则提取（主正则捕获组 `$n/$name` + 二维码三形态 + `EscapeExpressionProcessor` 含 `@date:`）→ 供应商三级排序 → 物料反查 → 组装 `OcrResult` → 落库 → 事件（UI + WS）→ 历史恢复 `getLatestResult`。所有正则/字符串/日期语义经 `ol-core::javacompat`（PCRE2、Java 替换、ASCII 类、UTF-16 码元、java.time 模式）。
@@ -314,7 +314,7 @@ opti-label-slint/
 - **EscapeExpressionProcessor**：普通 `search=>replace` 行（Java `replaceAll` 语义，逐行串联）先执行，`@date:` 最后执行；显式 `source=>target` 对按行序先试（支持 `epoch`/`epoch_ms`/java.time 模式含 `w` 周格式与时间后缀拆分）→ 裸目标自动识别（28 条模式 + 位数分流）→ 全落空保留原值。
 - **供应商/物料/识别号**：三级稳定排序（identifier 包含 > featureRule 正则 find > priority 小优先，null 末位，过滤禁用）；物料反查码轨优先回退文字轨，候选供应商范围；识别号 `OCR-yyyyMMddHHmmss-xxxx`。
 - **监控/归档**：200ms 防抖 + 稳定快照；归档冲突 `_1.._999`；归档目录默认 `<watch>/ocred_images`，相对路径相对监控目录；跳过归档子树。
-- **引擎**：Paddle 三档位三件套 MNN 模型，3 实例池；OneOCR 两变体三件套，3 实例池；不可用回退链。
+- **引擎**：Paddle 三档位三件套 MNN 模型，3 实例池；OneOCR 两变体三件套，3 实例池；配置引擎不可用时阻断识别（不回退，提示在系统配置中切换引擎）。
 - **条码**：rxing 逐格式独立扫描 + 瓦片/放大策略 + 文本去重；matrix 判定；结果 `{type,content,matrix,bbox}`。
 - **识别日志**：识别号匹配模式 ALL/EXACT/CONTAINS/STARTS_WITH/MULTIPLE（`[,，]` 分割、忽略大小写）+ 状态；`markPrinted` 原子幂等。
 

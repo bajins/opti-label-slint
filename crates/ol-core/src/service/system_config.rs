@@ -12,11 +12,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use r2d2::{Pool, PooledConnection};
-use r2d2_sqlite::SqliteConnectionManager;
-
 use crate::db::DbError;
 use crate::db::repo_system_config::SystemConfigRepo;
+use crate::db::{DbConnection, DbPool};
 use crate::error::AppError;
 use crate::javacompat::str::{java_is_blank, java_trim};
 use crate::license_service::TrialStore;
@@ -76,7 +74,7 @@ const ONEOCR_NATIVE_FILES: [&str; 3] = ["oneocr.dll", "oneocr.onemodel", "onnxru
 /// 系统配置服务：连接池持久化 + 全量内存缓存 + OCR 池失效钩子。
 pub struct SystemConfigService {
     /// SQLCipher 连接池。
-    pool: Pool<SqliteConnectionManager>,
+    pool: DbPool,
     /// 配置键值缓存（仅承载非 NULL 值）。
     cache: RwLock<HashMap<String, String>>,
     /// OCR 引擎或生效档位变化后的失效钩子；`None` 表示无上游池需要失效。
@@ -87,7 +85,7 @@ impl SystemConfigService {
     /// 创建服务并尽力载入全量配置；数据库为空或读取失败时缓存为空。
     ///
     /// 形参 `pool`：已迁移的 SQLCipher 连接池。
-    pub fn new(pool: Pool<SqliteConnectionManager>) -> Self {
+    pub fn new(pool: DbPool) -> Self {
         Self::new_with_invalidator(pool, None)
     }
 
@@ -96,7 +94,7 @@ impl SystemConfigService {
     /// 形参 `pool`：已迁移的 SQLCipher 连接池；
     /// 形参 `invalidator`：OCR 引擎或生效档位变化时调用的钩子，`None` 表示不通知。
     pub fn new_with_invalidator(
-        pool: Pool<SqliteConnectionManager>,
+        pool: DbPool,
         invalidator: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         let cache = load_cache(&pool);
@@ -230,7 +228,7 @@ impl SystemConfigService {
         self.set_optional(WATCH_ARCHIVE_DIRECTORY_KEY, path)
     }
 
-    /// 读取 OCR 识别引擎类型；未配置或非法值回退默认 `OneOcr`。
+    /// 读取 OCR 识别引擎类型；未配置或非法值回退默认 `RustPaddleOcr`。
     pub fn get_ocr_engine_type(&self) -> OcrEngineType {
         OcrEngineType::from_key(self.get(OCR_ENGINE_TYPE_KEY).as_deref())
     }
@@ -378,7 +376,7 @@ impl SystemConfigService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))
@@ -429,7 +427,7 @@ impl TrialStore for SystemConfigService {
 /// 载入 `system_config` 全量键值；连接或查询失败时返回空缓存。
 ///
 /// 形参 `pool`：已迁移的 SQLCipher 连接池。
-fn load_cache(pool: &Pool<SqliteConnectionManager>) -> HashMap<String, String> {
+fn load_cache(pool: &DbPool) -> HashMap<String, String> {
     let Ok(conn) = pool.get() else {
         return HashMap::new();
     };
@@ -504,11 +502,11 @@ mod tests {
         assert!(!service.is_archive_enabled());
         assert_eq!(service.get_watch_directory(), None);
         assert_eq!(service.get_archive_directory(), None);
-        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::OneOcr);
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::SnippingTool);
+        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::RustPaddleOcr);
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Small);
         assert_eq!(
-            service.get_ocr_model_tier_for(OcrEngineType::RustPaddleOcr),
-            ModelTier::V6Small
+            service.get_ocr_model_tier_for(OcrEngineType::OneOcr),
+            ModelTier::SnippingTool
         );
         assert!(!service.get_qr_content_sanitize());
         assert!((service.get_fuzzy_threshold() - 0.6).abs() < f64::EPSILON);
@@ -543,7 +541,7 @@ mod tests {
         assert!((service.get_fuzzy_threshold() - 0.6).abs() < f64::EPSILON);
 
         service.set("ocr.engine.type", "bad").unwrap();
-        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::OneOcr);
+        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::RustPaddleOcr);
 
         service.set("watch.enabled", "TRUE").unwrap();
         assert!(service.is_watch_enabled());
@@ -741,36 +739,39 @@ mod tests {
         });
         let service = SystemConfigService::new_with_invalidator(pool.clone(), Some(invalidator));
 
-        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::OneOcr);
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::SnippingTool);
+        // 空库默认引擎为 PaddleOCR，生效档位 V6Small。
+        assert_eq!(service.get_ocr_engine_type(), OcrEngineType::RustPaddleOcr);
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Small);
 
-        service.set_ocr_engine_type(OcrEngineType::OneOcr).unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-        // 引擎切换：当前生效档位由 SnippingTool 变为 V6Small，触发一次失效。
         service
             .set_ocr_engine_type(OcrEngineType::RustPaddleOcr)
             .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Small);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        // Paddle 不支持 Photos，生效档位仍为 V6Small，不触发失效。
-        service.set_ocr_model_tier(ModelTier::Photos).unwrap();
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Small);
+        // 引擎切换：当前生效档位由 V6Small 变为 SnippingTool，触发一次失效。
+        service.set_ocr_engine_type(OcrEngineType::OneOcr).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::SnippingTool);
 
+        // OneOCR 不支持 V6Tiny，生效档位仍为 SnippingTool，不触发失效。
         service.set_ocr_model_tier(ModelTier::V6Tiny).unwrap();
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::SnippingTool);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        service.set_ocr_model_tier(ModelTier::Photos).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Tiny);
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::Photos);
 
         // 重复写入相同档位不触发失效。
-        service.set_ocr_model_tier(ModelTier::V6Tiny).unwrap();
+        service.set_ocr_model_tier(ModelTier::Photos).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // 切回 OneOcr：生效档位由 V6Tiny 变为 SnippingTool，触发失效。
-        service.set_ocr_engine_type(OcrEngineType::OneOcr).unwrap();
+        // 切回 PaddleOCR：生效档位由 Photos 变为 V6Small，触发失效。
+        service
+            .set_ocr_engine_type(OcrEngineType::RustPaddleOcr)
+            .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert_eq!(service.get_ocr_model_tier(), ModelTier::SnippingTool);
+        assert_eq!(service.get_ocr_model_tier(), ModelTier::V6Small);
 
         drop(service);
         drop(pool);

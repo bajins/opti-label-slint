@@ -19,15 +19,16 @@ pub mod repo_users;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chrono::Local;
-use r2d2::{CustomizeConnection, Pool};
-use r2d2_sqlite::SqliteConnectionManager;
+use r2d2::{ManageConnection, Pool, PooledConnection};
 use rusqlite::{Connection, ErrorCode};
 use thiserror::Error;
 
 use crate::error::{AppError, BusinessCode};
 use crate::paging::SortSpec;
+use crate::perf;
 
 pub use migrations::run_migrations;
 
@@ -36,7 +37,10 @@ const CONNECTION_PRAGMAS: &str =
     "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;";
 
 /// SQLCipher 连接池类型别名。
-pub type DbPool = Pool<SqliteConnectionManager>;
+pub type DbPool = Pool<SqlCipherManager>;
+
+/// 连接池借出的连接类型别名。
+pub type DbConnection = PooledConnection<SqlCipherManager>;
 
 /// 已校验的数据库名：兼容源项目既有库名（允许中文、点号与空格等），
 /// 但拒绝绝对/相对路径逃逸与 Windows 非法文件名字符。
@@ -125,55 +129,150 @@ impl From<DbError> for AppError {
     }
 }
 
-/// 连接初始化器：逐连接解锁 SQLCipher 并设置连接级 PRAGMA。
-pub struct SqliteCustomizer {
+/// SQLCipher 连接管理器：首个连接直接复用启动校验时已解锁的连接，其余连接按需创建并解锁。
+///
+/// 启动期一次数据库校验即可同时作为连接池的第一个连接，避免为校验、启用 WAL 与连接池
+/// 初始化重复执行 SQLCipher 密钥派生（每次约百毫秒级）；后续借出并发不足时再新建连接。
+pub struct SqlCipherManager {
+    /// 数据库文件路径。
+    db_path: PathBuf,
     /// SQLCipher 文件密钥（口令形式）。
-    pub key: String,
+    key: String,
+    /// 启动校验阶段已解锁并设置连接级 PRAGMA 的首个连接，供连接池首次建立时取用。
+    first: Mutex<Option<Connection>>,
 }
 
-impl fmt::Debug for SqliteCustomizer {
+impl fmt::Debug for SqlCipherManager {
     /// 调试输出固定脱敏密钥，避免日志泄露。
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("SqliteCustomizer")
+            .debug_struct("SqlCipherManager")
+            .field("db_path", &self.db_path)
             .field("key", &"<redacted>")
             .finish()
     }
 }
 
-impl SqliteCustomizer {
+impl SqlCipherManager {
+    /// 构造连接管理器。
+    ///
+    /// 形参 `db_path`：数据库文件路径；
+    /// 形参 `key`：SQLCipher 文件密钥；
+    /// 形参 `first`：已解锁的首个连接，可为 `None`。
+    fn new(db_path: &Path, key: &str, first: Option<Connection>) -> Self {
+        Self {
+            db_path: db_path.to_path_buf(),
+            key: key.to_owned(),
+            first: Mutex::new(first),
+        }
+    }
+
     /// 依次执行解锁与连接级 PRAGMA。
     ///
-    /// 形参 `conn`：新建的 SQLite 连接。
-    fn apply(&self, conn: &mut Connection) -> rusqlite::Result<()> {
-        apply_key(conn, &self.key)?;
+    /// 形参 `conn`：新建的 SQLite 连接；
+    /// 形参 `key`：SQLCipher 文件密钥。
+    fn configure(conn: &mut Connection, key: &str) -> rusqlite::Result<()> {
+        apply_key(conn, key)?;
         conn.execute_batch(CONNECTION_PRAGMAS)
     }
 }
 
-impl CustomizeConnection<Connection, rusqlite::Error> for SqliteCustomizer {
-    /// 连接从 `connect` 返回后立即初始化；失败时该连接被丢弃。
+impl ManageConnection for SqlCipherManager {
+    type Connection = Connection;
+    type Error = rusqlite::Error;
+
+    /// 优先交出启动校验时已解锁的连接；已被取用或后续扩容时新开连接并解锁。
+    fn connect(&self) -> Result<Connection, Self::Error> {
+        if let Some(conn) = self
+            .first
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            return Ok(conn);
+        }
+        let mut conn = Connection::open(&self.db_path)?;
+        Self::configure(&mut conn, &self.key)?;
+        Ok(conn)
+    }
+
+    /// 与 r2d2_sqlite 默认口径一致：借出前的健康检查不额外执行查询。
     ///
-    /// 形参 `conn`：新建的 SQLite 连接。
-    fn on_acquire(&self, conn: &mut Connection) -> Result<(), rusqlite::Error> {
-        self.apply(conn)
+    /// 形参 `_conn`：待检查连接。
+    fn is_valid(&self, _conn: &mut Connection) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// 本地文件连接不做快速断开探测。
+    ///
+    /// 形参 `_conn`：待检查连接。
+    fn has_broken(&self, _conn: &mut Connection) -> bool {
+        false
     }
 }
 
-/// 打开数据库连接池：先做一次解密校验，再启用 WAL 并创建连接池。
+/// 打开数据库连接池：单连接完成解密校验、启用 WAL 后直接作为池内首个连接。
 ///
 /// 形参 `db_path`：数据库文件路径；
 /// 形参 `key`：SQLCipher 文件密钥。
 pub fn open_pool(db_path: &Path, key: &str) -> Result<DbPool, DbError> {
-    validate_db_open(db_path, key)?;
-    enable_wal(db_path, key)?;
+    let _perf = perf::scope("db.open_pool");
+    let conn = open_validated_connection(db_path, key)?;
+    finish_pool(conn, db_path, key)
+}
+
+/// 启动期打开数据库连接池：密钥错误/损坏/无法打开时返回 `Ok(None)`，其余初始化失败照常报错。
+///
+/// 校验失败与 [`validate_db_open`] 失败同口径，调用方按「数据库未就绪」处理；校验通过后的
+/// WAL 启用与连接池构建失败仍返回错误。
+///
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+pub fn open_pool_if_valid(db_path: &Path, key: &str) -> Result<Option<DbPool>, DbError> {
+    let _perf = perf::scope("db.open_pool_if_valid");
+    let conn = match open_validated_connection(db_path, key) {
+        Ok(conn) => conn,
+        Err(_) => return Ok(None),
+    };
+    finish_pool(conn, db_path, key).map(Some)
+}
+
+/// 打开连接并校验密钥：应用密钥、读取 `sqlite_master` 并设置连接级 PRAGMA。
+///
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+fn open_validated_connection(db_path: &Path, key: &str) -> Result<Connection, DbError> {
+    let conn = Connection::open(db_path).map_err(classify_sqlite)?;
+    apply_key(&conn, key).map_err(classify_sqlite)?;
+    // 只要 sqlite_master 可读即证明密钥正确；查询结果本身无需使用。
+    let _: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+        .map_err(classify_sqlite)?;
+    conn.execute_batch(CONNECTION_PRAGMAS)
+        .map_err(classify_sqlite)?;
+    Ok(conn)
+}
+
+/// 在已校验连接上启用 WAL 并构建连接池，首个连接直接注入连接池。
+///
+/// 形参 `conn`：已解锁并完成连接级 PRAGMA 的连接；
+/// 形参 `db_path`：数据库文件路径；
+/// 形参 `key`：SQLCipher 文件密钥。
+fn finish_pool(conn: Connection, db_path: &Path, key: &str) -> Result<DbPool, DbError> {
+    let _perf_wal = perf::scope("db.open_pool.enable_wal");
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .map_err(classify_sqlite)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(DbError::Sqlite(format!(
+            "启用 WAL 日志模式失败：journal_mode={mode}"
+        )));
+    }
+    let _perf_build = perf::scope("db.open_pool.pool_build");
     Pool::builder()
         .max_size(8)
         .min_idle(Some(1))
-        .connection_customizer(Box::new(SqliteCustomizer {
-            key: key.to_owned(),
-        }))
-        .build(SqliteConnectionManager::file(db_path))
+        .build(SqlCipherManager::new(db_path, key, Some(conn)))
         .map_err(|error| DbError::Pool(error.to_string()))
 }
 
@@ -182,13 +281,8 @@ pub fn open_pool(db_path: &Path, key: &str) -> Result<DbPool, DbError> {
 /// 形参 `db_path`：数据库文件路径；
 /// 形参 `key`：SQLCipher 文件密钥。
 pub fn validate_db_open(db_path: &Path, key: &str) -> Result<(), DbError> {
-    let conn = Connection::open(db_path).map_err(classify_sqlite)?;
-    apply_key(&conn, key).map_err(classify_sqlite)?;
-    // 只要 sqlite_master 可读即证明密钥正确；查询结果本身无需使用。
-    let _: i64 = conn
-        .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
-        .map_err(classify_sqlite)?;
-    Ok(())
+    let _perf = perf::scope("db.validate_db_open");
+    open_validated_connection(db_path, key).map(|_| ())
 }
 
 /// 查询是否存在启用状态的管理员账户。
@@ -241,25 +335,6 @@ pub(crate) fn order_by_clause(
 /// 形参 `count`：占位符数量；调用方需保证非空场景下才调用。
 pub(crate) fn in_placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")
-}
-
-/// 在直连上启用 WAL 日志模式；WAL 会持久化到数据库文件，后续连接无需重复设置。
-///
-/// 形参 `db_path`：数据库文件路径；
-/// 形参 `key`：SQLCipher 文件密钥。
-fn enable_wal(db_path: &Path, key: &str) -> Result<(), DbError> {
-    let conn = Connection::open(db_path).map_err(classify_sqlite)?;
-    apply_key(&conn, key).map_err(classify_sqlite)?;
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
-        .map_err(classify_sqlite)?;
-    if mode.eq_ignore_ascii_case("wal") {
-        Ok(())
-    } else {
-        Err(DbError::Sqlite(format!(
-            "启用 WAL 日志模式失败：journal_mode={mode}"
-        )))
-    }
 }
 
 /// 执行 `PRAGMA key`。SQLCipher 只接受字面量参数，故对单引号做双写转义。
@@ -347,7 +422,8 @@ mod tests {
 
     use super::migrations::TEXT_LIMITS;
     use super::{
-        DbError, DbName, apply_key, has_enabled_admin, open_pool, run_migrations, validate_db_open,
+        DbError, DbName, apply_key, has_enabled_admin, open_pool, open_pool_if_valid,
+        run_migrations, validate_db_open,
     };
 
     /// 迁移种子与测试数据统一使用的审计时间。
@@ -481,6 +557,48 @@ mod tests {
             Err(DbError::WrongKeyOrCorrupt)
         );
 
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_hand_out_validated_connection_first_and_open_later_connections() {
+        let dir = temp_dir();
+        let path = dir.join("pool.db");
+        let pool = open_pool(&path, "pool-key").unwrap();
+        // 首个连接复用启动校验连接；并发借出第二个连接时必须能独立解锁并读取同一库。
+        let mut first = pool.get().unwrap();
+        let second = pool.get().unwrap();
+        run_migrations(&mut first).unwrap();
+        let count: i64 = second
+            .query_row("SELECT count(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(count >= 1);
+        drop(first);
+        drop(second);
+        drop(pool);
+
+        // 启动期开库：密钥错误按未就绪返回 None，正确密钥返回可用连接池。
+        assert!(
+            open_pool_if_valid(&path, "wrong-key")
+                .expect("错误密钥按未就绪处理")
+                .is_none()
+        );
+        let reopened = open_pool_if_valid(&path, "pool-key")
+            .expect("正确密钥应成功")
+            .expect("连接池应就绪");
+        let conn = reopened.get().unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(tables > 0);
+        drop(conn);
+        drop(reopened);
         remove_temp_dir(&dir);
     }
 

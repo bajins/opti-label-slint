@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ol_core::javacompat::str::java_trim;
+use ol_core::perf;
 
 use super::{PAGE_LOGIN, StartupController, developer, license, refresh_startup_countdown};
 use crate::native_window;
@@ -196,11 +197,16 @@ fn submit(controller: &Rc<StartupController>) {
         return;
     };
     controller.login_busy.set(true);
+    perf::mark("login_submitted");
     let request_token = controller.login_request.get();
     let LoginForm { username, password } = form;
     controller.spawn_task(
-        move || auth.authenticate(&username, &password),
+        move || {
+            let _perf = perf::scope("login.authenticate");
+            auth.authenticate(&username, &password)
+        },
         move |controller, result| {
+            let _perf = perf::scope("login.result_ui");
             let Some(window) = controller.window.upgrade() else {
                 return;
             };

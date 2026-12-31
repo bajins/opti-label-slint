@@ -8,11 +8,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
-
 use crate::db::repo_ocr_label_sup::OcrLabelSupRepo;
-use crate::db::{DbError, DbPool, classify_sqlite};
+use crate::db::{DbConnection, DbError, DbPool, classify_sqlite};
 use crate::error::{AppError, BusinessCode};
 use crate::excel::SupImportRow;
 use crate::javacompat::str::java_is_blank;
@@ -250,7 +247,7 @@ impl OcrLabelSupService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

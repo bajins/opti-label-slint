@@ -6,11 +6,9 @@
 //! 备注统一按 Java trim 语义归一，空串落库为 `None`。
 
 use bcrypt::{DEFAULT_COST, hash};
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
 
 use crate::db::repo_users::UserRepo;
-use crate::db::{DbError, DbPool};
+use crate::db::{DbConnection, DbError, DbPool};
 use crate::error::{AppError, BusinessCode};
 use crate::javacompat::str::java_is_blank;
 use crate::model::{Role, User, normalize_trimmed_text};
@@ -210,7 +208,7 @@ impl UserService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

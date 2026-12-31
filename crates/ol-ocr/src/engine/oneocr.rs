@@ -3,8 +3,8 @@
 //! 核心逻辑：原生文件优先取随应用分发的 `{data_dir}/oneocr/{变体}`；缺失时查询 Appx 真实安装
 //! 目录（`Get-AppxPackage *ScreenSketch*` / `*Microsoft.Windows.Photos*`，10 秒超时），最后枚举
 //! `C:\Program Files\WindowsApps` 兜底；WindowsApps 来源先复制到可写目录再加载，规避系统目录
-//! ACL 与文件占用。每个变体持有独立 3 实例引擎池，借用租约独占使用，失效时整池下线、借出实例
-//! 归还时销毁。
+//! ACL 与文件占用。每个变体持有独立的单实例惰性引擎池，借用租约独占使用，失效时整池下线、
+//! 借出实例归还时销毁。
 //! 设计意图：目录发现可被可用性检查直接复用；引擎构造经内部工厂注入，单测以替身覆盖池生命周期，
 //! 真实原生文件仅由忽略测试验证。
 
@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use image::{DynamicImage, Rgba, RgbaImage};
+use image::{DynamicImage, RgbaImage};
 use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::ModelTier;
@@ -29,8 +29,11 @@ use super::OcrEngineBackend;
 
 /// 识别必需的三个原生文件，缺一不可。
 const REQUIRED_FILES: [&str; 3] = ["oneocr.dll", "oneocr.onemodel", "onnxruntime.dll"];
-/// 固定引擎池大小：覆盖标签块并行重识别。
-const POOL_SIZE: usize = 3;
+/// 引擎池容量：单实例串行借用，首次借用或预热时才创建原生引擎。
+///
+/// 单张图片的主识别只借用 1 个引擎；块精识别的 3 路并行在实测中与串行耗时接近，
+/// 容量 1 可在不损失用户感知速度的前提下省下两份引擎常驻内存并缩短登录后预热。
+const POOL_SIZE: usize = 1;
 /// 单次识别最大行数，与参考实现一致。
 const MAX_RECOGNITION_LINE_COUNT: i32 = 1000;
 /// Windows 应用包安装根目录（仅作 Get-AppxPackage 的兜底）。
@@ -345,11 +348,6 @@ fn join_reader(reader: Option<std::thread::JoinHandle<Vec<String>>>) -> Vec<Stri
         .unwrap_or_default()
 }
 
-/// 预热用空白图像：64×64 纯白 RGBA。
-fn warmup_image() -> DynamicImage {
-    DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([255, 255, 255, 255])))
-}
-
 /// 转为 RGBA8 并把 alpha 统一置为不透明（源实现会丢弃完全透明像素）。
 ///
 /// 形参 `image`：已解码图像。
@@ -503,15 +501,21 @@ fn create_engine(native_dir: &Path) -> Result<Arc<dyn OneOcrHandle>, AppError> {
 }
 
 /// 池借用失败原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum AcquireError {
     /// 池已随失效或配置切换下线。
     Retired,
+    /// 引擎构建失败（原生目录、模型或原生库加载失败）。
+    Build(AppError),
 }
 
-/// 固定大小 OneOCR 引擎池，支持整池下线。
+/// 惰性 OneOCR 引擎池：容量 1，首次借用时才构造引擎，支持整池下线。
 struct EnginePool {
-    /// 空闲引擎与下线标志。
+    /// OneOCR 原生目录（仅工厂使用）。
+    native_dir: PathBuf,
+    /// 引擎构造工厂。
+    factory: Arc<EngineFactory>,
+    /// 空闲引擎、构建中标记与下线标志。
     state: Mutex<PoolState>,
     /// 空闲引擎归还/池下线时唤醒等待者。
     available: Condvar,
@@ -519,43 +523,75 @@ struct EnginePool {
 
 /// 引擎池可变状态。
 struct PoolState {
-    /// 空闲引擎槽位。
-    idle: Vec<Arc<dyn OneOcrHandle>>,
+    /// 空闲引擎槽位；容量为 1，`None` 表示引擎尚未创建或正被借出。
+    engine: Option<Arc<dyn OneOcrHandle>>,
+    /// 是否已成功创建过引擎：为 true 且 `engine` 为空表示引擎正被借出，必须等待归还，
+    /// 不能再次构造；为 false 才允许在锁外构造首个引擎。
+    created: bool,
+    /// 是否已有线程在锁外构造引擎，避免并发重复加载模型。
+    creating: bool,
     /// 是否已下线：true 后拒绝新借用，归还的实例立即销毁。
     retired: bool,
 }
 
 impl EnginePool {
-    /// 按原生目录创建固定大小的引擎池；任一引擎构造失败时已建引擎随局部变量释放。
+    /// 创建空的惰性引擎池；此时不加载原生文件与模型。
     ///
     /// 形参 `native_dir`：OneOCR 原生目录（仅工厂使用）；
     /// 形参 `factory`：引擎构造工厂。
-    fn create(native_dir: &Path, factory: &EngineFactory) -> Result<Arc<Self>, AppError> {
-        let mut idle = Vec::with_capacity(POOL_SIZE);
-        for _ in 0..POOL_SIZE {
-            idle.push(factory(native_dir)?);
-        }
-        Ok(Arc::new(Self {
+    fn new(native_dir: &Path, factory: Arc<EngineFactory>) -> Arc<Self> {
+        Arc::new(Self {
+            native_dir: native_dir.to_path_buf(),
+            factory,
             state: Mutex::new(PoolState {
-                idle,
+                engine: None,
+                created: false,
+                creating: false,
                 retired: false,
             }),
             available: Condvar::new(),
-        }))
+        })
     }
 
-    /// 借用一个空闲引擎；池已下线时返回 [`AcquireError::Retired`]。
+    /// 借用一个引擎；容量为 1，池内引擎被占用时等待归还，必要时在锁外构造引擎。
     fn acquire(self: &Arc<Self>) -> Result<EngineLease, AcquireError> {
         let mut state = lock_unpoisoned(&self.state);
         loop {
             if state.retired {
                 return Err(AcquireError::Retired);
             }
-            if let Some(engine) = state.idle.pop() {
+            if let Some(engine) = state.engine.take() {
                 return Ok(EngineLease {
                     pool: Arc::clone(self),
                     engine,
                 });
+            }
+            if !state.created && !state.creating {
+                state.creating = true;
+                drop(state);
+                // 引擎构造可能耗时数百毫秒：在锁外执行，避免阻塞其他线程感知下线。
+                let built = (self.factory)(&self.native_dir);
+                let mut state = lock_unpoisoned(&self.state);
+                state.creating = false;
+                match built {
+                    Ok(engine) => {
+                        if state.retired {
+                            drop(state);
+                            return Err(AcquireError::Retired);
+                        }
+                        // 首个引擎已创建：此后 `engine == None` 只表示正被借出，并发借用
+                        // 必须等待归还，不能重复加载模型。
+                        state.created = true;
+                        return Ok(EngineLease {
+                            pool: Arc::clone(self),
+                            engine,
+                        });
+                    }
+                    Err(error) => {
+                        self.available.notify_all();
+                        return Err(AcquireError::Build(error));
+                    }
+                }
             }
             // 限时等待而非永久阻塞：池下线时即使错过唤醒也能在下一轮感知。
             let (next, _) = self
@@ -575,21 +611,21 @@ impl EnginePool {
             drop(state);
             return;
         }
-        state.idle.push(engine);
+        state.engine = Some(engine);
         drop(state);
         self.available.notify_one();
     }
 
     /// 下线整池：空闲实例立即销毁，借出实例在归还时销毁。
     fn retire(&self) {
-        let idle = {
+        let engine = {
             let mut state = lock_unpoisoned(&self.state);
             state.retired = true;
-            std::mem::take(&mut state.idle)
+            state.engine.take()
         };
         self.available.notify_all();
         // 引擎析构可能耗时，放到锁外执行，避免阻塞等待者感知下线。
-        drop(idle);
+        drop(engine);
     }
 }
 
@@ -687,7 +723,7 @@ impl OneOcrPool {
                 "未找到 {dir_name} 的 OneOCR 原生文件，需要 oneocr.dll、oneocr.onemodel、onnxruntime.dll"
             ))
         })?;
-        let created = EnginePool::create(&native_dir, self.factory.as_ref())?;
+        let created = EnginePool::new(&native_dir, Arc::clone(&self.factory));
         let mut pools = lock_unpoisoned(&self.pools);
         if let Some(existing) = pools.get(dir_name) {
             let existing = Arc::clone(existing);
@@ -706,20 +742,22 @@ impl OneOcrPool {
         match self.pool_for(tier)?.acquire() {
             Ok(lease) => Ok(lease),
             Err(AcquireError::Retired) => {
-                self.pool_for(tier)?
-                    .acquire()
-                    .map_err(|AcquireError::Retired| {
+                self.pool_for(tier)?.acquire().map_err(|error| match error {
+                    AcquireError::Retired => {
                         AppError::internal("OneOCR 引擎池反复下线，本次识别失败")
-                    })
+                    }
+                    AcquireError::Build(error) => error,
+                })
             }
+            Err(AcquireError::Build(error)) => Err(error),
         }
     }
 
-    /// 预热指定档位的引擎池：构建池实例后用一个 64×64 白色图跑通识别管线。
+    /// 预热指定档位的引擎池：创建唯一引擎实例（不额外执行识别，白图识别由管线统一执行）。
     ///
     /// 形参 `tier`：OneOCR 档位。
     pub fn warm_up(&self, tier: ModelTier) -> Result<(), AppError> {
-        self.acquire(tier)?.recognize(&warmup_image()).map(|_| ())
+        self.acquire(tier).map(|_| ())
     }
 
     /// 读盘解码后识别，`image::open` 支持中文路径。
@@ -1084,13 +1122,14 @@ mod tests {
 
         pool.warm_up(ModelTier::SnippingTool)
             .expect("构建 SnippingTool 池");
-        assert_eq!(created.load(Ordering::SeqCst), 3);
+        // 惰性容量 1：预热只创建唯一引擎实例。
+        assert_eq!(created.load(Ordering::SeqCst), 1);
         // 同档位复用，不重建。
         pool.warm_up(ModelTier::SnippingTool)
             .expect("复用 SnippingTool 池");
-        assert_eq!(created.load(Ordering::SeqCst), 3);
+        assert_eq!(created.load(Ordering::SeqCst), 1);
 
-        // 连续借用多次：租约归还后引擎可再次借出。
+        // 连续借用多次：租约归还后同一引擎可再次借出。
         let image = DynamicImage::new_rgba8(4, 4);
         for _ in 0..6 {
             let blocks = pool
@@ -1098,41 +1137,107 @@ mod tests {
                 .expect("替身识别");
             assert!(blocks.is_empty());
         }
+        assert_eq!(created.load(Ordering::SeqCst), 1);
         assert!(pool.is_available(ModelTier::SnippingTool));
         assert!(!pool.is_available(ModelTier::V6Small));
 
         pool.invalidate();
-        assert_eq!(dropped.load(Ordering::SeqCst), 3);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
         pool.warm_up(ModelTier::SnippingTool).expect("失效后重建");
-        assert_eq!(created.load(Ordering::SeqCst), 6);
+        assert_eq!(created.load(Ordering::SeqCst), 2);
 
         // 不同变体各自建池，互不复用。
         pool.warm_up(ModelTier::Photos).expect("构建 Photos 池");
-        assert_eq!(created.load(Ordering::SeqCst), 9);
+        assert_eq!(created.load(Ordering::SeqCst), 3);
 
-        // 借出中的实例在池下线后归还时销毁。
-        let direct = EnginePool::create(
+        // 惰性建池：构造池时不加载引擎，首次借用才创建；借出中的实例在池下线后归还时销毁。
+        let direct = EnginePool::new(
             &data_dir.join("oneocr").join("SnippingTool"),
-            factory.as_ref(),
-        )
-        .expect("直接建池");
-        assert_eq!(created.load(Ordering::SeqCst), 12);
+            Arc::clone(&factory),
+        );
+        assert_eq!(created.load(Ordering::SeqCst), 3);
         let first = direct.acquire().expect("借用 1");
-        let second = direct.acquire().expect("借用 2");
-        let third = direct.acquire().expect("借用 3");
+        assert_eq!(created.load(Ordering::SeqCst), 4);
         drop(first);
-        drop(second);
+        let second = direct.acquire().expect("归还后可再借同一实例");
+        assert_eq!(created.load(Ordering::SeqCst), 4);
         direct.retire();
-        // 空闲的两个实例已销毁，借出的第三个归还时销毁。
-        assert_eq!(dropped.load(Ordering::SeqCst), 5);
+        // 引擎已借出：归还时销毁。
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
         assert!(matches!(direct.acquire(), Err(AcquireError::Retired)));
-        drop(third);
-        assert_eq!(dropped.load(Ordering::SeqCst), 6);
+        drop(second);
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
 
         pool.invalidate();
-        assert_eq!(dropped.load(Ordering::SeqCst), 12);
+        assert_eq!(dropped.load(Ordering::SeqCst), 4);
 
         std::fs::remove_dir_all(&data_dir).expect("清理临时目录");
+    }
+
+    #[test]
+    fn should_share_single_lazy_engine_between_concurrent_borrowers() {
+        let factory = {
+            let created = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&created);
+            let factory: Arc<EngineFactory> = Arc::new(move |_native_dir: &Path| {
+                // 模拟原生引擎加载耗时，让并发借用真正排队等待构建完成。
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(FakeHandle {
+                    blocks: Vec::new(),
+                    dropped: Arc::new(AtomicUsize::new(0)),
+                }) as Arc<dyn OneOcrHandle>)
+            });
+            (factory, created)
+        };
+        let (factory, created) = factory;
+        let pool = EnginePool::new(
+            &temp_dir("concurrent").join("oneocr").join("SnippingTool"),
+            factory,
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let lease = pool.acquire().expect("借用应成功");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    drop(lease);
+                });
+            }
+        });
+        // 3 个并发借用者共享同一个惰性创建的引擎，不会重复加载模型。
+        assert_eq!(created.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn should_wait_for_leased_lazy_engine_instead_of_building_another() {
+        let (factory, created, _dropped) = fake_factory();
+        let pool = EnginePool::new(
+            &temp_dir("leased").join("oneocr").join("SnippingTool"),
+            factory,
+        );
+        let first = pool.acquire().expect("首次借用应创建引擎");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let waiting_pool = Arc::clone(&pool);
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).expect("发送开始信号");
+            drop(waiting_pool.acquire().expect("等待归还后借用"));
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("等待线程应及时启动");
+        // 引擎被借出期间并发借用必须排队：旧实现会立即构造第二个引擎。
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            created.load(Ordering::SeqCst),
+            1,
+            "引擎借出期间不得重复加载模型"
+        );
+
+        drop(first);
+        waiter.join().expect("等待线程结束");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
     }
 
     #[test]

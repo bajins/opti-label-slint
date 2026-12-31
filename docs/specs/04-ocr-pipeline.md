@@ -12,10 +12,12 @@
 > - **REST/WS 失败推送**：WS 订阅失败事件使用 `ApiResult.fail_with_data(OcrFailed=50003, errorMessage, OcrMessage)`，`data` 仍携带识别号/错误信息；HTTP `/api/ocr/recognize` 的普通识别失败仍返回 200 + `ApiResult.ok(OcrMessage)`（`errorMessage` 承载原因）。
 > - **内部异常契约（2026-12-25）**：模板匹配入口的模板池读取（`find_enabled`）异常经 REST 返回 HTTP 500 + `code 50000` + 通用文案「服务器内部错误」，响应不泄露内部详情；异常仍先按原逻辑发布失败事件并尽力落 FAILED 日志（失败事件/FAILED 日志可携带内部错误文案）。物料反查（`resolve_mtrl_matches`）异常在管线内告警并按空结果继续，不上浮为内部异常。引擎识别失败、条码等待、落库失败、信号量中断等普通识别失败仍返回 HTTP 200；手工扫码入口（`recognizeQrcode` 对应的 UI 内部路径）仍把模板池读取异常折算为失败结果，未改返回类型。见 P-48。
 > - **OneOCR Appx 负缓存（2026-12-25）**：`findNativeDir` 的 Appx 查询结果（含空结果）缓存到进程结束（对齐源 `computeIfAbsent`）；未安装时不会每次识别重跑 PowerShell（首次最长 10s），运行期安装 OneOCR 后需重启应用才能探测到；WindowsApps 枚举兜底不缓存。见 P-46。
+> - **默认引擎（2026-12-31，用户决策）**：`ocr.engine.type` 缺省或非法值回退 `RUSTPADDLEOCR`（源默认 ONEOCR；差异登记 parity P-332）；`ocr.model.tier` 缺省仍为 `V6_SMALL`。系统配置页切换到 OneOCR 引擎或 OneOCR 档位时先探测原生文件，可用才允许选择。
 > - **配置端口 Appx 感知**：P2 管线 `SystemConfigPort::one_ocr_available` 与系统配置页卡片 2 使用 `ol_ocr::engine::oneocr::is_available`（自带 Appx 查询与逐变体目录复制）；`SystemConfigService::is_ocr_engine_available` 保持 P1 只读语义（见 P-23/P-46）。
 > - **归档移动语义**：同卷 `fs::rename`；跨卷复制后删除；目标已存在拒绝覆盖；Windows 路径比较大小写敏感（见 P-45）。
 > - **识别日志排序**：P2 分页表仅 `printed_at` 可排序，源状态与审计列可排序（见 P-42，02 规格 B3）。
 > - **测试门控**：纯算法用录制 blocks/barcodes fixture；真实 Paddle/OneOCR 测试 `#[ignore]` + env（`OL_PADDLE_MODEL_DIR`/`OL_ONEOCR_DIR`/`OL_OCR_TEST_IMAGE`），默认 CI 跳过，显式配置但资源缺失直接失败（见 P-52）。
+> - **性能优化（2026-12-31）**：为降低用户感知耗时，引擎池改为容量 1 惰性创建并移除条码预热（白图识别保留一次）；条码扫描对齐源 Java 语义实现 5 个矩阵格式并行、共享预计算黑矩阵与零拷贝瓦片/灰度视图；启动期 SQLCipher 校验、WAL 与连接池复用单连接；两种引擎均复用管线解码的共享原图（工作台同样单次解码）。差异见 P-327～P-332。
 > - **路径边界**：归档/子路径判断统一 `absolute` + 词法 `normalize` 后比较；已覆盖相对/绝对/`..`、归档目录等于或为监控根祖先等场景；Windows 大小写与符号链接差异登记 P-44/P-45。
 > - **引擎测试**：纯算法用录制的 blocks/barcodes fixtures；真实模型/OneOCR 测试 env-gate 或 `#[ignore]`，本机无模型/无 Appx 时 skip。
 
@@ -30,8 +32,8 @@
 - `warmUpAsync()`：CAS 仅一次，守护线程 `ocr-warmup` MIN_PRIORITY；`OcrWarmup.warmUp(engine,tier)`：池预热 + 64×64 白图识别 + 1400×800 画布贴 300×300 `"WARMUP"` QR 调 `QrCodeScanner.scanMatrix(canvas,null)`。
 
 **doRecognize**
-1. `effective = effectiveEngine()`：配置 null 或 RUSTPADDLEOCR → `(RUSTPADDLEOCR, getOcrModelTier())`；否则 `tier=getOcrModelTier(configured)`，`isOcrEngineAvailable` 为真则用配置引擎，否则 warn 回退 `(RUSTPADDLEOCR, V6_SMALL)`。
-2. `sharedImage`：仅 `effective.engine==ONEOCR` 时 `ImageIO.read` 静默解码（失败 null），供条码与 OneOCR 复用；Paddle 不预解码。
+1. `effective = effectiveEngine()`：配置 null 或 RUSTPADDLEOCR → `(RUSTPADDLEOCR, getOcrModelTier())`；否则 `tier=getOcrModelTier(configured)`，`isOcrEngineAvailable` 为真则用配置引擎，否则抛 `OCR 引擎 {display}（{tier}）不可用，请在系统配置中切换引擎` 阻断识别（不回退 PaddleOCR）；`doRecognize` 捕获后直接 `publishFailure`（落 FAILED 日志并发布失败事件），不进入条码/OCR/匹配/成功落库流程。
+2. `sharedImage`：源仅 `effective.engine==ONEOCR` 时 `ImageIO.read` 静默解码（失败 null），供条码与 OneOCR 复用；Paddle 不预解码。Rust 两种引擎均复用管线预解码的共享原图（解码失败回退文件入口），见性能优化说明。
 3. **条码异步前置**：提交 `barcodeExecutor`：`sourceImage = sharedImage!=null?sharedImage:readImageQuietly(path)`；`detectBarcodes(path, sourceImage)` → `QrCodeScanner.scanMatrix(image,file)`，异常全吞返回空列表。
 4. **OCR 主线程**：`recognizeImageBlocks(path,effective,sharedImage)`：Paddle → `RustPaddleOcr.recognizeFile(path,tier)`，过滤 null/blank text → `OcrTextBlock(text,x,y,width,height,confidence)`；OneOCR → `OneOcrEngine.recognizeImage(shared, variant)` 或 `recognizeFile`，过滤空行，`axisAlignedBounds()` 四舍五入，confidence=词置信度均值，无词为 0。`ocrText = blocks.text join "\n"`。
 5. **OCR 失败路径**：catch(Exception) → log.error → `joinBarcodeQuietly(future)`（先 join）→ `publishFailure(path,"",e.getMessage(),ocrNo)`；条码结果丢弃。
@@ -219,7 +221,7 @@
 
 ## 11. OCR 引擎
 
-- **OcrEngineType**：`RUSTPADDLEOCR("PaddleOCR", [V6_TINY,V6_SMALL,V6_MEDIUM], default V6_SMALL)`；`ONEOCR("OneOCR", [SNIPPINGTOOL,PHOTOS], default SNIPPINGTOOL)`；DEFAULT = ONEOCR。fromKey：null/blank/非法 → DEFAULT；trim+upper。ModelTier.fromKey：null/blank/非法 → DEFAULT=V6_SMALL。
+- **OcrEngineType**：`RUSTPADDLEOCR("PaddleOCR", [V6_TINY,V6_SMALL,V6_MEDIUM], default V6_SMALL)`；`ONEOCR("OneOCR", [SNIPPINGTOOL,PHOTOS], default SNIPPINGTOOL)`；DEFAULT = RUSTPADDLEOCR（2026-12-31 用户决策，见审核修订）。fromKey：null/blank/非法 → DEFAULT；trim+upper。ModelTier.fromKey：null/blank/非法 → DEFAULT=V6_SMALL。
 - **可用性**：Paddle → supportedTiers.contains(tier)；OneOCR → OneOcrEngine.findNativeDir(variant).isPresent()；V6_* 对 OneOCR 恒 false。
 - **档位解析**：读 `ocr.model.tier` → fromKey → 不在目标引擎支持集则回退引擎 defaultTier。
 - **配置切换**：setOcrEngineType/setOcrModelTier 生效值变化时销毁两个引擎池。

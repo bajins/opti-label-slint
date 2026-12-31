@@ -51,6 +51,7 @@ pub fn render_plan_with_background(
     dpi: f32,
     background: [u8; 4],
 ) -> Result<Vec<RgbaImage>, AppError> {
+    let _perf = ol_core::perf::scope("print.raster");
     let dpi = if dpi.is_finite() && dpi > 0.0 {
         dpi
     } else {

@@ -261,6 +261,7 @@ pub(crate) const TEXT_LIMITS: &[(&str, &str, usize)] = &[
 /// 版本推进按已应用的最大版本分段执行，每个版本独立记录；种子字段每次启动
 /// 都会幂等补齐，不覆盖已有字段的名称与启用状态。
 pub fn run_migrations(conn: &mut Connection) -> Result<(), DbError> {
+    let _perf = crate::perf::scope("db.migrate");
     conn.execute_batch(CREATE_MIGRATIONS_TABLE)
         .map_err(classify_sqlite)?;
     let applied: i64 = conn

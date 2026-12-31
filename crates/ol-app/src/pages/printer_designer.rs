@@ -27,6 +27,7 @@ use chrono::Local;
 use ol_core::error::AppError;
 use ol_core::javacompat::str::java_is_blank;
 use ol_core::model::PrinterTpl;
+use ol_core::perf;
 use ol_core::print::context::PdfPrintContext;
 use ol_core::print::data::PrintData;
 use ol_core::print::model::{PanelDataset, PrintAttribute, PrintModel, PrintPanel};
@@ -3459,6 +3460,7 @@ impl DesignerController {
         };
         host.spawn_task(
             move || -> Result<PrintPreviewOutcome, AppError> {
+                let _perf = perf::scope("designer.print_preview_job");
                 let fonts =
                     match fonts {
                         Some(fonts) => fonts,
@@ -4362,6 +4364,7 @@ impl DesignerController {
         };
         host.spawn_task(
             move || -> Result<SharedPixelBuffer<Rgba8Pixel>, AppError> {
+                let _perf = perf::scope("designer.canvas_render_job");
                 let fonts =
                     match fonts {
                         Some(fonts) => fonts,

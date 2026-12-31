@@ -127,11 +127,11 @@ impl OcrEngineRouter for FakeRouter {
     /// 返回固定 PaddleOCR V6_SMALL 生效档位。
     ///
     /// 形参 `_config`：配置端口（桩不使用）。
-    fn effective(&self, _config: &dyn OcrConfigPort) -> EngineSelection {
-        EngineSelection {
+    fn effective(&self, _config: &dyn OcrConfigPort) -> Result<EngineSelection, AppError> {
+        Ok(EngineSelection {
             engine: OcrEngineType::RustPaddleOcr,
             tier: ModelTier::V6Small,
-        }
+        })
     }
 
     /// 返回固定文本行或注入的失败。
@@ -149,7 +149,7 @@ impl OcrEngineRouter for FakeRouter {
         }
     }
 
-    /// 内存图像识别固定返回空行，使块精识别回退首遍块文本。
+    /// 内存图像识别返回固定文本行或注入的失败（管线对两种引擎都优先走共享原图入口）。
     ///
     /// 形参 `_selection`：生效引擎与档位；
     /// 形参 `_image`：已解码图像。
@@ -160,7 +160,7 @@ impl OcrEngineRouter for FakeRouter {
     ) -> Result<Vec<OcrTextBlock>, AppError> {
         match self.failure.lock().unwrap().as_deref() {
             Some(message) => Err(AppError::internal(message.to_owned())),
-            None => Ok(Vec::new()),
+            None => Ok(self.blocks.clone()),
         }
     }
 

@@ -2,17 +2,20 @@
 //!
 //! 启动早期数据库尚未就绪，授权校验器通过 [`LazyTrialStore`] 以「服务就绪前尽力而为、
 //! 就绪后共享同一实例」的方式访问 `system_config`；数据库初始化完成或启动判定确认
-//! 数据库可用后，由 [`ensure_services`] 一次性填充连接池、系统配置与认证服务。
+//! 数据库可用后，由 [`ensure_services_with_pool`] 一次性填充连接池、系统配置与认证服务。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 
 use ol_core::config::Config;
-use ol_core::db::{DbName, DbPool, has_enabled_admin, open_pool, run_migrations, validate_db_open};
+use ol_core::db::{
+    DbName, DbPool, has_enabled_admin, open_pool, open_pool_if_valid, run_migrations,
+};
 use ol_core::dbpass::{DbPassConfig, DbPassStore};
 use ol_core::error::AppError;
 use ol_core::license_service::{LicenseValidator, SystemClock, TrialStore};
 use ol_core::model::SYSTEM_ACTOR;
+use ol_core::perf;
 use ol_core::service::auth::AuthService;
 use ol_core::service::database_query::DatabaseQueryService;
 use ol_core::service::ocr_label_field::OcrLabelFieldService;
@@ -291,25 +294,60 @@ pub fn database_path(context: &AppContext) -> Option<PathBuf> {
     Some(name.db_path(&context.data_dir))
 }
 
-/// 判断数据库是否就绪：`.dbpass` 可读、数据库文件存在且能被文件密码打开。
+/// 启动期已打开的数据库：复用同一连接池完成管理员判定与服务装配，避免重复密钥派生。
+pub struct StartupDatabase {
+    /// 已启用 WAL 并完成迁移的连接池。
+    pub pool: DbPool,
+    /// 是否存在启用状态的管理员账户。
+    pub has_admin: bool,
+    /// `.dbpass` 指向的数据库名。
+    pub db_name: String,
+}
+
+/// 启动期打开数据库并读取启用管理员状态。
+///
+/// 返回 `Ok(None)` 表示数据库未就绪（`.dbpass` 缺失或无法解密、库名非法、文件不存在，
+/// 或密钥错误、文件损坏），由调用方路由到数据库配置页；校验通过后的 WAL 启用、迁移或
+/// 管理员查询失败仍返回错误。
 ///
 /// 形参 `context`：应用运行期上下文。
-pub fn database_ready(context: &AppContext) -> bool {
+pub fn open_startup_database(context: &AppContext) -> Result<Option<StartupDatabase>, AppError> {
+    let _perf = perf::scope("db.open_startup");
     let Some(config) = db_pass_config(context) else {
-        return false;
+        return Ok(None);
     };
     let Ok(name) = DbName::parse(&config.db_name) else {
-        return false;
+        return Ok(None);
     };
     let path = name.db_path(&context.data_dir);
-    // 先确认文件存在，避免 `validate_db_open` 对缺失路径按空库创建。
-    path.is_file() && validate_db_open(&path, &config.file_password).is_ok()
+    // 先确认文件存在，避免 `open_pool_if_valid` 对缺失路径按空库创建。
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let Some(pool) = open_pool_if_valid(&path, &config.file_password).map_err(AppError::from)?
+    else {
+        return Ok(None);
+    };
+    {
+        let _perf = perf::scope("db.open_startup.migrate");
+        let mut conn = pool
+            .get()
+            .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
+        run_migrations(&mut conn).map_err(AppError::from)?;
+    }
+    let has_admin = has_enabled_admin_in_pool(&pool)?;
+    Ok(Some(StartupDatabase {
+        pool,
+        has_admin,
+        db_name: config.db_name,
+    }))
 }
 
 /// 查询连接池中是否存在启用状态的管理员账户。
 ///
-/// 形参 `pool`：已迁移的 SQLCipher 连接池；调用方需先通过 [`ensure_services`] 取得连接池。
+/// 形参 `pool`：已迁移的 SQLCipher 连接池；调用方需先通过 [`ensure_services_with_pool`] 取得连接池。
 pub fn has_enabled_admin_in_pool(pool: &DbPool) -> Result<bool, AppError> {
+    let _perf = perf::scope("db.admin_query");
     let conn = pool
         .get()
         .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
@@ -324,14 +362,20 @@ pub fn has_enabled_admin_in_pool(pool: &DbPool) -> Result<bool, AppError> {
 ///
 /// 形参 `data_dir`：应用数据目录；
 /// 形参 `config`：已解密的 `.dbpass` 配置，数据库名与文件密码决定目标库。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "保留管理员判定辅助入口，供测试与诊断复用")
+)]
 pub fn has_enabled_admin_in_configured_db(
     data_dir: &Path,
     config: &DbPassConfig,
 ) -> Result<bool, AppError> {
+    let _perf = perf::scope("db.admin_check");
     let name = DbName::parse(&config.db_name)?;
     let path = name.db_path(data_dir);
     let pool = open_pool(&path, &config.file_password)?;
     {
+        let _perf = perf::scope("db.admin_check.migrate");
         let mut conn = pool
             .get()
             .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
@@ -359,7 +403,15 @@ pub fn has_enabled_admin_in_configured_db(
 ///
 /// 早退检查不是原子操作：并发调用会各自装配并启动 HTTP 服务，启动路径因此由界面层
 /// `StartupGate` 串行化，本函数不承担并发去重。
-pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
+/// 以可选预打开连接池装配服务；`preopened` 非空时直接复用，避免启动期重复开库派生密钥。
+///
+/// 形参 `context`：应用运行期上下文；
+/// 形参 `preopened`：调用方已打开并校验过的连接池，`None` 表示由本函数自行打开。
+pub fn ensure_services_with_pool(
+    context: &AppContext,
+    preopened: Option<DbPool>,
+) -> Result<(), AppError> {
+    let _perf = perf::scope("services.ensure");
     if context.auth.get().is_some()
         && context.config_services.get().is_some()
         && context.ocr_services.get().is_some()
@@ -367,13 +419,18 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     {
         return Ok(());
     }
-    let config = db_pass_config(context)
-        .ok_or_else(|| AppError::internal("数据库配置缺失或无法解密，无法初始化服务"))?;
-    let name = DbName::parse(&config.db_name)?;
-    let path = name.db_path(&context.data_dir);
-
-    let pool = open_pool(&path, &config.file_password)?;
+    let pool = match preopened {
+        Some(pool) => pool,
+        None => {
+            let config = db_pass_config(context)
+                .ok_or_else(|| AppError::internal("数据库配置缺失或无法解密，无法初始化服务"))?;
+            let name = DbName::parse(&config.db_name)?;
+            let path = name.db_path(&context.data_dir);
+            open_pool(&path, &config.file_password)?
+        }
+    };
     {
+        let _perf = perf::scope("services.open_db_migrate");
         let mut conn = pool
             .get()
             .map_err(|error| AppError::from(ol_core::db::DbError::Pool(error.to_string())))?;
@@ -411,17 +468,23 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
         printer_tpl: Arc::new(PrinterTplService::new(pool.clone())),
     });
     // OCR 服务可能包含未来可失败步骤：先装配再写入配置服务，失败时保持认证未就绪以便重试。
-    let ocr = build_ocr_services(
-        context,
-        &services,
-        Arc::clone(&system_config),
-        pool.clone(),
-        paddle,
-        oneocr,
-        Arc::clone(&context.tasks),
-    )?;
+    let ocr = {
+        let _perf = perf::scope("services.build_ocr");
+        build_ocr_services(
+            context,
+            &services,
+            Arc::clone(&system_config),
+            pool.clone(),
+            paddle,
+            oneocr,
+            Arc::clone(&context.tasks),
+        )?
+    };
     // 打印服务同样先装配：Provider 冲突等内部配置错误时保持认证未就绪以便重试。
-    let print = PrintServices::build(context, &pool, &context.config.print)?;
+    let print = {
+        let _perf = perf::scope("services.build_print");
+        PrintServices::build(context, &pool, &context.config.print)?
+    };
     let _ = context.config_services.set(services);
     let _ = context.ocr_services.set(Arc::clone(&ocr));
     let _ = context.print_services.set(Arc::clone(&print));
@@ -430,6 +493,7 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
     // 发现服务：配置非法时降级为未启用（源 Spring 校验失败会终止上下文，差异见 parity）；
     // 启用时先启动，再由 HTTP 合并发现路由，保证状态/对端接口立即可用。启动超时时服务
     // 已回滚为未运行（可重试），此轮按「远程发现不可用」降级。
+    let _perf_discovery = perf::scope("services.discovery");
     match DiscoveryServices::build(&context.config, &print) {
         Ok(discovery) => {
             context.discovery.bind(Arc::clone(&discovery.service));
@@ -451,13 +515,17 @@ pub fn ensure_services(context: &AppContext) -> Result<(), AppError> {
                 Arc::clone(&discovery.service) as Arc<dyn DiscoveryService>
             ))
         });
+    drop(_perf_discovery);
     // 源 Spring 服务随应用常驻启动；P2 绑定失败不阻止桌面端，诊断状态显示未启动。
-    if let Err(error) = ocr.start_server(
-        context.config.server.port,
-        Some(Arc::clone(&print.api_state)),
-        discovery_state,
-    ) {
-        warn!("OCR/打印/发现 HTTP 服务启动失败（桌面端继续运行）: {error}");
+    {
+        let _perf_http = perf::scope("services.http_start");
+        if let Err(error) = ocr.start_server(
+            context.config.server.port,
+            Some(Arc::clone(&print.api_state)),
+            discovery_state,
+        ) {
+            warn!("OCR/打印/发现 HTTP 服务启动失败（桌面端继续运行）: {error}");
+        }
     }
     // 认证服务最后写入：它可见即代表本轮全部服务已装配完成。
     let _ = context.auth.set(Arc::new(AuthService::new(pool)));

@@ -32,7 +32,9 @@ use ol_core::model::{
 use ol_core::paging::PageResult;
 use ol_core::service::ocr_label_sup::OcrLabelSupService;
 use ol_core::service::ocr_label_tpl::OcrLabelTplService;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
 
 use crate::app::{
     AppWindow, ComboItem as SlintComboItem, LabelTplPageState, TableCell, TableColumn, TableRow,
@@ -76,6 +78,8 @@ const SUP_EMPTY_TEXT: &str = "未关联供应商，点击「关联」添加";
 const SUP_REL_DIALOG_WIDTH: i32 = 600;
 /// 参考图选择对话框过滤扩展名。
 const IMAGE_FILTER_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
+/// 详情参考图缩略图最长边（像素）：展示区为 200×140，缩略后避免大图整图常驻与 UI 卡顿。
+const DETAIL_THUMBNAIL_MAX_EDGE: u32 = 512;
 
 /// 进程级请求令牌序列：跨页面实例唯一，避免重建页面后新旧请求令牌碰撞。
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1052,6 +1056,26 @@ pub enum ImageSource {
     PersistedLink(String),
 }
 
+/// 详情参考图缩略图加载状态：按源路径缓存，详情重复重绘不再重复解码大图。
+enum ThumbnailState {
+    /// 无参考图或已清除。
+    Empty,
+    /// 正在后台加载的源路径。
+    Loading(String),
+    /// 已加载完成的源路径与缩略图。
+    Ready { key: String, image: Image },
+    /// 加载失败的源路径；同一路径不再自动重试，避免重绘反复提示。
+    Failed(String),
+}
+
+/// 参考图缩略图加载失败时的提示口径。
+enum ThumbnailFailure {
+    /// 待选图片解码失败：沿用原「图片预览加载失败」提示（带解码错误）。
+    Preview,
+    /// 已持久化图片缺失或无法解码：沿用原「模板参考图文件加载失败」提示（带路径）。
+    Persisted(String),
+}
+
 /// 判断当前是否持有可用参考图：待选图片优先，否则持久化路径非空白且文件存在。
 ///
 /// 形参 `pending`：待落盘的参考图路径；
@@ -1629,6 +1653,10 @@ pub struct LabelTplPage {
     row_action_token: Cell<u64>,
     /// 从图生成工作台会话；未打开时为 `None`。
     pub rulegen: RefCell<Option<RuleGenSession>>,
+    /// 详情参考图缩略图加载状态（按源路径缓存）。
+    thumbnail: RefCell<ThumbnailState>,
+    /// 当前缩略图请求令牌，用于丢弃迟到或已被替换的结果。
+    thumbnail_token: Cell<u64>,
 }
 
 impl LabelTplPage {
@@ -1826,6 +1854,8 @@ pub fn create(controller: &Rc<StartupController>) -> Rc<LabelTplPage> {
         row_action_pending: Cell::new(false),
         row_action_token: Cell::new(0),
         rulegen: RefCell::new(None),
+        thumbnail: RefCell::new(ThumbnailState::Empty),
+        thumbnail_token: Cell::new(0),
     })
 }
 
@@ -3027,15 +3057,22 @@ fn change_field(controller: &Rc<StartupController>, mutate: impl FnOnce(&mut Det
     }
 }
 
-/// 渲染参考图展示区：按来源写入文件名/完整路径、缩略图与错误提示。
+/// 渲染参考图展示区：按来源写入文件名/完整路径，缩略图经后台解码并按路径缓存。
 ///
-/// 形参 `controller`：启动流控制器（错误提示）；
+/// 形参 `controller`：启动流控制器（异步加载与错误提示）；
+/// 形参 `page`：标签模板页实例（承载缩略图缓存）；
 /// 形参 `window`：主窗口实例；
 /// 形参 `draft`：详情草稿（提供待选与持久化路径）。
 ///
 /// 持久化路径文件缺失或无法解码时按同一文案提示并回显「未选择图片」；待选图片加载
-/// 失败提示图片预览加载失败并保留文件名。
-fn render_image(controller: &Rc<StartupController>, window: &AppWindow, draft: &DetailDraft) {
+/// 失败提示图片预览加载失败并保留文件名。缩略图只在首次遇到该路径时解码，详情重绘
+/// 直接复用缓存。
+fn render_image(
+    controller: &Rc<StartupController>,
+    page: &LabelTplPage,
+    window: &AppWindow,
+    draft: &DetailDraft,
+) {
     let global = window.global::<LabelTplPageState>();
     let pending = draft.pending_image.as_deref();
     let image_path = draft.image_path.as_deref();
@@ -3049,56 +3086,166 @@ fn render_image(controller: &Rc<StartupController>, window: &AppWindow, draft: &
             global.set_image_label_visible(true);
             global.set_image_link("".into());
             global.set_image_link_visible(false);
-            global.set_image_thumbnail(Image::default());
-            global.set_image_thumbnail_visible(false);
+            clear_detail_thumbnail(page, &global);
         }
         ImageSource::PendingFile(name) => {
             global.set_image_label(name.into());
             global.set_image_label_visible(true);
             global.set_image_link("".into());
             global.set_image_link_visible(false);
-            let loaded = pending.map(Image::load_from_path);
-            match loaded {
-                Some(Ok(image)) => {
+            let Some(path) = pending else {
+                clear_detail_thumbnail(page, &global);
+                return;
+            };
+            show_detail_thumbnail(
+                controller,
+                page,
+                &global,
+                path.to_path_buf(),
+                ThumbnailFailure::Preview,
+            );
+        }
+        ImageSource::PersistedLink(path) => {
+            global.set_image_label_visible(false);
+            global.set_image_link(path.clone().into());
+            global.set_image_link_visible(true);
+            show_detail_thumbnail(
+                controller,
+                page,
+                &global,
+                PathBuf::from(&path),
+                ThumbnailFailure::Persisted(path),
+            );
+        }
+    }
+}
+
+/// 后台解码模板参考图缩略图：详情展示区只有 200×140，超过最长边上限时等比缩略。
+///
+/// 形参 `path`：参考图文件路径。
+fn decode_detail_thumbnail(path: &Path) -> Result<SharedPixelBuffer<Rgba8Pixel>, AppError> {
+    let image = image::open(path).map_err(|error| AppError::internal(error.to_string()))?;
+    let image = if image.width().max(image.height()) > DETAIL_THUMBNAIL_MAX_EDGE {
+        image.thumbnail(DETAIL_THUMBNAIL_MAX_EDGE, DETAIL_THUMBNAIL_MAX_EDGE)
+    } else {
+        image
+    };
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &rgba.into_raw(),
+        width,
+        height,
+    ))
+}
+
+/// 清空详情参考图缩略图并作废在途加载。
+///
+/// 形参 `page`：标签模板页实例；
+/// 形参 `global`：标签模板页 Slint 全局状态。
+fn clear_detail_thumbnail(page: &LabelTplPage, global: &LabelTplPageState) {
+    page.thumbnail_token.set(next_request_token());
+    *page.thumbnail.borrow_mut() = ThumbnailState::Empty;
+    global.set_image_thumbnail(Image::default());
+    global.set_image_thumbnail_visible(false);
+}
+
+/// 展示详情参考图缩略图：命中缓存直接回填，否则后台解码；同一路径只解码一次。
+///
+/// 形参 `controller`：启动流控制器；
+/// 形参 `page`：标签模板页实例；
+/// 形参 `global`：标签模板页 Slint 全局状态；
+/// 形参 `path`：参考图文件路径；
+/// 形参 `failure`：加载失败时的提示口径。
+fn show_detail_thumbnail(
+    controller: &Rc<StartupController>,
+    page: &LabelTplPage,
+    global: &LabelTplPageState,
+    path: PathBuf,
+    failure: ThumbnailFailure,
+) {
+    let key = path.display().to_string();
+    {
+        let state = page.thumbnail.borrow();
+        match &*state {
+            ThumbnailState::Ready {
+                key: ready_key,
+                image,
+            } if ready_key == &key => {
+                global.set_image_thumbnail(image.clone());
+                global.set_image_thumbnail_visible(true);
+                return;
+            }
+            // 正在加载同一路径：等待回调回填。
+            ThumbnailState::Loading(loading) if loading == &key => return,
+            // 同一路径已失败：保持空缩略图，避免详情重绘反复解码与重复提示。
+            ThumbnailState::Failed(failed) if failed == &key => {
+                global.set_image_thumbnail(Image::default());
+                global.set_image_thumbnail_visible(false);
+                return;
+            }
+            _ => {}
+        }
+    }
+    let token = next_request_token();
+    page.thumbnail_token.set(token);
+    *page.thumbnail.borrow_mut() = ThumbnailState::Loading(key.clone());
+    // 新图加载完成前不复用上一张缩略图，避免详情切换时短暂串图。
+    global.set_image_thumbnail(Image::default());
+    global.set_image_thumbnail_visible(false);
+    controller.spawn_task(
+        move || decode_detail_thumbnail(&path),
+        move |controller, result| {
+            let Some(window) = controller.window.upgrade() else {
+                return;
+            };
+            let applied = with_tpl_page(controller, |page: &LabelTplPage| {
+                page.thumbnail_token.get() == token
+                    && matches!(
+                        &*page.thumbnail.borrow(),
+                        ThumbnailState::Loading(loading) if loading == &key
+                    )
+            });
+            if applied != Some(true) {
+                return;
+            }
+            let global = window.global::<LabelTplPageState>();
+            match result {
+                Ok(buffer) => {
+                    let image = Image::from_rgba8(buffer);
+                    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+                        if page.thumbnail_token.get() == token {
+                            *page.thumbnail.borrow_mut() = ThumbnailState::Ready {
+                                key: key.clone(),
+                                image: image.clone(),
+                            };
+                        }
+                    });
                     global.set_image_thumbnail(image);
                     global.set_image_thumbnail_visible(true);
                 }
-                Some(Err(error)) => {
+                Err(error) => {
+                    let _ = with_tpl_page(controller, |page: &LabelTplPage| {
+                        if page.thumbnail_token.get() == token {
+                            *page.thumbnail.borrow_mut() = ThumbnailState::Failed(key.clone());
+                        }
+                    });
                     global.set_image_thumbnail(Image::default());
                     global.set_image_thumbnail_visible(false);
-                    controller.toast(
-                        ToastKind::Error,
-                        format!("{TPL_IMAGE_PREVIEW_ERROR_PREFIX}{error}"),
-                    );
+                    match failure {
+                        ThumbnailFailure::Preview => controller.toast(
+                            ToastKind::Error,
+                            format!("{TPL_IMAGE_PREVIEW_ERROR_PREFIX}{error}"),
+                        ),
+                        ThumbnailFailure::Persisted(path) => controller.toast(
+                            ToastKind::Warning,
+                            format!("{TPL_IMAGE_MISSING_WARNING_PREFIX}{path}"),
+                        ),
+                    }
                 }
-                None => {
-                    global.set_image_thumbnail(Image::default());
-                    global.set_image_thumbnail_visible(false);
-                }
-            }
-        }
-        ImageSource::PersistedLink(path) => match Image::load_from_path(Path::new(&path)) {
-            Ok(image) => {
-                global.set_image_label_visible(false);
-                global.set_image_link(path.into());
-                global.set_image_link_visible(true);
-                global.set_image_thumbnail(image);
-                global.set_image_thumbnail_visible(true);
-            }
-            Err(_) => {
-                // 路径文件缺失或无法解码：保留完整路径链接（可点击定位），隐藏缩略图并告警。
-                controller.toast(
-                    ToastKind::Warning,
-                    format!("{TPL_IMAGE_MISSING_WARNING_PREFIX}{path}"),
-                );
-                global.set_image_label_visible(false);
-                global.set_image_link(path.into());
-                global.set_image_link_visible(true);
-                global.set_image_thumbnail(Image::default());
-                global.set_image_thumbnail_visible(false);
             }
         },
-    }
+    );
 }
 
 /// 把下拉选项列表转换为 Slint 模型。
@@ -3269,7 +3416,7 @@ fn render_detail(controller: &Rc<StartupController>, page: &LabelTplPage, window
     global.set_sup_empty_text(SUP_EMPTY_TEXT.into());
     sync_sup_table_global(window, session);
 
-    render_image(controller, window, draft);
+    render_image(controller, page, window, draft);
 
     let has_persisted_source = session.source.as_ref().is_some_and(|source| source.id > 0);
     let has_available_image =
@@ -4485,18 +4632,20 @@ mod tests {
     use ol_core::model::{OcrLabelSup, OcrLabelTpl, OcrLabelTplRule, OcrLabelTplSup};
 
     use super::{
-        DetailDraft, DetailMode, ImageSource, LabelTplDetailState, LabelTplPage,
-        RULEGEN_NO_IMAGE_WARNING, RuleGenAction, SUP_REL_PRIORITY_INVALID, SUP_REL_SUP_REQUIRED,
-        SortOrder, SupRelDialogMode, TPL_DELETED_TOAST, TPL_IMAGE_MISSING_WARNING_PREFIX,
-        TPL_IMAGE_PREVIEW_ERROR_PREFIX, TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX,
-        TPL_SAVED_TOAST, ToolbarState, apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image,
-        complete_row_action, detail_delete_confirm, has_image, image_source, is_tpl_page,
-        leave_confirm, list_delete_confirm, mark_save_failed, missing_image_warning,
-        remove_linked_sups, revert_confirm, rule_columns, rule_view_dialog_title, rulegen_action,
-        select_image, sorted_rule_indices, sorted_sup_indices, sup_columns, sup_link_candidates,
-        sup_link_dialog_title, sup_rel_field_errors, sup_rel_form_state, sup_rel_unmapped_errors,
-        sup_rel_validate, sup_select_all_state, sup_unlink_confirm, table_columns,
-        toggle_all_sup_rows, toolbar_state, validate_basic, view_session_after_save,
+        DETAIL_THUMBNAIL_MAX_EDGE, DetailDraft, DetailMode, ImageSource, LabelTplDetailState,
+        LabelTplPage, RULEGEN_NO_IMAGE_WARNING, RuleGenAction, SUP_REL_PRIORITY_INVALID,
+        SUP_REL_SUP_REQUIRED, SortOrder, SupRelDialogMode, TPL_DELETED_TOAST,
+        TPL_IMAGE_MISSING_WARNING_PREFIX, TPL_IMAGE_PREVIEW_ERROR_PREFIX,
+        TPL_IMAGE_SAVE_ERROR_PREFIX, TPL_LIST_IMAGE_MISSING_PREFIX, TPL_SAVED_TOAST,
+        ThumbnailState, ToolbarState, apply_mode, apply_sup_rel, can_toggle_sup_row, clear_image,
+        complete_row_action, decode_detail_thumbnail, detail_delete_confirm, has_image,
+        image_source, is_tpl_page, leave_confirm, list_delete_confirm, mark_save_failed,
+        missing_image_warning, remove_linked_sups, revert_confirm, rule_columns,
+        rule_view_dialog_title, rulegen_action, select_image, sorted_rule_indices,
+        sorted_sup_indices, sup_columns, sup_link_candidates, sup_link_dialog_title,
+        sup_rel_field_errors, sup_rel_form_state, sup_rel_unmapped_errors, sup_rel_validate,
+        sup_select_all_state, sup_unlink_confirm, table_columns, toggle_all_sup_rows,
+        toolbar_state, validate_basic, view_session_after_save,
     };
     use crate::combo::sup_display;
     use crate::dialog::MessageVariant;
@@ -4520,6 +4669,8 @@ mod tests {
             row_action_pending: Cell::new(false),
             row_action_token: Cell::new(0),
             rulegen: RefCell::new(None),
+            thumbnail: RefCell::new(ThumbnailState::Empty),
+            thumbnail_token: Cell::new(0),
         }
     }
 
@@ -4529,6 +4680,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ol-label-tpl-{}-{seq}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn should_downscale_detail_thumbnail_to_max_edge() {
+        let dir = temp_dir();
+        let big = dir.join("big.png");
+        image::RgbImage::from_pixel(1200, 600, image::Rgb([10, 20, 30]))
+            .save(&big)
+            .unwrap();
+        let buffer = decode_detail_thumbnail(&big).expect("解码模板缩略图");
+        assert_eq!(buffer.width(), DETAIL_THUMBNAIL_MAX_EDGE);
+        assert_eq!(buffer.height(), DETAIL_THUMBNAIL_MAX_EDGE / 2);
+
+        let small = dir.join("small.png");
+        image::RgbImage::from_pixel(320, 200, image::Rgb([1, 2, 3]))
+            .save(&small)
+            .unwrap();
+        let buffer = decode_detail_thumbnail(&small).expect("小图不缩放");
+        assert_eq!((buffer.width(), buffer.height()), (320, 200));
+        cleanup(&dir);
     }
 
     /// 删除临时目录；Windows 句柄延迟释放时有限重试。

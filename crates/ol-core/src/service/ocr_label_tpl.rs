@@ -13,13 +13,11 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;
 
 use crate::db::repo_ocr_label_sup::OcrLabelSupRepo;
 use crate::db::repo_ocr_label_tpl::OcrLabelTplRepo;
-use crate::db::{DbError, DbPool, classify_sqlite};
+use crate::db::{DbConnection, DbError, DbPool, classify_sqlite};
 use crate::error::{AppError, BusinessCode};
 use crate::hex::encode_lower;
 use crate::javacompat::str::java_is_blank;
@@ -273,7 +271,7 @@ impl OcrLabelTplService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

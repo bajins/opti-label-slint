@@ -261,11 +261,11 @@ impl OcrEngineRouter for FakeRouter {
     /// 返回固定 PaddleOCR V6_SMALL 生效档位。
     ///
     /// 形参 `_config`：配置端口（桩不使用）。
-    fn effective(&self, _config: &dyn OcrConfigPort) -> EngineSelection {
-        EngineSelection {
+    fn effective(&self, _config: &dyn OcrConfigPort) -> Result<EngineSelection, AppError> {
+        Ok(EngineSelection {
             engine: OcrEngineType::RustPaddleOcr,
             tier: ModelTier::V6Small,
-        }
+        })
     }
 
     /// 返回固定文本行或失败。

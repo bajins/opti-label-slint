@@ -45,7 +45,10 @@ pub(crate) fn discover(config: &FontConfig) -> Discovery {
     let mut faces = Vec::new();
     let mut names = HashMap::new();
     let mut stems = HashMap::new();
-    scan_local_fonts(config, &mut faces, &mut names, &mut stems);
+    {
+        let _perf = ol_core::perf::scope("font.discover.local");
+        scan_local_fonts(config, &mut faces, &mut names, &mut stems);
+    }
 
     let local_count = faces.len();
     let any_id = faces.first().map(|face| face.id);
@@ -56,6 +59,7 @@ pub(crate) fn discover(config: &FontConfig) -> Discovery {
     // 任意本地字体都先于系统回退命中，只有本地字体为空时系统回退才可能生效；
     // 按需加载可避免常驻数十 MB 的系统字体字节。
     if local_count == 0 {
+        let _perf = ol_core::perf::scope("font.discover.system");
         scan_system_fonts(config, &mut faces, &mut system_names);
     }
 

@@ -37,6 +37,7 @@ use ol_core::audit;
 use ol_core::error::AppError;
 use ol_core::license_service::{Clock, LicenseValidator, SystemClock};
 use ol_core::model::{Role, User};
+use ol_core::perf;
 use ol_ocr::events::OcrDoneEvent;
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -246,22 +247,32 @@ impl StartupController {
     /// 失败时进入启动错误页：页面提供「重试」「打开日志目录」「退出」，重试由进程重启
     /// 完成，避免在同一进程内二次装配服务。
     pub fn apply_startup_state(self: &Rc<Self>, result: Result<StartupState, AppError>) {
+        let _perf = perf::scope("startup.apply_state");
         // 先释放闸门：随后的页面回调（重试/导入授权）必须能再次发起启动任务。
         self.end_startup();
         match result {
-            Ok(StartupState::LicenseActivation) => license::show(self),
-            Ok(StartupState::DatabaseSetup) => db_setup::show(self),
+            Ok(StartupState::LicenseActivation) => {
+                license::show(self);
+                perf::mark("page_license_shown");
+            }
+            Ok(StartupState::DatabaseSetup) => {
+                db_setup::show(self);
+                perf::mark("page_db_setup_shown");
+            }
             Ok(StartupState::AdminRepair { db_name }) => {
                 db_setup::show_repair(self, ADMIN_REPAIR_MESSAGE, &db_name);
+                perf::mark("page_db_repair_shown");
             }
             Ok(StartupState::Login) => {
                 // 服务已在后台装配完成，这里只把持久化的关闭行为读入内存。
                 self.app_state.refresh_close_action();
                 login::show(self);
+                perf::mark("page_login_shown");
             }
             Err(error) => {
                 if let Some(window) = self.window.upgrade() {
                     show_startup_error(&window, "启动失败", &startup_failure_text(&error), true);
+                    perf::mark("page_startup_error_shown");
                 }
             }
         }
@@ -602,20 +613,17 @@ fn prepare_startup_inner(
     context: &AppContext,
     license_gate_passed: bool,
 ) -> Result<StartupState, AppError> {
+    let _perf = perf::scope("startup.prepare");
     let license_valid = license_gate_passed || context.license.is_valid();
     if !license_valid {
         return Ok(StartupState::LicenseActivation);
     }
-    let db_ready = context::database_ready(context);
-    if !db_ready {
+    let Some(started) = context::open_startup_database(context)? else {
         return Ok(StartupState::DatabaseSetup);
-    }
-    let config = context::db_pass_config(context)
-        .ok_or_else(|| AppError::internal("数据库配置缺失或无法解密，无法初始化服务"))?;
-    let has_admin = context::has_enabled_admin_in_configured_db(&context.data_dir, &config)?;
-    let state = decide_startup_state(license_valid, db_ready, has_admin, &config.db_name);
+    };
+    let state = decide_startup_state(license_valid, true, started.has_admin, &started.db_name);
     if state == StartupState::Login {
-        prepare_services(context)?;
+        prepare_services_inner(context, Some(started.pool))?;
     }
     Ok(state)
 }
@@ -624,9 +632,24 @@ fn prepare_startup_inner(
 ///
 /// 形参 `context`：应用运行期上下文。
 pub fn prepare_services(context: &AppContext) -> Result<(), AppError> {
-    context::ensure_services(context)?;
-    context.license.sync_first_install_to_db();
-    context.license.record_boot_time();
+    prepare_services_inner(context, None)
+}
+
+/// 以可选预打开连接池准备服务并补写首装与启动时间。
+///
+/// 形参 `context`：应用运行期上下文；
+/// 形参 `preopened`：启动期已打开的连接池，`None` 表示由装配函数自行打开。
+fn prepare_services_inner(
+    context: &AppContext,
+    preopened: Option<ol_core::db::DbPool>,
+) -> Result<(), AppError> {
+    let _perf = perf::scope("startup.prepare_services");
+    context::ensure_services_with_pool(context, preopened)?;
+    {
+        let _perf = perf::scope("startup.sync_first_install");
+        context.license.sync_first_install_to_db();
+        context.license.record_boot_time();
+    }
     Ok(())
 }
 
@@ -765,6 +788,26 @@ mod tests {
         );
         assert!(context.auth.get().is_some());
         assert!(context.config_services.get().is_some());
+
+        drop(context);
+        remove_temp_dir(&dir);
+    }
+
+    #[test]
+    fn should_treat_corrupt_database_as_not_ready_without_wiring_services() {
+        let dir = temp_dir();
+        let mut config = config::defaults();
+        config.server.port = 0;
+        let context = build_context(config, dir.clone(), "test-fp".to_owned()).unwrap();
+        initialize_database(&context.data_dir, &sample_form()).unwrap();
+        // 损坏数据库文件（非 SQLCipher 头）：启动判定应回到数据库配置页而非启动错误页。
+        fs::write(dir.join("optilabel.db"), vec![b'x'; 256]).unwrap();
+        assert_eq!(
+            prepare_startup_after_license(&context).unwrap(),
+            StartupState::DatabaseSetup
+        );
+        assert!(context.auth.get().is_none());
+        assert!(context.config_services.get().is_none());
 
         drop(context);
         remove_temp_dir(&dir);

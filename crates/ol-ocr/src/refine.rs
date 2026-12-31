@@ -253,11 +253,14 @@ impl RecordingRouter {
 
 #[cfg(test)]
 impl OcrEngineRouter for RecordingRouter {
-    fn effective(&self, _config: &dyn crate::pipeline::OcrConfigPort) -> EngineSelection {
-        EngineSelection {
+    fn effective(
+        &self,
+        _config: &dyn crate::pipeline::OcrConfigPort,
+    ) -> Result<EngineSelection, AppError> {
+        Ok(EngineSelection {
             engine: ol_core::model::OcrEngineType::RustPaddleOcr,
             tier: ol_core::model::ModelTier::V6Small,
-        }
+        })
     }
 
     fn recognize_file(

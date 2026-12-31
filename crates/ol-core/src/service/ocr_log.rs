@@ -3,12 +3,10 @@
 //! 核心逻辑：读取委托 `OcrLogRepo`，连接池故障收敛为内部错误；打印成功时间回写
 //! 对齐源行为——识别号为空静默返回，仓储异常仅记 `warn!` 不阻断打印主流程。
 
-use r2d2::PooledConnection;
-use r2d2_sqlite::SqliteConnectionManager;
 use tracing::warn;
 
 use crate::db::repo_ocr_log::OcrLogRepo;
-use crate::db::{DbError, DbPool, now_timestamp};
+use crate::db::{DbConnection, DbError, DbPool, now_timestamp};
 use crate::error::AppError;
 use crate::javacompat::str::java_is_blank;
 use crate::model::ocr::OcrLog;
@@ -106,7 +104,7 @@ impl OcrLogService {
     }
 
     /// 从连接池取得连接；池等待超时等故障收敛为内部错误。
-    fn connection(&self) -> Result<PooledConnection<SqliteConnectionManager>, AppError> {
+    fn connection(&self) -> Result<DbConnection, AppError> {
         self.pool
             .get()
             .map_err(|error| AppError::from(DbError::Pool(error.to_string())))

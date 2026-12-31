@@ -103,10 +103,10 @@ pub fn close_action_from_key(s: Option<&str>) -> Option<CloseAction> {
 /// OCR 识别引擎类型；存储值为枚举名称 `RUSTPADDLEOCR`/`ONEOCR`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OcrEngineType {
-    /// rust-paddle-ocr 引擎，支持 V6 系列模型档位。
-    RustPaddleOcr,
-    /// Windows 11 内置 OCR 引擎（默认）。
+    /// rust-paddle-ocr 引擎，支持 V6 系列模型档位（首次启动默认）。
     #[default]
+    RustPaddleOcr,
+    /// Windows 11 内置 OCR 引擎。
     OneOcr,
 }
 
@@ -122,7 +122,7 @@ impl OcrEngineType {
         }
     }
 
-    /// 容错解析引擎类型：去空白并转 ASCII 大写后匹配，空或非法值回退默认 `OneOcr`。
+    /// 容错解析引擎类型：去空白并转 ASCII 大写后匹配，空或非法值回退默认 `RustPaddleOcr`。
     ///
     /// 形参 `key`：配置中的引擎存储值，可为 `None`。
     pub fn from_key(key: Option<&str>) -> Self {
@@ -132,7 +132,7 @@ impl OcrEngineType {
         {
             Some("RUSTPADDLEOCR") => Self::RustPaddleOcr,
             Some("ONEOCR") => Self::OneOcr,
-            _ => Self::OneOcr,
+            _ => Self::RustPaddleOcr,
         }
     }
 
@@ -485,9 +485,15 @@ mod tests {
 
     #[test]
     fn should_parse_ocr_engine_and_model_tier_keys_with_defaults() {
-        assert_eq!(OcrEngineType::from_key(None), OcrEngineType::OneOcr);
-        assert_eq!(OcrEngineType::from_key(Some("")), OcrEngineType::OneOcr);
-        assert_eq!(OcrEngineType::from_key(Some("bad")), OcrEngineType::OneOcr);
+        assert_eq!(OcrEngineType::from_key(None), OcrEngineType::RustPaddleOcr);
+        assert_eq!(
+            OcrEngineType::from_key(Some("")),
+            OcrEngineType::RustPaddleOcr
+        );
+        assert_eq!(
+            OcrEngineType::from_key(Some("bad")),
+            OcrEngineType::RustPaddleOcr
+        );
         assert_eq!(
             OcrEngineType::from_key(Some("oneocr")),
             OcrEngineType::OneOcr
@@ -496,7 +502,7 @@ mod tests {
             OcrEngineType::from_key(Some(" rustpaddleocr ")),
             OcrEngineType::RustPaddleOcr
         );
-        assert_eq!(OcrEngineType::default(), OcrEngineType::OneOcr);
+        assert_eq!(OcrEngineType::default(), OcrEngineType::RustPaddleOcr);
         assert_eq!(OcrEngineType::ALL.len(), 2);
         for engine in OcrEngineType::ALL {
             assert_eq!(OcrEngineType::from_key(Some(engine.as_key())), engine);
